@@ -7,6 +7,7 @@ import { publishAdminEvent } from './adminFeed.js';
 import { foldMatchNames } from './playerNames.js';
 import { publishRecorded, recordAbandons, type RecordedAbandon } from './abandon.js';
 import { upsertAltRound } from './altRoundStore.js';
+import { runScoreCheck } from './scoreCheck.js';
 
 /** Persist a finished match (result, per-map scores, per-player stats) and
  *  apply ratings, atomically. Returns false when the match is missing or
@@ -124,6 +125,13 @@ export function completeMatch(db: DB, matchId: number, rawDump: Dump): boolean {
   // Shadow health-run scores, after the commit for the same reason: they are
   // a side record and may never roll back, delay or fail the result.
   storeDumpAlt(db, matchId, rawDump);
+  // Score cross-check, after the commit and before the caller's clearLive
+  // drops the MAP_RESULT rows it compares against. An alert only: guarded
+  // inside, it can neither change nor delay the result.
+  runScoreCheck(db, matchId, {
+    final: true,
+    dump: { maps: d.maps, totalA: d.totalA, totalB: d.totalB, forfeit: !!d.forfeit || (d.abandoners ?? []).length > 0 },
+  });
   return true;
 }
 

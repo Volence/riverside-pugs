@@ -3088,6 +3088,21 @@ export function openDb(path: string): DB {
   // (src/dataFeeds.ts, docs/data-feeds-2026-10-10.md).
   ensureDataFeedsSchema(db);
 
+  // Score cross-check alerts already raised (src/scoreCheck.ts): one row per
+  // match, map (-1 for the whole match) and kind, so a duplicate MAP_RESULT,
+  // the second check at completion and a web restart mid match do not raise
+  // the same alert twice. An in-memory set would forget across a restart,
+  // and web deploys go out mid match.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS match_score_alerts (
+      match_id INTEGER NOT NULL,
+      ordinal  INTEGER NOT NULL,
+      kind     TEXT    NOT NULL,
+      at       TEXT    NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (match_id, ordinal, kind)
+    );
+  `);
+
   // Abandon rating (owner rulings 2026-10-10, docs/ship-abandon-rating.md):
   // one row per QUITTER per abandoned PUG (every player who ran out of
   // reconnect time), written by src/abandon.ts (or src/matchResult.ts from the

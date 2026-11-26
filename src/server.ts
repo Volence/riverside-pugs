@@ -121,6 +121,7 @@ import { LogListener, type LogMeta } from './logListener.js';
 import { LogAuth, pushLogSecret } from './logAuth.js';
 import { SelfStartedMatches } from './selfStarted.js';
 import { SignonDropNotifier } from './signonDropNotify.js';
+import { runScoreCheck } from './scoreCheck.js';
 import {
   recordMatchStart, recordMapResult, recordHeartbeat, recordLiveStat, recordLiveEvent, recordChat,
   recordRoundStart, recordRoundEnd, ordinalForRoundEnd, recordAltRound,
@@ -1641,6 +1642,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           }
           else if (ev.kind === 'map_result') {
             recordMapResult(deps.db, ev.token, ev.map, ev.a, ev.b);
+            // Score cross-check (src/scoreCheck.ts): alerts staff when the
+            // rounds, the players and this result disagree. Mid match it only
+            // speaks about data that is all present; runScoreCheck never throws.
+            const sc = liveMatchRow(ev.token);
+            if (sc) runScoreCheck(deps.db, sc.id, { final: false });
             // MATCH_END rides in the same burst as the last map's result;
             // if it was lost, this is how the match still gets collected.
             endWatch?.nudge(ev.token);
