@@ -1,5 +1,6 @@
 import type { DB } from './db.js';
-import { publishAdminEvent } from './adminFeed.js';
+import { publishAdminEvent, type AdminEvent } from './adminFeed.js';
+import type { LogEvent } from './logParse.js';
 import { campaignDisplayName } from './campaignRegistry.js';
 
 /**
@@ -93,7 +94,9 @@ export type FindingKind =
   | 'rounds_vs_map'  // the rounds do not add up to the map result
   | 'map_vs_dump'    // MAP_RESULT disagrees with the dump's MAP line
   | 'dump_total'     // the dump's MAP lines do not add up to its END line
-  | 'unchecked';     // one per match, at completion: what could not be checked
+  | 'unchecked'      // one per match, at completion: what could not be checked
+  | 'l4dscores'      // SCORE_CHECK: l4dscores' totals differ from pug-match's
+  | 'seed_order';    // SCORE_SEED: l4dscores sent the other team out first
 
 export interface Finding {
   kind: FindingKind;
@@ -343,7 +346,7 @@ export function loadScoreCheckInput(
  *  Returns the findings that were published. */
 export function raiseScoreFindings(
   db: DB, matchId: number, findings: Finding[],
-  publish: typeof publishAdminEvent = publishAdminEvent,
+  publish: (e: AdminEvent) => void = publishAdminEvent,
 ): Finding[] {
   const ins = db.prepare('INSERT OR IGNORE INTO match_score_alerts (match_id, ordinal, kind) VALUES (?, ?, ?)');
   const raised: Finding[] = [];
@@ -368,6 +371,88 @@ export function runScoreCheck(
     return raiseScoreFindings(db, matchId, findings, publish);
   } catch (err) {
     console.error(`[scoreCheck] match ${matchId}: check failed (non-fatal):`, err);
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SCORE_CHECK / SCORE_SEED (pug-match 0.3.50)
+
+type ScoreCheckEvent = Extract<LogEvent, { kind: 'score_check' }>;
+type ScoreSeedEvent = Extract<LogEvent, { kind: 'score_seed' }>;
+
+const pair = (p: [number, number]): string => fmtMap(p[0], p[1]);
+const ADVICE = "The site records pug-match's numbers; check the demo and whether someone used !setscores.";
+
+/** The match a line belongs to. Completed too: the last map's line can land
+ *  after completion has begun, and it is still that match's line. */
+function matchForToken(db: DB, token: string): number | null {
+  const r = db.prepare("SELECT id FROM matches WHERE token = ? AND state IN ('live', 'completed') ORDER BY id DESC LIMIT 1")
+    .get(token) as { id: number } | undefined;
+  return r?.id ?? null;
+}
+
+/** The map's ordinal: by name among the MAP_RESULT rows, else the next one.
+ *  Same rule as ordinalForRoundEnd (src/liveView.ts), inlined to keep this
+ *  module free of liveView's imports. */
+function ordinalOf(db: DB, matchId: number, map: string): number {
+  const row = db.prepare('SELECT ordinal FROM match_live_maps WHERE match_id = ? AND map = ?').get(matchId, map) as { ordinal: number } | undefined;
+  if (row) return row.ordinal;
+  const done = db.prepare('SELECT ordinal FROM match_maps WHERE match_id = ? AND map = ?').get(matchId, map) as { ordinal: number } | undefined;
+  if (done) return done.ordinal;
+  return (db.prepare('SELECT COUNT(*) AS n FROM match_live_maps WHERE match_id = ?').get(matchId) as { n: number }).n;
+}
+
+/** Pure: the alert a SCORE_CHECK line calls for, or null.
+ *
+ *  Alerts only when l4dscores' pair differs from pug-match's totals. The
+ *  engine's campaign pair is known to differ legitimately after sm_setscores
+ *  or a tally seed until the l4dscores fix ships (and its team mapping is the
+ *  very thing that went wrong in match 1193), so engine-versus-pug alone never
+ *  alerts: it is only reported inside an alert l4dscores already caused. */
+export function scoreCheckLineFinding(ev: ScoreCheckEvent, matchId: number, label: string): Finding | null {
+  if (ev.l4dscores[0] === ev.pug[0] && ev.l4dscores[1] === ev.pug[1]) return null;
+  const carry = ev.carry[0] > 0 || ev.carry[1] > 0 ? ` (including ${pair(ev.carry)} carried from game 1)` : '';
+  const first = ev.first ? ` (it will send team ${T(ev.first)})` : '';
+  const engine = !ev.engine ? " The engine's campaign score could not be read."
+    : ev.engineMap === 'pug' ? ` The engine's campaign score says ${pair(ev.engine)}.`
+      : ` The engine's campaign scores, not matched to teams, are ${ev.engine[0]} and ${ev.engine[1]}.`;
+  return {
+    kind: 'l4dscores', ordinal: -1,
+    text: `Match ${matchId}, ${label}: the game server's score keepers disagree. After this map pug-match has ${pair(ev.pug)} in total${carry}, but l4dscores has ${pair(ev.l4dscores)}, and l4dscores decides who survives first on the next map${first}.${engine} ${ADVICE}`,
+  };
+}
+
+/** Pure: the alert a SCORE_SEED line calls for (always one). */
+export function scoreSeedFinding(ev: ScoreSeedEvent, matchId: number, label: string): Finding {
+  const pugSays = ev.pug ? `say team ${T(ev.pug)} should have gone first` : 'are tied and it did not know the previous order';
+  return {
+    kind: 'seed_order', ordinal: -1,
+    text: `Match ${matchId}, ${label}: l4dscores sent team ${T(ev.l4dscores)} out as survivors first, but pug-match's totals (${pair(ev.totals)}) ${pugSays}. The game followed l4dscores. ${ADVICE}`,
+  };
+}
+
+/** Store-and-alert for the two lines. Logged either way, so the engine pair
+ *  is on record for every map; raised once per match, map and kind. Never
+ *  throws. */
+export function recordScoreCheckLine(
+  db: DB, ev: ScoreCheckEvent | ScoreSeedEvent,
+  publish: (e: AdminEvent) => void = publishAdminEvent,
+): Finding[] {
+  try {
+    const matchId = matchForToken(db, ev.token);
+    if (matchId === null) return [];
+    const ordinal = ordinalOf(db, matchId, ev.map);
+    const label = loadScoreCheckInput(db, matchId, { final: false }).label!(ordinal, ev.map);
+    if (ev.kind === 'score_check') {
+      console.log(`[scoreCheck] match ${matchId} ${ev.map}: pug=${ev.pug} l4dscores=${ev.l4dscores} engine=${ev.engine ?? '?'} (${ev.engineMap}) carry=${ev.carry} first=${ev.first ?? '?'}`);
+    } else {
+      console.warn(`[scoreCheck] match ${matchId} ${ev.map}: l4dscores sent ${ev.l4dscores} first, pug-match says ${ev.pug ?? 'tie'} (totals ${ev.totals})`);
+    }
+    const f = ev.kind === 'score_check' ? scoreCheckLineFinding(ev, matchId, label) : scoreSeedFinding(ev, matchId, label);
+    return f ? raiseScoreFindings(db, matchId, [{ ...f, ordinal }], publish) : [];
+  } catch (err) {
+    console.error('[scoreCheck] SCORE line failed (non-fatal):', err);
     return [];
   }
 }

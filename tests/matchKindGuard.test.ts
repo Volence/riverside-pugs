@@ -38,6 +38,7 @@ const ALLOWED: Record<string, number> = {
   'src/campaignRegistry.ts': 1,     // has the player got the maps: a scrim on a custom map counts too
   'src/widgets.ts': 1,              // live widget's final hold: any public match /live showed, every kind
   'src/streamsView.ts': 1,          // Streams lists recent players: a scrim or tournament match is playing too
+  'src/scoreCheck.ts': 1,           // token to match for a score line, every kind (a scrim's scores are checked too)
 };
 
 const RAW = /state\s*=\s*'completed'|state\s+IN\s*\([^)]*'completed'/g;

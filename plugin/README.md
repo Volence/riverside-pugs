@@ -127,6 +127,8 @@ Set the threshold back to 3 before any real match.
 ```
 PUG <token> MATCH_START map=<map>
 PUG <token> MAP_RESULT map=<map> a=<n> b=<n>
+PUG <token> SCORE_CHECK map=<map> pug=<a>,<b> l4dscores=<a>,<b> engine=<x>,<y> engine_map=pug|slot carry=<a>,<b> first=a|b|none
+PUG <token> SCORE_SEED map=<map> l4dscores=a|b pug=a|b|none totals=<a>,<b>
 PUG <token> HEARTBEAT
 PUG <token> PLAYER steamid=<id64> event=connect|disconnect
 PUG <token> LEAVE steamid=<id64> remaining=<s> [held=0|1 hold_left=<s> auto=0|1]
@@ -134,6 +136,17 @@ PUG <token> RETURN steamid=<id64> remaining=<s>
 PUG <token> ABANDON steamid=<id64>
 PUG <token> MATCH_END a=<n> b=<n> winner=a|b|draw
 ```
+
+`SCORE_CHECK` (0.3.50 and later) follows each `MAP_RESULT`: this plugin's
+totals including the map (plus any carried game-1 score, which is also in
+`carry=`), l4dscores' campaign pair as read at the half-2 round end, and the
+engine's campaign pair, in pug-team order when the logical-team mapping is
+known (`engine_map=pug`) or as logical teams 1 and 2 (`engine_map=slot`).
+`first=` is the team l4dscores sends out first next map. `SCORE_SEED` is sent
+when l4dscores' next-map order overrides this plugin's totals (the LogError in
+SeedNewMapSides). The site alerts staff on a SCORE_SEED, and on a SCORE_CHECK
+whose l4dscores pair differs from `pug=`; the engine pair is only reported
+(src/scoreCheck.ts). An older site ignores both lines.
 
 `LEAVE` is sent when a rostered player really disconnects, and again (0.3.4 and
 later, with the bracketed keys) whenever an admin changes that player's clock

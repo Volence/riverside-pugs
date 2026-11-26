@@ -45,7 +45,7 @@ native bool Score_GetAltHalf(int &walk, int &tank, int &door, float raw[9], int 
 // AskPluginLoad2 and feature-checked on its own, read only by pug-altscore.inc.
 native bool Score_GetAltCurve(int curve[21], int &tankOpen, int &tankClose);
 
-#define PLUGIN_VERSION "0.3.49"
+#define PLUGIN_VERSION "0.3.50"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who
@@ -300,6 +300,14 @@ int g_iLockAttempts[MAXPLAYERS + 1];
 bool g_bSeedHold;
 float g_fSeedHoldUntil;
 int g_iNextFirstL4ds;                    // pug team l4dscores will send out first next map; 0 = unknown
+// 0.3.50 SCORE_CHECK: l4dscores' campaign pair in pug-team order, as
+// CaptureNextMapOrder read it at the half-2 round_end, sent by FinalizeMap once
+// this plugin's own totals include the map. g_sScoreCheckMap names the map the
+// pair belongs to ("" = nothing captured), so a FinalizeMap for any other map
+// (the OnMapStart failsafe runs after the changelevel) sends nothing.
+char g_sScoreCheckMap[64];
+int g_iScoreCheckL4dsA;
+int g_iScoreCheckL4dsB;
 int g_iLastHealth[MAXPLAYERS + 1];       // for SI overkill remainder
 
 // Staff chat (pug-staffchat.inc). Declared here, not there, because
@@ -3541,6 +3549,7 @@ void ResetMatchState()
 	g_bSeedHold = false;
 	g_fSeedHoldUntil = 0.0;
 	g_iNextFirstL4ds = 0;
+	g_sScoreCheckMap[0] = '\0';
 	for (int i = 0; i < MAX_ROSTER; i++)
 	{
 		g_sRosterId[i][0] = '\0';
@@ -4201,6 +4210,9 @@ void SeedNewMapSides(int prevRound1Surv)
 	{
 		LogError("[pug] map %s: l4dscores sends pug team %s out first but this plugin's totals (a=%d b=%d) say %s; following l4dscores",
 			g_sCurrentMap, l4ds == 1 ? "a" : "b", totA, totB, first == 1 ? "a" : first == 2 ? "b" : "unknown");
+		// 0.3.50: the site raises a staff alert from this (src/scoreCheck.ts).
+		EmitPug("SCORE_SEED map=%s l4dscores=%s pug=%s totals=%d,%d",
+			g_sCurrentMap, l4ds == 1 ? "a" : "b", first == 1 ? "a" : first == 2 ? "b" : "none", totA, totB);
 		first = l4ds;
 	}
 	if (first != 1 && first != 2)
@@ -4229,6 +4241,7 @@ void SeedNewMapSides(int prevRound1Surv)
 void CaptureNextMapOrder(int survPug)
 {
 	g_iNextFirstL4ds = 0;
+	g_sScoreCheckMap[0] = '\0';
 	if (GetFeatureStatus(FeatureType_Native, "Score_GetTeamCampaignScore") != FeatureStatus_Available) return;
 	if (survPug != 1 && survPug != 2)
 	{
@@ -4239,6 +4252,10 @@ void CaptureNextMapOrder(int survPug)
 	int surv = Score_GetTeamCampaignScore(TEAM_SURVIVOR);
 	int inf = Score_GetTeamCampaignScore(TEAM_INFECTED);
 	g_iNextFirstL4ds = (surv > inf) ? survPug : 3 - survPug;
+	// Same mapping as the line below: the survivor team's tally is survPug's.
+	g_iScoreCheckL4dsA = (survPug == 1) ? surv : inf;
+	g_iScoreCheckL4dsB = (survPug == 1) ? inf : surv;
+	strcopy(g_sScoreCheckMap, sizeof(g_sScoreCheckMap), g_sCurrentMap);
 	LogMessage("[pug] map %s end: l4dscores totals survivors(%s)=%d infected=%d, engine campaign 1=%d 2=%d; next map pug team %s first",
 		g_sCurrentMap, survPug == 1 ? "a" : "b", surv, inf,
 		L4D_GetTeamScore(1, true), L4D_GetTeamScore(2, true), g_iNextFirstL4ds == 1 ? "a" : "b");
@@ -5183,6 +5200,40 @@ void FinalizeMap()
 	// m_bInSecondHalfOfRound every time a half goes live, so zeroing it would
 	// only create a window where events carry half=0.
 	EmitPug("MAP_RESULT map=%s a=%d b=%d", g_sCurrentMap, g_iHalfScoreA, g_iHalfScoreB);
+	EmitScoreCheck();
+}
+
+/** 0.3.50: what the "[pug] map %s end:" log line only logged, sent so the site
+ *  can alert staff when the score keepers disagree (src/scoreCheck.ts).
+ *
+ *    SCORE_CHECK map=<map> pug=<a>,<b> l4dscores=<a>,<b> engine=<x>,<y>
+ *                engine_map=pug|slot carry=<a>,<b> first=<a|b>
+ *
+ *  pug= is this plugin's totals including this map plus any carried game-1
+ *  score, which is what l4dscores' tally is seeded with (SeedL4dscoresTally),
+ *  so the two compare like for like. l4dscores= is its campaign pair from
+ *  CaptureNextMapOrder in pug-team order. engine= is L4D_GetTeamScore(n, true),
+ *  read now: in pug-team order (engine_map=pug) when the logical-team mapping
+ *  has been learned (g_iLogicalOfPugA), otherwise as logical team 1, 2
+ *  (engine_map=slot). That mapping is the same thing that went wrong in match
+ *  1193, so the site only reports the engine pair, never alerts on it alone.
+ *  first= is the pug team l4dscores will send out first on the next map. */
+void EmitScoreCheck()
+{
+	if (g_sScoreCheckMap[0] == '\0' || !StrEqual(g_sScoreCheckMap, g_sCurrentMap)) return;
+	g_sScoreCheckMap[0] = '\0';
+	int a, b;
+	TotalScores(a, b);
+	a += g_iCarryA;
+	b += g_iCarryB;
+	int e1 = L4D_GetTeamScore(1, true);
+	int e2 = L4D_GetTeamScore(2, true);
+	bool mapped = (g_iLogicalOfPugA == 1 || g_iLogicalOfPugA == 2);
+	int ex = (mapped && g_iLogicalOfPugA == 2) ? e2 : e1;
+	int ey = (mapped && g_iLogicalOfPugA == 2) ? e1 : e2;
+	EmitPug("SCORE_CHECK map=%s pug=%d,%d l4dscores=%d,%d engine=%d,%d engine_map=%s carry=%d,%d first=%s",
+		g_sCurrentMap, a, b, g_iScoreCheckL4dsA, g_iScoreCheckL4dsB, ex, ey, mapped ? "pug" : "slot",
+		g_iCarryA, g_iCarryB, g_iNextFirstL4ds == 1 ? "a" : g_iNextFirstL4ds == 2 ? "b" : "none");
 }
 
 void TotalScores(int &a, int &b)

@@ -146,6 +146,20 @@ export interface AltRoundFields {
 export type LogEvent =
   | { kind: 'match_start'; token: string; map: string }
   | { kind: 'map_result'; token: string; map: string; a: number; b: number }
+  // pug-match 0.3.50 (src/scoreCheck.ts). Pairs are [a, b] in pug-team
+  // order, except `engine` when engineMap is 'slot': the engine's logical
+  // teams 1 and 2, which the plugin could not match to pug teams. `pug`
+  // includes any carried game-1 score (`carry`). `first` is the pug team
+  // l4dscores sends out first on the next map.
+  | {
+    kind: 'score_check'; token: string; map: string;
+    pug: [number, number]; l4dscores: [number, number];
+    engine: [number, number] | null; engineMap: 'pug' | 'slot';
+    carry: [number, number]; first: 'a' | 'b' | null;
+  }
+  // l4dscores sent a different pug team out first than pug-match's totals
+  // say (SeedNewMapSides). `pug` null: totals tied and no previous order.
+  | { kind: 'score_seed'; token: string; map: string; l4dscores: 'a' | 'b'; pug: 'a' | 'b' | null; totals: [number, number] }
   // `phase` rides on the heartbeat so a lost PHASE datagram self-corrects
   // within thirty seconds. Absent (not null) from an older plugin, so the
   // event is byte-for-byte what it was before phases existed.
@@ -526,6 +540,12 @@ const REASON_FIELD_ORDER: (keyof LilacReason)[] = [
  *  `12.30` and `12.3` store identically. */
 export function lilacReasonDetail(r: LilacReason): string {
   return REASON_FIELD_ORDER.filter((k) => r[k] !== undefined).map((k) => `${k}=${r[k]}`).join(' ');
+}
+
+/** "<n>,<n>", both non-negative integers. */
+function pairOf(s: string | undefined): [number, number] | null {
+  const m = /^(\d{1,7}),(\d{1,7})$/.exec(s ?? '');
+  return m ? [Number(m[1]), Number(m[2])] : null;
 }
 
 function teamOf(s: string | undefined): 'a' | 'b' | null {
@@ -1137,6 +1157,22 @@ export function parseLogDatagram(buf: Buffer): LogEvent | null {
       const a = intOf(rest.a), b = intOf(rest.b);
       if (!rest.map || a === null || b === null) return null;
       return { kind: 'map_result', token, map: rest.map, a, b };
+    }
+    case 'SCORE_CHECK': {
+      const pug = pairOf(rest.pug), l4dscores = pairOf(rest.l4dscores);
+      if (!rest.map || !pug || !l4dscores) return null;
+      // Everything else is garnish: a bad reading costs that key, never the
+      // line, since the line exists for the pug/l4dscores comparison.
+      return {
+        kind: 'score_check', token, map: rest.map, pug, l4dscores,
+        engine: pairOf(rest.engine), engineMap: rest.engine_map === 'pug' ? 'pug' : 'slot',
+        carry: pairOf(rest.carry) ?? [0, 0], first: teamOf(rest.first),
+      };
+    }
+    case 'SCORE_SEED': {
+      const l4dscores = teamOf(rest.l4dscores), totals = pairOf(rest.totals);
+      if (!rest.map || !l4dscores || !totals) return null;
+      return { kind: 'score_seed', token, map: rest.map, l4dscores, pug: teamOf(rest.pug), totals };
     }
     case 'HEARTBEAT': {
       if (rest.phase === undefined) return { kind: 'heartbeat', token };
