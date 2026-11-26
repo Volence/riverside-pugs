@@ -106,6 +106,20 @@ export function ensureDataFeedsSchema(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS match_si_lives_player ON match_si_lives (steamid);
   `);
+  // pug-match 0.3.51 ROUND_PARTS (src/scoreCheck.ts): the parts the engine
+  // built the half's round score from. All nullable: an older plugin or a
+  // dropped datagram leaves them empty, which the score check reads as
+  // "nothing to check" and stays silent about.
+  {
+    const cols = new Set((db.prepare('PRAGMA table_info(match_round_feeds)').all() as { name: string }[]).map((c) => c.name));
+    for (const [col, ddl] of [
+      ['parts_map', 'TEXT'], ['parts_score', 'INTEGER'], ['parts_comp', 'INTEGER'], ['parts_dist', 'INTEGER'],
+      ['parts_hb', 'INTEGER'], ['parts_mult', 'INTEGER'], ['parts_mapmult', 'REAL'], ['parts_mapbits', 'INTEGER'],
+      ['parts_rule', 'TEXT'],
+    ] as const) {
+      if (!cols.has(col)) db.exec(`ALTER TABLE match_round_feeds ADD COLUMN ${col} ${ddl}`);
+    }
+  }
   for (const [col, ddl] of [['flow', 'INTEGER'], ['prog', 'INTEGER'], ['cause', 'TEXT']] as const) {
     const cols = db.prepare('PRAGMA table_info(match_live_events)').all() as { name: string }[];
     if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE match_live_events ADD COLUMN ${col} ${ddl}`);

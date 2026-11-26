@@ -41,6 +41,11 @@ float g_fGgMod[GG_MAX_MISSION_MAPS];
 int g_iGgMapCount;               // 0 = the current map was found in no mission file
 int g_iGgCurIdx = -1;            // index of the current map in g_sGgMaps
 char g_sGgMission[PLATFORM_MAX_PATH];
+// 0.3.51: two mission files list the current map with different
+// VersusModifiers, so which one the engine scores with is not known here.
+// ROUND_PARTS then sends no map multiplier (pug-match.sp EmitRoundParts).
+bool g_bGgModAmbiguous;
+float g_fGgModSeen;
 
 int g_iGgTeam;                   // pug team (1 = a, 2 = b) running a vote; 0 = none
 bool g_bGgYes[MAXPLAYERS + 1];
@@ -124,6 +129,8 @@ void Gg_LoadMission()
 	g_iGgMapCount = 0;
 	g_iGgCurIdx = -1;
 	g_sGgMission[0] = '\0';
+	g_bGgModAmbiguous = false;
+	bool modSeen = false;
 
 	char cur[64];
 	GetCurrentMap(cur, sizeof(cur));
@@ -157,6 +164,9 @@ void Gg_LoadMission()
 			if (g_sStopAfterMap[0] != '\0' && StrEqual(maps[i], g_sStopAfterMap, false)) hasStop = true;
 		}
 		if (curIdx == -1) continue;
+		if (modSeen && mods[curIdx] != g_fGgModSeen) g_bGgModAmbiguous = true;
+		g_fGgModSeen = mods[curIdx];
+		modSeen = true;
 		// First match wins, unless a later one also holds the stop map and the
 		// kept one does not.
 		if (g_iGgMapCount > 0 && (haveStopMatch || !hasStop)) continue;
@@ -184,6 +194,16 @@ void Gg_LoadMission()
 		// +0.0005: SourcePawn truncates, and 1.4 is stored as 1.3999...
 		Format(list, sizeof(list), "%s%s%s=%.2f", list, i == 0 ? "" : " ", g_sGgMaps[i], g_fGgMod[i] + 0.0005);
 	LogMessage("[pug] gg: %s from %s, chapter %d of %d: %s", cur, g_sGgMission, g_iGgCurIdx + 1, g_iGgMapCount, list);
+}
+
+/** The current map's VersusModifier as the engine reads it (KeyValues
+ *  GetFloat), for ROUND_PARTS. False when no mission file lists the map or
+ *  two disagree. */
+bool Gg_CurrentModifier(float &f)
+{
+	if (g_iGgCurIdx < 0 || g_bGgModAmbiguous) return false;
+	f = g_fGgMod[g_iGgCurIdx];
+	return true;
 }
 
 /** The "modes" > "versus" chapters of one mission file, in chapter order.

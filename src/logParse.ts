@@ -160,6 +160,16 @@ export type LogEvent =
   // l4dscores sent a different pug team out first than pug-match's totals
   // say (SeedNewMapSides). `pug` null: totals tied and no previous order.
   | { kind: 'score_seed'; token: string; map: string; l4dscores: 'a' | 'b'; pug: 'a' | 'b' | null; totals: [number, number] }
+  // pug-match 0.3.51: the parts the engine built this half's round score
+  // from, read in the same frame as the score (src/scoreCheck.ts). `score`
+  // is the raw half score, not ROUND_END's running total. `mapBits` is the
+  // VersusModifier's float32 bit pattern, null when the plugin did not know
+  // it. `rule` names the formula; only 'std' is checked.
+  | {
+    kind: 'round_parts'; token: string; map: string; half: 1 | 2; score: number;
+    comp: number; dist: number; hb: number; mult: number;
+    mapMult: number | null; mapBits: number | null; rule: string;
+  }
   // `phase` rides on the heartbeat so a lost PHASE datagram self-corrects
   // within thirty seconds. Absent (not null) from an older plugin, so the
   // event is byte-for-byte what it was before phases existed.
@@ -1167,6 +1177,18 @@ export function parseLogDatagram(buf: Buffer): LogEvent | null {
         kind: 'score_check', token, map: rest.map, pug, l4dscores,
         engine: pairOf(rest.engine), engineMap: rest.engine_map === 'pug' ? 'pug' : 'slot',
         carry: pairOf(rest.carry) ?? [0, 0], first: teamOf(rest.first),
+      };
+    }
+    case 'ROUND_PARTS': {
+      const half = halfOf(rest.half);
+      const nums = [rest.score, rest.comp, rest.dist, rest.hb, rest.mult].map((v) => intOf(v));
+      if (!rest.map || half === null || nums.some((n) => n === null || n < 0) || !/^[a-z0-9_]{1,16}$/.test(rest.rule ?? '')) return null;
+      const [score, comp, dist, hb, mult] = nums as number[];
+      const bits = intOf(rest.mapbits);
+      const mm = /^\d{1,3}\.\d{1,6}$/.test(rest.mapmult ?? '') ? Number(rest.mapmult) : null;
+      return {
+        kind: 'round_parts', token, map: rest.map, half: half as 1 | 2, score, comp, dist, hb, mult,
+        mapMult: mm, mapBits: bits, rule: rest.rule,
       };
     }
     case 'SCORE_SEED': {

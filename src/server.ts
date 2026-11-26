@@ -121,7 +121,7 @@ import { LogListener, type LogMeta } from './logListener.js';
 import { LogAuth, pushLogSecret } from './logAuth.js';
 import { SelfStartedMatches } from './selfStarted.js';
 import { SignonDropNotifier } from './signonDropNotify.js';
-import { runScoreCheck, recordScoreCheckLine } from './scoreCheck.js';
+import { runScoreCheck, recordScoreCheckLine, recordRoundParts } from './scoreCheck.js';
 import {
   recordMatchStart, recordMapResult, recordHeartbeat, recordLiveStat, recordLiveEvent, recordChat,
   recordRoundStart, recordRoundEnd, ordinalForRoundEnd, recordAltRound,
@@ -1638,6 +1638,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             // Garnish: a failure here must not reach the real round path.
             try { recordAltRound(deps.db, ev.token, ev); }
             catch (err) { console.error('[alt] storing ALT_ROUND failed:', err); }
+            return;
+          }
+          else if (ev.kind === 'round_parts') {
+            // pug-match 0.3.51: the half's score parts, for the formula check.
+            // Staff-only; recordRoundParts never throws.
+            recordRoundParts(deps.db, ev);
             return;
           }
           else if (ev.kind === 'score_check' || ev.kind === 'score_seed') {

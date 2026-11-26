@@ -45,7 +45,7 @@ native bool Score_GetAltHalf(int &walk, int &tank, int &door, float raw[9], int 
 // AskPluginLoad2 and feature-checked on its own, read only by pug-altscore.inc.
 native bool Score_GetAltCurve(int curve[21], int &tankOpen, int &tankClose);
 
-#define PLUGIN_VERSION "0.3.50"
+#define PLUGIN_VERSION "0.3.51"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who
@@ -4919,6 +4919,7 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 		// already the per-half accumulators.
 		int mine = (survEnd[0] != '\0') ? (StrEqual(survEnd, "a") ? g_iHalfScoreA : g_iHalfScoreB) : 0;
 		EmitRoundEnd(half, survEnd, mine, alive);
+		EmitRoundParts(half, score);
 
 		// Shadow alt half: read after the real round-end work, so a fault in
 		// the cross-plugin native cannot cost the real score.
@@ -4942,6 +4943,46 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 	// it. After the retry timer exists, so a fault here cannot cost the real
 	// score.
 	AltScore_Capture(half, survEnd);
+}
+
+/** 0.3.51: the parts the engine computed this half's round score from, read
+ *  in the same frame as the score itself (TryReadRoundScore succeeded just
+ *  before, after l4dscores' round_end Pre pass), so the site can recompute it
+ *  (src/scoreCheck.ts, versusRoundScore):
+ *
+ *    ROUND_PARTS map=<map> half=<h> score=<raw half score> comp=<n> dist=<n>
+ *                hb=<n> mult=<n> mapmult=<x.xxxx>|unknown [mapbits=<int>] rule=std
+ *
+ *  CTerrorGameRules::RecomputeTeamScores scores
+ *      ceil(float((m_iVersusCompletion + m_iVersusHealthBonus)
+ *                 x (m_iVersusSurvivalMultiplier, when not 0) x VersusModifier))
+ *  and those three are netprops it writes in the same call as the score.
+ *  m_flMapVersusScoreMultiplier is not networked: the engine reads it from the
+ *  mission file's VersusModifier with KeyValues::GetFloat, which is exactly
+ *  how !gg's loader reads it (pug-gg.inc; l4dscores reads the same key but has
+ *  no native for it). mapbits= is that float's bit pattern so the site can
+ *  redo the float rounding exactly; mapmult=unknown (and no mapbits) when the
+ *  map is in no mission file or two files disagree. score= is the raw number
+ *  read for this half, never the running total ROUND_END carries. rule=std
+ *  names that formula; another rule (health-run scoring) gets another name
+ *  and the site skips the formula check for it. One UDP datagram, not
+ *  match-critical: a lost one costs only the check. */
+void EmitRoundParts(int half, int score)
+{
+	int comp = GameRules_GetProp("m_iVersusCompletion");
+	int dist = GameRules_GetProp("m_iVersusDistance");
+	int hb = GameRules_GetProp("m_iVersusHealthBonus");
+	int mult = GameRules_GetProp("m_iVersusSurvivalMultiplier");
+	char mm[64];
+	float f;
+	if (Gg_CurrentModifier(f))
+	{
+		// +0.00005 only for the display value: SourcePawn truncates.
+		Format(mm, sizeof(mm), "mapmult=%.4f mapbits=%d", f + 0.00005, view_as<int>(f));
+	}
+	else strcopy(mm, sizeof(mm), "mapmult=unknown");
+	EmitPug("ROUND_PARTS map=%s half=%d score=%d comp=%d dist=%d hb=%d mult=%d %s rule=std",
+		g_sCurrentMap, half, score, comp, dist, hb, mult, mm);
 }
 
 /** One read attempt of the current half's survivor round score. Returns the
@@ -5111,6 +5152,7 @@ public Action Timer_ReadScore(Handle timer, DataPack pack)
 	g_bScoreReadPending = false;
 	int mine = (survEnd[0] != '\0') ? (StrEqual(survEnd, "a") ? g_iHalfScoreA : g_iHalfScoreB) : 0;
 	EmitRoundEnd(half, survEnd, mine, alive);
+	EmitRoundParts(half, score);
 	AltScore_SendPending();
 	if (second) FinishSecondHalf();
 	return Plugin_Stop;

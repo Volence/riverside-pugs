@@ -62,6 +62,22 @@ export interface ScMap {
   b: number;
 }
 
+/** ROUND_PARTS (pug-match 0.3.51): what the engine scored a half from. */
+export interface ScParts {
+  ordinal: number;
+  half: number;
+  map: string;
+  /** The raw half score read, not ROUND_END's running total. */
+  score: number;
+  comp: number;
+  dist: number;
+  hb: number;
+  mult: number;
+  /** VersusModifier as float32 bits; null when the plugin did not know it. */
+  mapBits: number | null;
+  rule: string;
+}
+
 export interface ScoreCheckInput {
   matchId: number;
   /** match_players: steamid -> team. */
@@ -84,6 +100,8 @@ export interface ScoreCheckInput {
   /** True at completion: missing data is reported as "could not check". Mid
    *  match it is silent, because a late or dropped datagram may still land. */
   final: boolean;
+  /** ROUND_PARTS rows. Absent or empty from an older plugin: no finding. */
+  parts?: ScParts[];
   /** A short human name for a map, e.g. "Dead Air 2". */
   label?: (ordinal: number, map: string) => string;
 }
@@ -96,12 +114,16 @@ export type FindingKind =
   | 'dump_total'     // the dump's MAP lines do not add up to its END line
   | 'unchecked'      // one per match, at completion: what could not be checked
   | 'l4dscores'      // SCORE_CHECK: l4dscores' totals differ from pug-match's
-  | 'seed_order';    // SCORE_SEED: l4dscores sent the other team out first
+  | 'seed_order'     // SCORE_SEED: l4dscores sent the other team out first
+  | 'score_formula'  // ROUND_PARTS: the half's score is not what its parts give
+  | 'parts_vs_round';// ROUND_PARTS score= differs from the half score ROUND_END implies
 
 export interface Finding {
   kind: FindingKind;
   /** Map ordinal, or -1 for a match-level finding. */
   ordinal: number;
+  /** Set for per-half findings: alerts are deduplicated per half. */
+  half?: number;
   text: string;
 }
 
@@ -159,6 +181,38 @@ function sideByPlayers(
 
 function fmtMap(a: number, b: number): string {
   return `A ${a} to B ${b}`;
+}
+
+/** float32 from its bit pattern. */
+export function floatFromBits(bits: number): number {
+  const dv = new DataView(new ArrayBuffer(4));
+  dv.setInt32(0, bits | 0);
+  return dv.getFloat32(0);
+}
+
+/** CTerrorGameRules::RecomputeTeamScores (l4d-source, terrorgamerules/
+ *  RecomputeTeamScores.cpp), exactly:
+ *
+ *    score = completion + health bonus, times the survival multiplier when
+ *    it is not 0; then ceilf(RoundToFloat((long double)score * mapMult)).
+ *
+ *  The product of an int below 2^16 and a float (24-bit mantissa) is exact in
+ *  the engine's 80-bit x87 register and exact in a JS double (53 bits), so
+ *  both sides round the SAME exact value once to float32, nearest-even
+ *  (fstps there, Math.fround here), and ceil it. An SSE build would do one
+ *  correctly rounded float multiply, which is the same value. So no
+ *  tolerance is needed, provided mapMult is the engine's float bit for bit,
+ *  which is why the plugin sends its bits. The rounding matters: at 1.35, 20
+ *  points are 27 (the float 1.35000002 times 20 rounds back to 27.0), where a
+ *  double ceil would say 28.
+ *
+ *  Finales need nothing special: the engine has already forced completion to
+ *  100 (or blended finale progress in) before it stores m_iVersusCompletion,
+ *  and that stored value is what the plugin sends. */
+export function versusRoundScore(comp: number, hb: number, mult: number, mapMult: number): number {
+  let score = comp + hb;
+  if (mult !== 0) score *= mult;
+  return Math.ceil(Math.fround(score * mapMult));
 }
 
 /** Run the check. Pure: rows in, findings out. */
@@ -266,7 +320,42 @@ export function checkScores(input: ScoreCheckInput): Finding[] {
         }
       }
     }
+    // The raw half score ROUND_PARTS read against the half score ROUND_END
+    // implies (its score= is the team's running total for the map). Only
+    // where both exist: a missing ROUND_PARTS is never reported.
+    for (const x of halves) {
+      const p = (input.parts ?? []).find((q) => q.ordinal === ordinal && q.half === x.h);
+      if (!p || !x.r || !x.r.reliable) continue;
+      let own = x.r.score;
+      if (x.h === 2 && h1.r && h1.r.survTeam === x.r.survTeam) {
+        if (!h1.r.reliable) continue;
+        own = x.r.score - h1.r.score;
+      }
+      if (own !== p.score) {
+        out.push({
+          kind: 'parts_vs_round', ordinal, half: x.h,
+          text: `${head}, half ${x.h}: two readings of the round score disagree. The round end line credits team ${T(x.r.survTeam)} with ${own} for this half, but the raw round score read for the half was ${p.score}. The map score uses the round end line; check the demo.`,
+        });
+      }
+    }
     if (input.final && noUse.length > 0) unchecked.push(`${label}: ${noUse.join('; ')}`);
+  }
+
+  // The formula: every half that sent its parts under today's rule. Self
+  // contained, so it does not wait for the map to finish.
+  for (const p of input.parts ?? []) {
+    if (p.rule !== 'std' || p.mapBits === null) continue;
+    const mapMult = floatFromBits(p.mapBits);
+    const want = versusRoundScore(p.comp, p.hb, p.mult, mapMult);
+    if (want === p.score) continue;
+    const label = input.label ? input.label(p.ordinal, p.map) : `map ${p.ordinal + 1} (${p.map})`;
+    const r = input.rounds.find((x) => x.ordinal === p.ordinal && x.half === p.half && x.ended);
+    const who = r ? ` for team ${T(r.survTeam)}` : '';
+    const mult = p.mult === 0 ? 'no survivor multiplier (nobody made it)' : `survivor multiplier ${p.mult}`;
+    out.push({
+      kind: 'score_formula', ordinal: p.ordinal, half: p.half,
+      text: `Match ${id}, ${label}, half ${p.half}: the round score does not match its parts. The server recorded ${p.score}${who}, but completion ${p.comp}%, health bonus ${p.hb}, ${mult} and map multiplier ${(Math.round(mapMult * 100) / 100).toFixed(2)} give ${want}. Something changed the score after the round ended; check the demo.`,
+    });
   }
 
   // 3c. The dump's maps against its total.
@@ -329,6 +418,11 @@ export function loadScoreCheckInput(
   const infected = playersPerHalf(db.prepare(
     'SELECT DISTINCT ordinal, half, steamid FROM match_si_lives WHERE match_id = ?',
   ).all(matchId) as { ordinal: number; half: number; steamid: string }[]);
+  const parts = (db.prepare(
+    `SELECT ordinal, half, parts_map AS map, parts_score AS score, parts_comp AS comp, parts_dist AS dist,
+            parts_hb AS hb, parts_mult AS mult, parts_mapbits AS mapBits, parts_rule AS rule
+     FROM match_round_feeds WHERE match_id = ? AND parts_score IS NOT NULL`,
+  ).all(matchId) as ScParts[]);
   const mapResults = (db.prepare(
     'SELECT ordinal, map, team_a_score AS a, team_b_score AS b FROM match_live_maps WHERE match_id = ?',
   ).all(matchId) as ScMap[]);
@@ -336,7 +430,7 @@ export function loadScoreCheckInput(
   let name: string | null = null;
   try { name = campaign ? campaignDisplayName(db, campaign) : null; } catch { name = null; }
   return {
-    matchId, roster, rounds, flows, infected, mapResults,
+    matchId, roster, rounds, flows, infected, mapResults, parts,
     dump: opts.dump ?? null, final: opts.final,
     label: (ordinal, map) => (name ? `${name} ${ordinal + 1}` : `map ${ordinal + 1}`) + ` (${map})`,
   };
@@ -351,7 +445,8 @@ export function raiseScoreFindings(
   const ins = db.prepare('INSERT OR IGNORE INTO match_score_alerts (match_id, ordinal, kind) VALUES (?, ?, ?)');
   const raised: Finding[] = [];
   for (const f of findings) {
-    if (ins.run(matchId, f.ordinal, f.kind).changes === 0) continue;
+    const key = f.half !== undefined ? `${f.kind}:h${f.half}` : f.kind;
+    if (ins.run(matchId, f.ordinal, key).changes === 0) continue;
     raised.push(f);
     publish({ kind: 'problem', matchId, text: f.text, link: { label: 'Match page', path: `/match/${matchId}` } });
   }
@@ -453,6 +548,37 @@ export function recordScoreCheckLine(
     return f ? raiseScoreFindings(db, matchId, [{ ...f, ordinal }], publish) : [];
   } catch (err) {
     console.error('[scoreCheck] SCORE line failed (non-fatal):', err);
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ROUND_PARTS (pug-match 0.3.51)
+
+type RoundPartsEvent = Extract<LogEvent, { kind: 'round_parts' }>;
+
+/** Store a half's score parts on its match_round_feeds row, then run the
+ *  check (the formula needs nothing else, so it can alert at once). Filed
+ *  under the map the line names, as ROUND_END is. Never throws. */
+export function recordRoundParts(
+  db: DB, ev: RoundPartsEvent,
+  publish: (e: AdminEvent) => void = publishAdminEvent,
+): Finding[] {
+  try {
+    const r = db.prepare("SELECT id FROM matches WHERE token = ? AND state = 'live'").get(ev.token) as { id: number } | undefined;
+    if (!r) return [];
+    const ordinal = ordinalOf(db, r.id, ev.map);
+    db.prepare(
+      `INSERT INTO match_round_feeds (match_id, ordinal, half, parts_map, parts_score, parts_comp, parts_dist, parts_hb, parts_mult, parts_mapmult, parts_mapbits, parts_rule)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (match_id, ordinal, half) DO UPDATE SET
+         parts_map = excluded.parts_map, parts_score = excluded.parts_score, parts_comp = excluded.parts_comp,
+         parts_dist = excluded.parts_dist, parts_hb = excluded.parts_hb, parts_mult = excluded.parts_mult,
+         parts_mapmult = excluded.parts_mapmult, parts_mapbits = excluded.parts_mapbits, parts_rule = excluded.parts_rule`,
+    ).run(r.id, ordinal, ev.half, ev.map, ev.score, ev.comp, ev.dist, ev.hb, ev.mult, ev.mapMult, ev.mapBits, ev.rule);
+    return runScoreCheck(db, r.id, { final: false }, publish);
+  } catch (err) {
+    console.error('[scoreCheck] ROUND_PARTS failed (non-fatal):', err);
     return [];
   }
 }

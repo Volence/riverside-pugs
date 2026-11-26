@@ -129,6 +129,7 @@ PUG <token> MATCH_START map=<map>
 PUG <token> MAP_RESULT map=<map> a=<n> b=<n>
 PUG <token> SCORE_CHECK map=<map> pug=<a>,<b> l4dscores=<a>,<b> engine=<x>,<y> engine_map=pug|slot carry=<a>,<b> first=a|b|none
 PUG <token> SCORE_SEED map=<map> l4dscores=a|b pug=a|b|none totals=<a>,<b>
+PUG <token> ROUND_PARTS map=<map> half=1|2 score=<n> comp=<n> dist=<n> hb=<n> mult=<n> mapmult=<x.xxxx>|unknown [mapbits=<int>] rule=std
 PUG <token> HEARTBEAT
 PUG <token> PLAYER steamid=<id64> event=connect|disconnect
 PUG <token> LEAVE steamid=<id64> remaining=<s> [held=0|1 hold_left=<s> auto=0|1]
@@ -147,6 +148,15 @@ when l4dscores' next-map order overrides this plugin's totals (the LogError in
 SeedNewMapSides). The site alerts staff on a SCORE_SEED, and on a SCORE_CHECK
 whose l4dscores pair differs from `pug=`; the engine pair is only reported
 (src/scoreCheck.ts). An older site ignores both lines.
+
+`ROUND_PARTS` (0.3.51 and later) follows each ROUND_END whose score was read:
+the raw half score and the netprops the engine computed it from
+(m_iVersusCompletion, m_iVersusDistance, m_iVersusHealthBonus,
+m_iVersusSurvivalMultiplier), read in the same frame, plus the map's
+VersusModifier from the mission file (`mapbits=` is its float32 bit pattern;
+`mapmult=unknown` when no mission file lists the map or two disagree). The site
+recomputes the score with the engine's formula when `rule=std` and alerts
+staff on a difference. An older site ignores the line.
 
 `LEAVE` is sent when a rostered player really disconnects, and again (0.3.4 and
 later, with the bracketed keys) whenever an admin changes that player's clock
