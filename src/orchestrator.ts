@@ -111,6 +111,9 @@ export function campaignRunsOn(db: DB, campaign: string, server: ServerRow): boo
 /** How a box that held a side game is released when the match does not go
  *  live on it: the restart is what clears pug-sidegame's state. */
 const FORCED_RESTART = { restart: true, forceRestart: true };
+/** How long the first map may take to load before setup gives up. Well under
+ *  the rcon turn's five minute hold, well over any load seen (5.4 s). */
+const MAP_LOAD_TIMEOUT_MS = 30_000;
 
 interface MatchRow {
   id: number;
@@ -341,7 +344,12 @@ export class RealOrchestrator implements Orchestrator {
       if (!isMapName(firstMap)) {
         throw new Error(`${entry.name} starts on ${JSON.stringify(firstMap)}, which is not a valid map name`);
       }
-      await rcon.exec(`changelevel ${firstMap}`);
+      // srcds answers changelevel once the map has LOADED, not when it starts
+      // (the terminator packet is read after the load), so this wait is the
+      // load time. Most first maps take about 3 s; c3m1_plankcountry takes
+      // 5.4 s on Riverside #7, which the usual 5 s exec timeout turned into
+      // two setup_failed aborts (matches 1272 and 1289) on a box that was fine.
+      await rcon.exec(`changelevel ${firstMap}`, MAP_LOAD_TIMEOUT_MS);
       markLive(this.db, server.id);
       this.db.prepare("UPDATE matches SET state = 'live', went_live_at = datetime('now') WHERE id = ?")
         .run(matchId);

@@ -21,11 +21,19 @@ import { invalidateCampaignCache, setMissionsDirs } from '../src/campaignRegistr
 function fakeServer(
   dumpBody: string | ((cmd: string) => string),
   overrides: Record<string, string> = {},
+  // Keyed by command name: how long the box is busy before it answers, which
+  // is what a map load does to srcds (nothing is sent until the load is over).
+  busyMs: Record<string, number> = {},
 ): Promise<{ port: number; cmds: string[]; close: () => Promise<void> }> {
   const cmds: string[] = [];
   return new Promise((resolve) => {
-    const server = net.createServer((sock) => {
+    const server = net.createServer((rawSock) => {
       let buf: Buffer = Buffer.alloc(0);
+      let free: Promise<void> = Promise.resolve();
+      const sock = {
+        on: rawSock.on.bind(rawSock),
+        write: (b: Buffer) => { void free.then(() => { if (!rawSock.destroyed) rawSock.write(b); }); },
+      };
       sock.on('data', (chunk) => {
         buf = Buffer.concat([buf, chunk as Buffer]);
         const { packets, rest } = decodePackets(buf);
@@ -36,6 +44,8 @@ function fakeServer(
             sock.write(encodePacket(p.id, SERVERDATA_AUTH_RESPONSE, ''));
           } else if (p.type === SERVERDATA_EXECCOMMAND) {
             cmds.push(p.body);
+            const busy = busyMs[p.body.split(' ')[0]];
+            if (busy) free = free.then(() => new Promise((r) => setTimeout(r, busy)));
             // Keyed by command name: how a test stands in for a plugin too old
             // to know a command, which srcds answers with "Unknown command".
             const canned = overrides[p.body.split(' ')[0]];
@@ -80,6 +90,29 @@ let db: DB;
 beforeEach(() => { db = openDb(':memory:'); });
 
 describe('RealOrchestrator', () => {
+  // Matches 1272 and 1289 (2026-11-23, 2026-11-26): srcds answers changelevel
+  // only once the map has loaded, c3m1_plankcountry takes 5.4 s on Riverside
+  // #7, and the 5 s exec timeout aborted both as setup_failed.
+  it('setupMatch waits out a map load that is longer than the rcon exec timeout', async () => {
+    const srv = await fakeServer('', {}, { changelevel: 600 });
+    cleanup.push(srv.close);
+    const serverId = addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+    const listener = new LogListener(() => {});
+    await listener.listen(0);
+    cleanup.push(() => listener.close());
+    const orch = new RealOrchestrator({
+      db, listener, logPublicAddress: '127.0.0.1:27500',
+      releaser: new ServerReleaser(db, async () => {}),
+      makeRcon: (o) => ({ ...o, timeoutMs: 300 }),
+    });
+    const mid = seedMatch(db);
+    await orch.setupMatch(mid);
+
+    const m = db.prepare('SELECT state, abort_cause FROM matches WHERE id = ?').get(mid) as any;
+    expect(m).toEqual({ state: 'live', abort_cause: null });
+    expect(getServer(db, serverId)!.status).toBe('live');
+  });
+
   it('setupMatch reserves a server, configures it over RCON, marks match live', async () => {
     const srv = await fakeServer('');
     cleanup.push(srv.close);

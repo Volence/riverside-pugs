@@ -159,7 +159,9 @@ export class RconClient {
     }
   }
 
-  exec(cmd: string): Promise<string> {
+  /** `timeoutMs` overrides the client's own for this one command: for the few
+   *  that srcds answers late by design (a map load answers when it is over). */
+  exec(cmd: string, timeoutMs: number = this.timeoutMs): Promise<string> {
     if (!this.sock) return Promise.reject(new Error('rcon not connected'));
     const id = this.nextId++;
     const markerId = this.nextId++;
@@ -169,7 +171,7 @@ export class RconClient {
         this.parts.delete(id);
         this.markers.delete(markerId);
         reject(new Error(`rcon exec timeout: ${cmd}`));
-      }, this.timeoutMs);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (body) => { clearTimeout(timer); resolve(body); },
         reject: (e) => { clearTimeout(timer); reject(e); },
