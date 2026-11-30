@@ -5,8 +5,8 @@ import { resolvePatch } from './balanceFold.js';
 
 /**
  * The Game values page: every catalogue value as the servers ran it in the
- * newest round on a settled (balance) config, its vanilla value, when it last
- * changed, and the rules that apply now. See
+ * newest ranked queue round, its vanilla value, when it last changed, and the
+ * rules that apply now. See
  * docs/superpowers/specs/2026-09-24-balance-catalogue-values-design.md.
  */
 
@@ -62,56 +62,50 @@ const multiply = (a: string | undefined, b: string | undefined): string | undefi
   return Number.isFinite(x) ? String(Math.round(x * 1000) / 1000) : undefined;
 };
 
-interface PatchRow { id: number; inputs_json: string | null; name: string | null; published_at: string | null; triage: string }
+interface PatchRow { id: number; inputs_json: string | null }
 /** A run of consecutive queue rounds on one sighted patch that counts for a
  *  balance patch. */
 interface Run { at: string; patchId: number; inv: Inventory }
 
-/** The settled config history, from the queue rounds in time order: each
- *  round's sighted patch (its own reported values, so a value a folded patch
- *  started watching shows) counted for the balance patch it resolves to.
- *  Rounds on a pending patch are left out. Walking rounds rather than patches
- *  dates a return to an earlier config (A, B, A reuses A's row) at the return. */
-function settledRuns(db: DB): { runs: Run[]; reviewing: boolean; unsettled: Inventory | null } {
+/** The config history from ranked queue rounds in time order: each round's
+ *  sighted patch (its own reported values, so a newly watched value shows at
+ *  once) credited to the patch it resolves to. Pending patches count directly
+ *  so Game values stays current after a deploy without waiting on manual
+ *  triage. Walking rounds rather than patches dates a return to an earlier
+ *  config (A, B, A reuses A's row) at the return. */
+function queueRuns(db: DB): Run[] {
   const rounds = db.prepare(`SELECT r.started_at AS at, COALESCE(r.sighted_patch_id, r.patch_id) AS sighted
     FROM match_rounds r JOIN matches m ON m.id = r.match_id
     WHERE m.origin = 'queue' AND r.started_at IS NOT NULL AND COALESCE(r.sighted_patch_id, r.patch_id) IS NOT NULL
     ORDER BY r.started_at, r.match_id, r.ordinal, r.half`).all() as { at: string; sighted: number }[];
-  const getPatch = db.prepare("SELECT id, inputs_json, name, published_at, COALESCE(triage, 'balance') AS triage FROM balance_patches WHERE id = ?");
-  const info = new Map<number, { settled: false; pending: boolean; inv: Inventory | null } | { settled: true; patchId: number; inv: Inventory }>();
+  const getPatch = db.prepare('SELECT id, inputs_json FROM balance_patches WHERE id = ?');
+  const info = new Map<number, { ok: false } | { ok: true; patchId: number; inv: Inventory }>();
   const infoOf = (sighted: number) => {
     let i = info.get(sighted);
     if (i) return i;
-    const own = getPatch.get(sighted) as PatchRow | undefined;
+    const own = getPatch.get(sighted) as Pick<PatchRow, 'id' | 'inputs_json'> | undefined;
     const target = resolvePatch(db, sighted);
-    const eff = target === sighted ? own : (getPatch.get(target) as PatchRow | undefined);
     let inv: Inventory | null = null;
     try { inv = own?.inputs_json ? (JSON.parse(own.inputs_json) as Inventory) : null; } catch { inv = null; }
-    i = eff?.triage === 'balance' && inv ? { settled: true, patchId: target, inv } : { settled: false, pending: eff?.triage === 'pending', inv };
+    i = inv ? { ok: true, patchId: target, inv } : { ok: false };
     info.set(sighted, i);
     return i;
   };
   const runs: Run[] = [];
   let lastSighted: number | null = null;
-  let reviewing = false;
-  let unsettled: Inventory | null = null;
   for (const r of rounds) {
     const i = infoOf(r.sighted);
-    if (!i.settled) { reviewing = i.pending; if (i.inv) unsettled = i.inv; continue; }
-    reviewing = false;
+    if (!i.ok) continue;
     if (r.sighted !== lastSighted) runs.push({ at: r.at, patchId: i.patchId, inv: i.inv });
     lastSighted = r.sighted;
   }
-  return { runs, reviewing, unsettled };
+  return runs;
 }
 
 export function gameValues(db: DB, cat: Catalogue, opts: { admin: boolean }): GameValues {
-  const { runs, reviewing, unsettled } = settledRuns(db);
+  const runs = queueRuns(db);
   const current = runs.length ? runs[runs.length - 1] : null;
-  // Nothing settled yet (a site whose only balance patches are historical,
-  // with no reported values): show the newest reported config rather than a
-  // page of blanks. `reviewing` stays set, so the page says it is not settled.
-  const inv: Inventory = current?.inv ?? unsettled ?? {};
+  const inv: Inventory = current?.inv ?? {};
   const patchView = (id: number) => {
     const p = db.prepare('SELECT id, name, published_at FROM balance_patches WHERE id = ?').get(id) as
       { id: number; name: string | null; published_at: string | null } | undefined;
@@ -191,6 +185,5 @@ export function gameValues(db: DB, cat: Catalogue, opts: { admin: boolean }): Ga
   })).filter((g) => g.values.length > 0 || g.rules.length > 0);
 
   const asOf = current ? { patchId: current.patchId, number: patchNumber(db, current.patchId) } : null;
-  const extra = !current && unsettled ? { unsettled: true as const } : {};
-  return opts.admin ? { asOf, reviewing, ...extra, groups } : { reviewing, ...extra, groups };
+  return opts.admin ? { asOf, reviewing: false, groups } : { reviewing: false, groups };
 }

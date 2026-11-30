@@ -128,9 +128,14 @@ function Choice<T extends string>(
 }
 
 export function StreamWidgets({ steamid }: { steamid: string }): JSX.Element {
+  const fromHash = typeof location !== 'undefined' && location.hash === '#stream-widgets';
   const [open, setOpenState] = useState(() => {
+    if (fromHash) return true;
     try { return localStorage.getItem(OPEN_KEY) === '1'; } catch { return false; }
   });
+  useEffect(() => {
+    if (fromHash) document.getElementById('stream-widgets')?.scrollIntoView?.();
+  }, [fromHash]);
   const setOpen = (next: boolean) => {
     setOpenState(next);
     try {
@@ -140,7 +145,7 @@ export function StreamWidgets({ steamid }: { steamid: string }): JSX.Element {
   };
 
   return (
-    <Panel class="swidgets">
+    <Panel class="swidgets" id="stream-widgets">
       <h3>Stream widgets</h3>
       <p class="muted">Show your Riverside numbers on stream. In OBS: Sources, +, Browser, then paste the link.</p>
       {open ? (

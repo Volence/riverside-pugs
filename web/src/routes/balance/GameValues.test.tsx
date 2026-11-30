@@ -27,12 +27,12 @@ const data: GV = {
 };
 
 describe('GameValues', () => {
-  it('renders groups, values against vanilla, the last change linked to its patch, and rules', async () => {
+  it('renders groups, values against vanilla, the last change patch and date, and rules', async () => {
     mockApi.gameValues.mockResolvedValue({ ...data, groups: [data.groups[0]] });
     render(<GameValues />);
     expect(await screen.findByText('Tank health')).toBeTruthy();
     expect(screen.getByText('8000').closest('tr')!.className).toContain('values-differs');
-    expect((screen.getByText('Tank 8000') as HTMLAnchorElement).getAttribute('href')).toBe('/balance#patch-7');
+    expect(screen.getByText(/Tank 8000/)).toBeTruthy();
     expect(screen.getByTitle('Not reported by the servers yet').textContent).toBe('?');
     expect(screen.getByText('unchanged since tracking began')).toBeTruthy();
     expect(screen.getByText('Fire damage to the tank is capped.')).toBeTruthy();

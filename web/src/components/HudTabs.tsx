@@ -47,7 +47,7 @@ function FeedbackLink() {
   if (!site?.discordInviteUrl) return null;
   return (
     <a class="hudtabs__feedback" href={site.discordInviteUrl} target="_blank" rel="noopener noreferrer">
-      New and in testing: send feedback on Discord
+      Send feedback on Discord
     </a>
   );
 }

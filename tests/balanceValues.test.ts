@@ -115,26 +115,23 @@ describe('gameValues', () => {
     expect(v.lastChange).toMatchObject({ at: '2026-09-23 00:00:00', patch: { name: 'Base' } });
   });
 
-  it('keeps the settled balance value while a newer config waits for triage', () => {
+  it('shows the newest reported queue config directly without waiting for triage', () => {
     sight(db, 3, s1, INV('9000'), 'queue', '2026-09-23 00:00:00'); // a new patch, pending
     const g = gameValues(db, CAT, { admin: false });
-    expect(g.groups[0].values[0]).toMatchObject({ value: '8000', lastChange: { at: '2026-09-22 00:00:00' } });
-    expect(g.reviewing).toBe(true);
-    expect(gameValues(db, CAT, { admin: false }).groups[0].rules.map((r) => r.text)).toContain('Tank has 8000 HP.');
-    // Triaged as balance, it becomes the value.
+    expect(g.groups[0].values[0]).toMatchObject({ value: '9000', lastChange: { at: '2026-09-23 00:00:00', patch: null } });
+    expect(g.reviewing).toBe(false);
+    // Marking it as a balance patch keeps the same live value.
     db.prepare("UPDATE balance_patches SET triage = 'balance' WHERE triage = 'pending'").run();
     const after = gameValues(db, CAT, { admin: false });
-    expect(after.groups[0].values[0].value).toBe('9000');
+    expect(after.groups[0].values[0]).toMatchObject({ value: '9000', lastChange: { at: '2026-09-23 00:00:00', patch: null } });
     expect(after.reviewing).toBe(false);
   });
 
-  it('with nothing settled yet, shows the newest reported config and says it is under review', () => {
-    // Production before the first triage: every patch with reported values is pending.
+  it('still reports current values and change history when every patch is pending', () => {
     db.prepare("UPDATE balance_patches SET triage = 'pending'").run();
     const g = gameValues(db, CAT, { admin: false });
-    expect(g.reviewing).toBe(true);
-    expect(g.unsettled).toBe(true);
-    expect(g.groups[0].values[0]).toMatchObject({ value: '8000', status: 'reported', lastChange: null });
+    expect(g.reviewing).toBe(false);
+    expect(g.groups[0].values[0]).toMatchObject({ value: '8000', status: 'reported', lastChange: { at: '2026-09-22 00:00:00' } });
   });
 
   it('reads a folded patch: its own reported values, credited to the patch it counts for', () => {

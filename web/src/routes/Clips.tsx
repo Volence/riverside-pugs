@@ -3,6 +3,7 @@ import { useLocation } from 'preact-iso';
 import { api, type ClipCard } from '../api';
 import { Empty, Panel } from '../components/bits';
 import { PageHeader } from '../components/PageHeader';
+import { SectionTabs, WATCH_SECTION } from '../components/SectionTabs';
 import { fmtAgo } from '../format';
 
 /** "Double skeet", "Triple skeet", "Quad skeet", then "<n>-skeet streak":
@@ -179,6 +180,7 @@ export function Clips() {
   );
   return (
     <div class="page page--list">
+      <SectionTabs section={WATCH_SECTION} active="clips" />
       <PageHeader eyebrow="Riverside" title="Clips" />
       <p class="clipintro">
         Every double and triple skeet, filmed from the skeeter's eyes, and every quad cap, from the infected who landed the fourth pin.

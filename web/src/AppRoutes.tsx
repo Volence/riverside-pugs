@@ -5,7 +5,6 @@ import { Redirect } from './components/Redirect';
 import { Play } from './routes/Play';
 import { Leaderboard } from './routes/Leaderboard';
 import { Matches } from './routes/Matches';
-import { BalanceNotes } from './routes/BalanceNotes';
 import { GameValues } from './routes/balance/GameValues';
 import { Live } from './routes/Live';
 import { Streams } from './routes/Streams';
@@ -104,6 +103,8 @@ const WrappedPreview = (p: { season?: string; steamid?: string }) => <Wrapped {.
 const BansMoved = () => <Redirect to="/admin/people/bans" />;
 // The connect lines now live in the studio's On air box.
 const CastMoved = () => <Redirect to="/cast/studio" />;
+// The public change log was retired in favour of News / Patch notes and Game values.
+const BalanceMoved = () => <Redirect to="/balance/values" />;
 
 /**
  * Every URL the site answers, in one place.
@@ -128,13 +129,13 @@ export function AppRoutes(
       <Route path="/news" component={News} />
       <Route path="/patch-notes" component={PatchNotes} />
       <Route path="/news/:id" component={NewsPostPage} />
-      <Route path="/balance" component={BalanceNotes} />
+      <Route path="/balance" component={BalanceMoved} />
       <Route path="/balance/values" component={GameValues} />
       <Route path="/live" component={Live} me={me} />
       <Route path="/cast" component={CastMoved} />
       <Route path="/cast/studio" component={CastStudio} />
       <Route path="/cast/desk" component={CastDesk} />
-      <Route path="/streams" component={Streams} />
+      <Route path="/streams" component={Streams} session={session} />
       <Route path="/clips" component={Clips} />
       <Route path="/match/:id" component={MatchDetail} me={me} staff={staff} />
       <Route path="/maps" component={Maps} />

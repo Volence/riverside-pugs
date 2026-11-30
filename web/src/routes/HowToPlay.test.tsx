@@ -38,10 +38,28 @@ describe('HowToPlay facts', () => {
     expect(text).not.toMatch(/nobody's rating changes/);
   });
 
-  it('lists the forfeit command and has the practice and events sections', () => {
+  it('lists the forfeit command, viewmodel and newer commands, and has the practice, streaming and events sections', () => {
     const { container } = render(<HowToPlay session={{ kind: 'anonymous' }} />);
-    expect(container.textContent).toContain('!gg');
+    const text = container.textContent!;
+    expect(text).toContain('!gg');
+    expect(text).toContain('!noviewmodel');
+    expect(text).toContain('sm_noviewmodel');
+    expect(text).toContain('!tanks');
+    expect(text).toContain('!rq');
+    expect(text).toContain('!myrates');
+    expect(text).toContain('10 ms');
     expect(container.querySelector('#practice')).toBeTruthy();
+    expect(container.querySelector('#streaming')).toBeTruthy();
     expect(container.querySelector('#events a[href="/events"]')).toBeTruthy();
+    expect(container.querySelector('#hud a[href="/autoexec"]')).toBeTruthy();
+    expect(container.querySelector('#watching a[href="/clips"]')).toBeTruthy();
+    expect(container.querySelector('#playing a[href="/balance/values"]')).toBeTruthy();
+  });
+
+  it('links signed-in streamers straight to their profile account and stream widgets', () => {
+    const me = { steamid: '76561198000000001', name: 'alice', avatar: null, status: 'active' as const, isAdmin: false };
+    const { container } = render(<HowToPlay session={{ kind: 'active', me }} />);
+    expect(container.querySelector('#streaming a[href="/player/76561198000000001#account"]')).toBeTruthy();
+    expect(container.querySelector('#streaming a[href="/player/76561198000000001#stream-widgets"]')).toBeTruthy();
   });
 });

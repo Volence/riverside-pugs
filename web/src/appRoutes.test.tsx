@@ -24,6 +24,12 @@ describe('the site route table', () => {
     await waitFor(() => expect(location.pathname).toBe('/admin/people/bans'));
   });
 
+  it('redirects the retired /balance change log URL to Game values', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+    open('/balance');
+    await waitFor(() => expect(location.pathname).toBe('/balance/values'));
+  });
+
   it('mounts the panel below /admin, not the 404', async () => {
     open('/admin/people/bans');
     expect(await screen.findByText('Staff only.')).toBeTruthy();

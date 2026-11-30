@@ -68,6 +68,7 @@ import { loadCatalogue, watchKnobs as watchKnobsWithCatalogue, type Catalogue } 
 import { FleetReader } from './fleetReader.js';
 import { recordGgLine } from './ggVotes.js';
 import { adminFleetRoutes } from './routes/adminFleet.js';
+import { buildRobotsTxt, buildSitemapXml, injectPageMeta, NOINDEX_SHELL_META, resolvePageMeta } from './seo.js';
 import type { AddonsTransport } from './addonsTransport.js';
 import { verifyLogin as realVerifyLogin, fetchPersona as realFetchPersona } from './steamAuth.js';
 import { backfillPersonas } from './personaBackfill.js';
@@ -468,15 +469,13 @@ export async function finishWithRetry(
  *  production. */
 const STATIC_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'public');
 
-/** The app shell as bytes, or null when there is no built frontend to serve.
+/** The app shell as UTF-8 text, or null when there is no built frontend to serve.
  *
- *  Only for the malformed-URL handler, which runs before @fastify/static has
- *  decorated a reply and so has no sendFile to call: the fallback at the
- *  bottom of buildServer still goes through the plugin. Same file, same
- *  directory, so the two cannot serve different shells. */
-function readShell(): Buffer | null {
+ *  Used by both the SPA fallback and the malformed-URL handler so every page
+ *  response reads the exact same file and injects consistent SEO metadata. */
+function readShell(): string | null {
   try {
-    return readFileSync(join(STATIC_ROOT, 'index.html'));
+    return readFileSync(join(STATIC_ROOT, 'index.html'), 'utf8');
   } catch {
     return null;
   }
@@ -541,9 +540,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (e.code === 'FST_ERR_BAD_URL' && isPageRequest(req.method, req.raw.url ?? '')) {
         const shell = readShell();
         if (shell !== null) {
-          // Spelled out because this path sends bytes rather than going
-          // through @fastify/static, which appends the charset itself.
-          void res.type('text/html; charset=utf-8').send(shell);
+          const html = injectPageMeta(shell, NOINDEX_SHELL_META, deps.config.publicUrl);
+          void res.type('text/html; charset=utf-8').send(html);
           return;
         }
         // No built shell (a checkout that never ran the build, as in the
@@ -638,7 +636,23 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     renewSession(req, reply, deps.db, secureCookies);
   });
   await app.register(websocket);
-  await app.register(fastifyStatic, { root: STATIC_ROOT });
+  // index: false so GET / runs through our SEO-injected app shell below rather
+  // than serving static index.html directly.
+  await app.register(fastifyStatic, { root: STATIC_ROOT, index: false });
+
+  app.get('/robots.txt', async (_req, reply) => {
+    return reply
+      .type('text/plain; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=3600')
+      .send(buildRobotsTxt(deps.config.publicUrl));
+  });
+
+  app.get('/sitemap.xml', async (_req, reply) => {
+    return reply
+      .type('application/xml; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=300')
+      .send(buildSitemapXml(deps.db, deps.config.publicUrl));
+  });
 
   const membership = new GuildMembership();
   const presence = new VoicePresence();
@@ -2668,7 +2682,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (isPageRequest(req.method, req.url) && /^\/widget\/\d{17}\/[a-z]+\/?(\?|$)/.test(req.url)) {
       return reply.type('text/html').header('Cache-Control', 'no-cache').sendFile('widget.html', { cacheControl: false });
     }
-    if (isPageRequest(req.method, req.url)) return reply.type('text/html').sendFile('index.html');
+    if (isPageRequest(req.method, req.url)) {
+      const shell = readShell();
+      if (shell === null) return reply.code(404).type('text/html').send('404 Not Found');
+      const meta = resolvePageMeta(deps.db, req.url, deps.config.publicUrl);
+      const html = injectPageMeta(shell, meta, deps.config.publicUrl);
+      return reply.code(meta.statusCode).type('text/html; charset=utf-8').send(html);
+    }
     return reply.code(404).send({ error: 'not found' });
   });
 

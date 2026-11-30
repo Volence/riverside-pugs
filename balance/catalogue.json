@@ -291,14 +291,14 @@
       "source": "cvar",
       "unit": "s",
       "vanilla": "75",
-      "note": "A lit tank burns to death in this time whatever its health, unless a burn cap is on. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "A lit tank burns to death in this time whatever its health, unless a burn cap is on. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "l4d_tank_burn_cap",
       "group": "tank",
       "label": "Tank burn damage cap",
       "source": "cvar",
-      "note": "Most fire damage a tank can take in one round before the fire goes out. 0 means off: fire burns the tank to death. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "Most fire damage a tank can take in one round before the fire goes out. 0 means off: fire burns the tank to death. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "z_frustration_spawn_delay",
@@ -330,9 +330,9 @@
     {
       "id": "tank_control_disable",
       "group": "tank",
-      "label": "Rotoblin tank rotation off",
+      "label": "Tank rotation off",
       "source": "cvar",
-      "note": "1 means the game's own random lottery picks the tank player, as in vanilla. 0 switches on Rotoblin's rotation, where every infected player takes a turn.",
+      "note": "0 turns on our tank rotation: every infected player tanks once before anyone tanks twice (matched by SR rank across both teams in PUGs; type !tanks), and tanks cannot be passed. 1 uses vanilla random lottery.",
       "detail": true
     },
     {
@@ -783,7 +783,7 @@
       "label": "Boss spawn flow (min)",
       "source": "cvar",
       "vanilla": "0.1",
-      "note": "Earliest point a tank or witch can spawn on a middle map, as a share of the way through. First maps and finales use their own ranges, and many maps ban some stretches. Type !boss in game for the real spot."
+      "note": "Earliest point a tank or witch can spawn (true survivor flow), as a share of the way through. Intro and middle maps use the same range, with per-map banned stretches. Type !boss in game for the real spot."
     },
     {
       "id": "versus_boss_flow_max",
@@ -791,7 +791,7 @@
       "label": "Boss spawn flow (max)",
       "source": "cvar",
       "vanilla": "0.9",
-      "note": "Latest point a tank or witch can spawn on a middle map."
+      "note": "Latest point a tank or witch can spawn (true survivor flow) on intro and middle maps."
     },
     {
       "id": "l4d_saferoom_lock",
@@ -1098,7 +1098,7 @@
       "source": "cvar",
       "unit": "s",
       "vanilla": "15",
-      "note": "A lit witch burns to death in this time. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "A lit witch burns to death in this time. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "z_witch_berserk_range",
@@ -1201,7 +1201,7 @@
       "label": "Fire damage factor",
       "source": "cvar",
       "vanilla": "0.2",
-      "note": "Share of fire damage survivors take. Versus runs on Normal difficulty, so this is the one that applies. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "Share of fire damage survivors take. Versus runs on Normal difficulty, so this is the one that applies. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "inferno_damage",
@@ -1210,7 +1210,7 @@
       "source": "cvar",
       "unit": "HP",
       "vanilla": "40",
-      "note": "Damage per second standing in fire, before the fire damage factor above. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "Damage per second standing in fire, before the fire damage factor above. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "inferno_flame_lifetime",
@@ -1219,7 +1219,7 @@
       "source": "cvar",
       "unit": "s",
       "vanilla": "15",
-      "note": "How long a molotov or gas can fire keeps burning. Molotovs and gas cans are removed in our PUG mode, so this mostly matters in Lite."
+      "note": "How long a molotov or gas can fire keeps burning. Molotovs and gas cans are removed in PUG mode."
     },
     {
       "id": "z_ghost_travel_distance",
@@ -1647,6 +1647,110 @@
       "label": "Saferoom locked while a witch is alive",
       "source": "cvar",
       "note": "A live witch holds the door open."
+    },
+    {
+      "id": "l4d_smg_common_bonus",
+      "group": "weapons",
+      "label": "Uzi common infected damage multiplier",
+      "source": "cvar",
+      "unit": "x",
+      "vanilla": "1.0",
+      "note": "Damage multiplier for Uzi bullets hitting common infected only. Special infected, tank and witch damage is unchanged."
+    },
+    {
+      "id": "sgspread_ring1_bullets",
+      "group": "weapons",
+      "label": "Static shotgun inner ring pellets",
+      "source": "cvar",
+      "note": "Pellets on the inner ring of the static shotgun pattern (plus 1 center pellet and the remainder on the outer ring).",
+      "detail": true
+    },
+    {
+      "id": "sgspread_ring1_factor",
+      "group": "weapons",
+      "label": "Static shotgun inner ring factor",
+      "source": "cvar",
+      "note": "Full spread divided by inner ring radius. Higher pulls the inner ring tighter toward center.",
+      "detail": true
+    },
+    {
+      "id": "sgspread_ring2_factor",
+      "group": "weapons",
+      "label": "Static shotgun outer ring factor",
+      "source": "cvar",
+      "note": "Full spread divided by outer ring radius.",
+      "detail": true
+    },
+    {
+      "id": "l4d_lagcomp_skeet_falloff_start",
+      "group": "hunter",
+      "label": "Skeet falloff start distance",
+      "source": "cvar",
+      "unit": "units",
+      "vanilla": "0",
+      "note": "Distance where shotgun damage starts counting less toward the 150-damage skeet interrupt (raw damage to the hunter is unchanged). 0 means off."
+    },
+    {
+      "id": "l4d_lagcomp_skeet_falloff_end",
+      "group": "hunter",
+      "label": "Skeet falloff full distance",
+      "source": "cvar",
+      "unit": "units",
+      "note": "Distance where shotgun skeet falloff reaches its 60% floor.",
+      "detail": true
+    },
+    {
+      "id": "l4d_tank_rules_weapons",
+      "group": "tank",
+      "label": "Weapon swaps during a tank",
+      "source": "cvar",
+      "note": "0 off, 1 swaps locked, 2 one swap per tank, 3 switching to a different primary starts with an empty magazine (rounds moved to reserve, costing a reload). Same-weapon ammo refills are untouched."
+    },
+    {
+      "id": "z_tank_footstep_shake_duration",
+      "group": "tank",
+      "label": "Tank footstep shake duration",
+      "source": "cvar",
+      "unit": "s",
+      "vanilla": "2",
+      "note": "Duration of the screen shake when a tank walks nearby.",
+      "detail": true
+    },
+    {
+      "id": "z_tank_footstep_shake_amplitude",
+      "group": "tank",
+      "label": "Tank footstep shake strength",
+      "source": "cvar",
+      "vanilla": "5",
+      "note": "Strength of the tank footstep screen shake (softer than stock).",
+      "detail": true
+    },
+    {
+      "id": "tongue_no_progress_break_interval",
+      "group": "smoker",
+      "label": "Air-wedged tongue break delay",
+      "source": "cvar",
+      "unit": "s",
+      "vanilla": "10",
+      "note": "Time before a pulled survivor wedged in mid-air breaks free automatically. A huge value keeps them held until cleared.",
+      "detail": true
+    },
+    {
+      "id": "vomit_incap_unblock",
+      "group": "boomer",
+      "label": "Bile passes through biled incapped survivors",
+      "source": "cvar",
+      "note": "1 lets a human boomer's bile pass through an incapped survivor it already biled (for 1 s) to reach teammates behind.",
+      "detail": true
+    },
+    {
+      "id": "l4d_ledge_fix_min_damage",
+      "group": "survivors",
+      "label": "Ledge grab minimum fall damage",
+      "source": "cvar",
+      "unit": "HP",
+      "note": "Survivors only grab a ledge when the actual drop below would deal at least this much fall damage, blocking false hangs over short drops.",
+      "detail": true
     }
   ],
   "rules": [
@@ -2058,7 +2162,7 @@
     {
       "id": "ladder_block",
       "group": "si",
-      "text": "You cannot block an opponent climbing a ladder; standing on them bounces you off.",
+      "text": "You cannot block an opponent climbing a ladder: standing on them bounces you off. Climbing survivors cannot push a tank off a ladder top, and standing on a climbing tank's head moves the survivor onto open floor after 0.5 s.",
       "when": {
         "plugin": "l4d_ladderblock.smx"
       },
@@ -2157,7 +2261,7 @@
     {
       "id": "vomit_through",
       "group": "boomer",
-      "text": "Bile passes through other infected instead of being blocked by them.",
+      "text": "Bile passes through other infected and fences instead of being blocked by them, and human boomer bile passes through an already-biled incapped survivor for 1 s to reach teammates behind.",
       "when": {
         "plugin": "l4d_vomit_trace_patch.smx"
       },
@@ -2394,6 +2498,89 @@
       "text": "Map fixes: doors behave while survivors are down, finale breakables and the escape route stay consistent between halves, and physics props push and touch correctly.",
       "when": {
         "plugin": "l4d_incap_door_fix.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "static_shotgun_spread",
+      "group": "weapons",
+      "text": "Pump shotguns fire a fixed pellet pattern instead of random spread: one center pellet, an inner ring, and an outer ring on the diagonals.",
+      "when": {
+        "plugin": "l4d2_static_shotgun_spread.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "smg_common_bonus",
+      "group": "weapons",
+      "text": "Uzi bullets deal {l4d_smg_common_bonus}x damage to common infected only. Damage to special infected, tanks and witches is unchanged.",
+      "when": {
+        "plugin": "l4d_smg_common_bonus.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "skeet_falloff",
+      "group": "hunter",
+      "text": "Shotgun hits on a pouncing hunter are lag compensated. Past {l4d_lagcomp_skeet_falloff_start} units, shotgun pellets count less toward the 150-damage skeet interrupt, scaling down to 60% at {l4d_lagcomp_skeet_falloff_end} units and beyond (raw damage is unchanged).",
+      "when": {
+        "plugin": "l4d_lagcomp_skeet.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "tank_rotation",
+      "group": "tank",
+      "text": "Every infected player takes a turn as tank before anyone tanks twice, matched by SR rank across both teams in PUGs (type !tanks for the order). Tanks cannot be passed: when rage runs out, the meter refills once for the same player before handing control to the AI.",
+      "when": {
+        "cvar": "tank_control_disable",
+        "equals": "0"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "tank_weapon_swap",
+      "group": "tank",
+      "text": "While a tank is alive, switching to a different primary weapon starts with an empty magazine (rounds move to reserve), so swapping costs a full reload. Same-weapon ammo pickups are untouched.",
+      "when": {
+        "cvar": "l4d_tank_rules_weapons",
+        "equals": "3"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "tank_fair_punch",
+      "group": "tank",
+      "text": "Tank punches use lag compensation and fair-punch checks, dropping phantom long-arm hits where the fist never came near the survivor and crediting late-windup contact.",
+      "when": {
+        "plugin": "l4d_tank_fair_punch.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "tongue_target",
+      "group": "smoker",
+      "text": "A tongue aimed through several survivors grabs the nearest one based on lag-compensated positions, and a victim wedged in mid-air stays held until cleared instead of breaking free after 10 s.",
+      "when": {
+        "plugin": "l4d_tongue_target.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "ledge_fix",
+      "group": "survivors",
+      "text": "False ledge grabs over short drops are blocked: survivors only grab a ledge when the actual fall below would deal at least {l4d_ledge_fix_min_damage} damage.",
+      "when": {
+        "plugin": "l4d_ledge_fix.smx"
+      },
+      "reviewed": true
+    },
+    {
+      "id": "fixes_extra",
+      "group": "fixes",
+      "text": "Additional fixes: hittable desync, phantom hunter hits, pounce-landing M1 drops, double rocks, tank punch wall-blocking, tank reconnect recovery, and fling fall damage glitches.",
+      "when": {
+        "plugin": "l4d_hittable_desync_fix.smx"
       },
       "reviewed": true
     }

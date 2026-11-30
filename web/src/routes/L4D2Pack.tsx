@@ -107,6 +107,17 @@ const RENAME_SCRIPT = `Get-ChildItem zz_l4d2maps_*.vpk | Rename-Item -NewName { 
 
 const PACK_FAQ: { q: string; a: preact.ComponentChildren }[] = [
   {
+    q: 'Installed these before October 9 (zz_ filenames)?',
+    a: <><p>Older downloads used <code>zz_</code> names, which can end up below other campaigns and
+      hide the Dead Center fire. You do not need to download again. With the game closed, open{' '}
+      <code>left4dead\addons</code>, right-click an empty spot, pick <strong>Open in Terminal</strong>{' '}
+      (Windows 10: <strong>File</strong>, then <strong>Open Windows PowerShell</strong>), paste this
+      and press Enter:</p>
+      <pre class="launch-opts"><code>{RENAME_SCRIPT}</code></pre>
+      <p>Then delete <code>left4dead\addonlist.txt</code> and start the game. Or rename the twelve{' '}
+      <code>zz_l4d2maps_*.vpk</code> files to start with <code>00_</code> by hand.</p></>,
+  },
+  {
     q: 'I have the old version (a left4dead_dlc4 folder)',
     a: <><p>It still works, and you can play with people on the new one. To switch: open{' '}
       <code>left4dead\gameinfo.txt</code>, delete the line <code>Game left4dead_dlc4</code>,
@@ -173,16 +184,6 @@ export function L4D2Pack() {
         and The Sacrifice as one campaign), Cold Stream and The Last Stand, ported to L4D1. They are not part of a normal install, so install
         these once before you can join a match on one.
       </p>
-      <div class="l4d2fix" role="note">
-        <strong>Installed these before October 9?</strong> The files had <code>zz_</code> names,
-        which can end up below other campaigns and hide the Dead Center fire. You do not need to
-        download again. With the game closed, open <code>left4dead\addons</code>, right-click
-        an empty spot, pick <strong>Open in Terminal</strong> (Windows 10: <strong>File</strong>,
-        then <strong>Open Windows PowerShell</strong>), paste this and press Enter:
-        <pre class="launch-opts"><code>{RENAME_SCRIPT}</code></pre>
-        Then delete <code>left4dead\addonlist.txt</code> and start the game. Or rename the twelve{' '}
-        <code>zz_l4d2maps_*.vpk</code> files to start with <code>00_</code> by hand.
-      </div>
       <div class="l4d2pick">
         <p class="l4d2pick__lede">
           Or only the ones you want: the shared files once, then any campaign, now or later.
@@ -218,7 +219,7 @@ export function L4D2Pack() {
           is there, one folder up from <code>addons</code>. The game rebuilds it with these
           first, which they need to be; see below for why. <strong>Do this again every time
           you add one of these later.</strong> Had older <code>zz_l4d2maps_*.vpk</code> files?
-          Delete those (or rename them, see the box above) so you do not have two copies.
+          Delete those (or rename them, see the FAQ below) so you do not have two copies.
         </li>
         <li>
           <strong>Let the game use 4 GB of memory.</strong> These maps need more than 2 GB, and

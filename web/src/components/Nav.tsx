@@ -5,7 +5,7 @@ import { campaignName } from '../format';
 import type { Session } from '../hooks/useLiveState';
 import { competeTabFor } from './CompeteTabs';
 import { hudTabFor } from './HudTabs';
-import { NEWS_SECTION, STATS_SECTION, sectionTabFor } from './SectionTabs';
+import { NEWS_SECTION, STATS_SECTION, WATCH_SECTION, sectionTabFor } from './SectionTabs';
 
 /** [href, label, target?].
  *
@@ -22,22 +22,21 @@ import { NEWS_SECTION, STATS_SECTION, sectionTabFor } from './SectionTabs';
  *  HUD is a section: the HUD editor, the crosshair maker and the community
  *  page share one item, and a tab strip on each page moves between them.
  *
- *  Stats (Matches, Campaigns) and News (News, Patch notes, the change log)
- *  are sections the same way (components/SectionTabs.tsx). Custom stays its
- *  own item: it is how to install custom campaigns, not stats about them.
+ *  Watch (Live, Streams, Clips), Stats (Matches, Campaigns) and News (News,
+ *  Game values) are sections the same way (components/SectionTabs.tsx).
+ *  Downloads stays its own item: it is how to install custom campaigns, not
+ *  stats about them.
  *
  *  Compete is a section the same way: Scrims, Bookings, Teams and Events
  *  share one item (only for viewers the competitive switch lets in, so it is
  *  added in Nav rather than listed here) and a tab strip on each list page. */
 export const NAV_LINKS: readonly (readonly [string, string, string?])[] = [
   ['/', 'Play'],
-  ['/live', 'Live'],
-  ['/streams', 'Streams'],
-  ['/clips', 'Clips'],
+  ['/live', 'Watch'],
   ['/leaderboard', 'Leaderboard'],
   ['/matches', 'Stats'],
   ['/news', 'News'],
-  ['/custom-campaigns', 'Custom'],
+  ['/custom-campaigns', 'Downloads'],
   ['/hud', 'HUD'],
   ['/how-to-play', 'How to play'],
 ];
@@ -46,11 +45,12 @@ const STATS_AT = NAV_LINKS.findIndex(([href]) => href === '/matches');
 
 /** Whether a nav item is the page being shown. The HUD item stands for its
  *  whole section, so it is current on the crosshair and community pages too,
- *  and Stats and News likewise for theirs. Compete is
+ *  and Watch, Stats and News likewise for theirs. Compete is
  *  the only item that points at /events or /scrims (it lands on one or the
  *  other) and stands for every competitive page, detail pages included. */
 function isCurrent(href: string, path: string): boolean {
   if (href === '/hud') return hudTabFor(path) !== null;
+  if (href === '/live') return sectionTabFor(WATCH_SECTION, path) !== null;
   if (href === '/matches') return sectionTabFor(STATS_SECTION, path) !== null;
   if (href === '/news') return sectionTabFor(NEWS_SECTION, path) !== null;
   if (href === '/events' || href === '/scrims') return competeTabFor(path) !== null;

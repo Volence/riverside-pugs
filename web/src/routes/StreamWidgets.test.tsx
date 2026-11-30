@@ -154,4 +154,16 @@ describe('stream widgets setup', () => {
     pick('Widget', 'This stream');
     expect(resetNote()?.textContent).toMatch(/new count.*then remove it: while it is in the link, every load starts the count again/);
   });
+
+  it('opens automatically when linked directly with #stream-widgets', () => {
+    mockApi.widget.mockResolvedValue(payload());
+    history.replaceState(null, '', '#stream-widgets');
+    try {
+      render(<StreamWidgets steamid={ID} />);
+      expect(screen.getByRole('group', { name: 'Style' })).toBeTruthy();
+      expect(mockApi.widget).toHaveBeenCalled();
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
 });

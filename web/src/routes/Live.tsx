@@ -11,6 +11,7 @@ import { Panel, PlayerLink } from '../components/bits';
 import { SpectatePanel } from '../components/SpectatePanel';
 import { StreamStrip } from '../components/StreamStrip';
 import { PageHeader } from '../components/PageHeader';
+import { SectionTabs, WATCH_SECTION } from '../components/SectionTabs';
 import { VersusHeader } from '../components/VersusHeader';
 import { StatTable, EventFeed } from '../components/StatTable';
 import { Viewer } from '../replay/Viewer';
@@ -73,6 +74,7 @@ export function Live({ me }: { me: string | null }) {
 
   return (
     <div class="page page--list">
+      <SectionTabs section={WATCH_SECTION} active="live" />
       <StreamStrip />
       <PageHeader eyebrow="Right now" title="Live" />
 

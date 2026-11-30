@@ -3,6 +3,8 @@ import { api, type OfflineCard, type StreamCard, type StreamsView } from '../api
 import { campaignName, mapName } from '../format';
 import { Empty, Panel } from '../components/bits';
 import { PageHeader } from '../components/PageHeader';
+import { SectionTabs, WATCH_SECTION } from '../components/SectionTabs';
+import type { Session } from '../hooks/useLiveState';
 
 /** Matches the server's poll interval. Polling faster shows nothing newer,
  *  because the cache it reads is only refreshed once a minute. */
@@ -98,9 +100,11 @@ function OfflineTile({ card }: { card: OfflineCard }) {
   );
 }
 
-export function Streams() {
+export function Streams({ session }: { session?: Session } = {}) {
   const [view, setView] = useState<StreamsView | null>(null);
   const [all, setAll] = useState(false);
+  const me = session && (session.kind === 'active' || session.kind === 'pending') ? session.me : null;
+  const profileBase = me ? `/player/${encodeURIComponent(me.steamid)}` : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -124,7 +128,24 @@ export function Streams() {
 
   return (
     <div class="page page--list">
-      <PageHeader eyebrow="Riverside" title="Streams" />
+      <SectionTabs section={WATCH_SECTION} active="streams" />
+      <PageHeader eyebrow="Riverside" title="Streams">
+        <p class="muted">
+          {profileBase ? (
+            <>
+              Want to be included here? Connect Twitch on{' '}
+              <a href={`${profileBase}#account`}>your profile</a>, or set up live OBS overlays in{' '}
+              <a href={`${profileBase}#stream-widgets`}>Stream widgets</a>{' '}
+              (<a href="/how-to-play#streaming">setup guide</a>).
+            </>
+          ) : (
+            <>
+              Want to be included here or add live OBS overlays? Sign in, connect Twitch on your
+              profile, and open Stream widgets. <a href="/how-to-play#streaming">Setup guide</a>.
+            </>
+          )}
+        </p>
+      </PageHeader>
 
       {view.stale && !nothing && (
         <Panel>

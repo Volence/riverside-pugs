@@ -13,8 +13,18 @@ export interface Section {
   tabs: readonly Tab[];
 }
 
+/** Watch: live matches (2D/3D and SourceTV), Twitch streams, and highlight clips. */
+export const WATCH_SECTION: Section = {
+  label: 'Watch',
+  tabs: [
+    ['live', '/live', 'Live'],
+    ['streams', '/streams', 'Streams'],
+    ['clips', '/clips', 'Clips'],
+  ],
+};
+
 /** Stats: what has been played. Leaderboard stays its own nav item (it is
- *  the page people open most), and Custom stays apart too: it is how to
+ *  the page people open most), and Downloads stays apart too: it is how to
  *  install custom campaigns, not numbers about them. */
 export const STATS_SECTION: Section = {
   label: 'Stats',
@@ -24,14 +34,12 @@ export const STATS_SECTION: Section = {
   ],
 };
 
-/** News: every post, the hand-written patch notes alone, and the change log
- *  the balance tracker keeps (with Game values under it). */
+/** News: every post (news and patch notes, with filter chips) and Game values. */
 export const NEWS_SECTION: Section = {
   label: 'News',
   tabs: [
-    ['news', '/news', 'News', ['/news/']],
-    ['patch', '/patch-notes', 'Patch notes'],
-    ['changelog', '/balance', 'Change log', ['/balance/']],
+    ['news', '/news', 'News', ['/news/', '/patch-notes']],
+    ['values', '/balance/values', 'Game values', ['/balance/']],
   ],
 };
 

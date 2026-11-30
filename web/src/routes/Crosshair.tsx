@@ -400,16 +400,19 @@ export function Crosshair({ session = { kind: 'anonymous' } }: { session?: Sessi
           <li>Restart the game. If it does not show, check Extras then Add-ons in the main menu and make sure it is ticked.</li>
         </ol>
         <p class="muted">
-          To hide the stock crosshair underneath, put <code>crosshair 0</code> in your console or autoexec.
-          The addon crosshair is drawn as a fixed 26-unit HUD image, so it stays the same size and never
-          spreads while you move.
+          To hide the stock survivor crosshair underneath, put <code>cl_crosshair_alpha 0</code> in your
+          console or autoexec (the game saves it). Keep <code>crosshair 1</code>: setting{' '}
+          <code>crosshair 0</code> hides the infected ability ring too. The addon crosshair is drawn as a
+          fixed 26-unit HUD image, so it stays the same size and never spreads while you move.
         </p>
         <h3>How it works</h3>
         <p class="muted">
           The .vpk contains the crosshair texture (<code>materials/vgui/hud/altcrosshair</code>) and a copy
-          of the stock HUD layout with one extra image element that draws it at screen centre. The
-          Riverside Modern HUD already has that element, so if you run it the layout in this file is ignored
-          and only the texture is used.
+          of the stock HUD layout with one extra image element that draws it at screen centre. Because the
+          game loads only one layout file, pairing this with a separate custom HUD addon requires either
+          bringing your crosshair into the <a href="/hud?from=crosshair" onClick={openInHud}>HUD editor</a>{' '}
+          (so one .vpk carries both) or placing your HUD above the crosshair in{' '}
+          <code>left4dead/addonlist.txt</code>.
         </p>
       </Panel>
     </div>

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
-  api, ApiError, type Me, type LobbySnapshot, type NamedPlayer, type PublicQueue, type ReadyBlock, type StateSnapshot, type QueueTimeout, type AbortNotice,
+  api, ApiError, type LiveMatch, type Me, type LobbySnapshot, type NamedPlayer, type PublicQueue, type ReadyBlock, type StateSnapshot, type QueueTimeout, type AbortNotice,
 } from '../api';
-import { campaignName, campaignVoteName, fmtClock, timeoutCause, winnerLabel } from '../format';
+import { campaignName, campaignVoteName, fmtClock, mapName, timeoutCause, winnerLabel } from '../format';
 import { Countdown, useSecondsLeft } from '../components/Countdown';
 import { QUEUE_SIZE } from '../queueSize';
 import { Empty, Panel, PlayerLink } from '../components/bits';
@@ -68,8 +68,45 @@ export function Play(
       <Live state={state} me={session.me.steamid} sessionMe={session.me} refresh={refresh} />
       {/* Below the queue, never above it: ranked is what this page is for.
           And not at all while this player is in a pop or a match. */}
+      {!state.match && !state.lobby && <LiveNowCard />}
       {!state.match && !state.lobby && <PracticeCard signedIn />}
     </div>
+  );
+}
+
+/** Compact live-match card for signed-in players waiting in the queue: shows
+ *  every live match with its score and links straight to the 2D/3D Live page.
+ *  Renders nothing when no match is running. */
+function LiveNowCard() {
+  const [matches, setMatches] = useState<LiveMatch[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      Promise.resolve(api.live())
+        .then((res) => { if (alive && res?.matches) setMatches(res.matches); })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 15_000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  if (matches.length === 0) return null;
+  return (
+    <Panel class="landing__live">
+      <div class="panel__head">
+        <p class="eyebrow">Live now</p>
+        <a class="btn btn--ghost btn--sm" href="/live">Watch live</a>
+      </div>
+      {matches.map((m) => (
+        <p key={m.id} class="landing__liveline">
+          <a href={`/live#match-${m.id}`}>{campaignName(m.campaign)}</a>
+          {' · '}
+          <span class="num">{m.teamAScore} - {m.teamBScore}</span>
+          {m.currentMap && <span class="muted"> · {mapName(m.currentMap)}</span>}
+        </p>
+      ))}
+      <p class="muted">Watch live in 2D, 3D or SourceTV while you wait.</p>
+    </Panel>
   );
 }
 
@@ -150,13 +187,16 @@ function Landing() {
     <>
       {liveMatch && (
         <Panel class="landing__live">
-          <p class="eyebrow">Live now</p>
+          <div class="panel__head">
+            <p class="eyebrow">Live now</p>
+            <a class="btn btn--ghost btn--sm" href="/live">Watch live</a>
+          </div>
           <p class="landing__liveline">
-            <a href="/live">{campaignName(liveMatch.campaign)}</a>
+            <a href={`/live#match-${liveMatch.id}`}>{campaignName(liveMatch.campaign)}</a>
             {' · '}
             <span class="num">{liveMatch.teamAScore} - {liveMatch.teamBScore}</span>
           </p>
-          <p class="muted">Anyone can watch. No account needed.</p>
+          <p class="muted">Anyone can watch in 2D, 3D or SourceTV. No account needed.</p>
         </Panel>
       )}
 

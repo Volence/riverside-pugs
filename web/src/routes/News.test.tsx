@@ -49,14 +49,14 @@ describe('the news list', () => {
     expect(screen.getByRole('link', { name: 'Older' }).getAttribute('href')).toBe('/news?page=3');
   });
 
-  it('/patch-notes lists only patch notes, pages under its own path, and links the full change log', async () => {
+  it('/patch-notes lists only patch notes, pages under its own path, and links Game values', async () => {
     loc.query = { page: '2' };
     mockNews.list.mockResolvedValue({ posts: [post()], page: 2, pages: 3, total: 21 });
     render(<PatchNotes />);
     await screen.findByText('Page 2 of 3');
     expect(mockNews.list).toHaveBeenCalledWith(expect.anything(), 2, undefined, 'patch');
     expect(screen.getByRole('link', { name: 'Older' }).getAttribute('href')).toBe('/patch-notes?page=3');
-    expect(screen.getByRole('link', { name: 'full change log' }).getAttribute('href')).toBe('/balance');
+    expect(screen.getAllByRole('link', { name: 'Game values' }).some((a) => a.getAttribute('href') === '/balance/values')).toBe(true);
   });
 
   it('says so when nothing is posted', async () => {

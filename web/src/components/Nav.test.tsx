@@ -16,10 +16,11 @@ describe('NAV_LINKS', () => {
   // 2026-11-06 (owner): Patch notes and News carried the same posts, and
   // Matches and Campaigns are both stats, so each pair is one item with a tab
   // strip on its pages (components/SectionTabs.tsx).
-  it('folds Matches and Campaigns into Stats, and News, Patch notes and the change log into News', () => {
+  it('folds Watch, Stats and News into tabbed sections and labels custom campaigns Downloads', () => {
     expect(NAV_LINKS.map(([, label]) => label)).toEqual([
-      'Play', 'Live', 'Streams', 'Clips', 'Leaderboard', 'Stats', 'News', 'Custom', 'HUD', 'How to play',
+      'Play', 'Watch', 'Leaderboard', 'Stats', 'News', 'Downloads', 'HUD', 'How to play',
     ]);
+    expect(NAV_LINKS.find(([, l]) => l === 'Watch')?.[0]).toBe('/live');
     expect(NAV_LINKS.find(([, l]) => l === 'Stats')?.[0]).toBe('/matches');
     expect(NAV_LINKS.find(([, l]) => l === 'News')?.[0]).toBe('/news');
   });
@@ -36,13 +37,13 @@ describe('NAV_LINKS', () => {
     expect(NAV_LINKS.map(([, label]) => label)).not.toContain('Community');
   });
 
-  it('keeps Custom its own item, apart from the Campaigns stats', () => {
+  it('keeps Downloads its own item, apart from the Campaigns stats', () => {
     const paths = NAV_LINKS.map(([href]) => href);
     expect(paths).not.toContain('/maps');
     expect(paths).toContain('/custom-campaigns');
     // /maps is stats about maps played; this is how to install one. Merging the
     // two would break bookmarks and muddle both jobs.
-    expect(NAV_LINKS.find(([href]) => href === '/custom-campaigns')![1]).toBe('Custom');
+    expect(NAV_LINKS.find(([href]) => href === '/custom-campaigns')![1]).toBe('Downloads');
   });
 });
 
@@ -202,8 +203,12 @@ describe('Nav current page', () => {
     expect(at(path)).toEqual(['HUD']);
   });
 
-  it.each(['/news', '/news/3', '/patch-notes', '/balance', '/balance/values'])('marks News current on %s', (path) => {
+  it.each(['/news', '/news/3', '/patch-notes', '/balance/values'])('marks News current on %s', (path) => {
     expect(at(path)).toEqual(['News']);
+  });
+
+  it.each(['/live', '/streams', '/clips'])('marks Watch current on %s', (path) => {
+    expect(at(path)).toEqual(['Watch']);
   });
 
   it.each(['/matches', '/maps'])('marks Stats current on %s', (path) => {
@@ -211,7 +216,7 @@ describe('Nav current page', () => {
   });
 
   it('marks only the matching item elsewhere', () => {
-    expect(at('/custom-campaigns')).toEqual(['Custom']);
+    expect(at('/custom-campaigns')).toEqual(['Downloads']);
     cleanup();
     expect(at('/')).toEqual(['Play']);
   });

@@ -26,21 +26,33 @@ function Meta({ post }: { post: Pick<NewsPost, 'kind' | 'publishedAt' | 'author'
 }
 
 /** /news: every published post, newest first, ten to a page (?page=2).
- *  With kind="patch" it is /patch-notes: only the hand-written patch notes,
- *  with a way to the full change log the balance tracker keeps (/balance). */
+ *  Supports ?kind=news or ?kind=patch, and /patch-notes passes kind="patch". */
 export function News({ kind }: { kind?: NewsKind } = {}) {
   const { query } = useLocation();
   const page = Math.max(1, Math.floor(Number(query.page) || 1));
-  const { data, error } = useFetch((s) => newsApi.list(s, page, undefined, kind), [page, kind]);
+  const activeKind: NewsKind | undefined = kind ?? (query.kind === 'news' || query.kind === 'patch' ? query.kind : undefined);
+  const { data, error } = useFetch((s) => newsApi.list(s, page, undefined, activeKind), [page, activeKind]);
   const base = kind === 'patch' ? '/patch-notes' : '/news';
+  const pageHref = (n: number) => {
+    const params = new URLSearchParams();
+    if (!kind && activeKind) params.set('kind', activeKind);
+    if (n > 1) params.set('page', String(n));
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
+  };
   return (
     <div class="page page--news">
-      <SectionTabs section={NEWS_SECTION} active={kind === 'patch' ? 'patch' : 'news'} />
-      {kind === 'patch' ? (
+      <SectionTabs section={NEWS_SECTION} active="news" />
+      {activeKind === 'patch' ? (
         <PageHeader eyebrow="Riverside" title="Patch notes">
-          <p>What changed and why, in plain words. Every exact number the game tracks is in the <a href="/balance">full change log</a>.</p>
+          <p>What changed and why, in plain words. See <a href="/balance/values">Game values</a> for every live balance setting next to vanilla.</p>
         </PageHeader>
       ) : <PageHeader eyebrow="Riverside" title="News" />}
+      <nav class="news__filter" aria-label="Filter posts">
+        <a class={`chip${!activeKind ? ' is-on' : ''}`} href="/news" aria-current={!activeKind ? 'true' : undefined}>All</a>
+        <a class={`chip${activeKind === 'news' ? ' is-on' : ''}`} href="/news?kind=news" aria-current={activeKind === 'news' ? 'true' : undefined}>News</a>
+        <a class={`chip${activeKind === 'patch' ? ' is-on' : ''}`} href="/patch-notes" aria-current={activeKind === 'patch' ? 'true' : undefined}>Patch notes</a>
+      </nav>
       {error && <Panel><p class="error">Could not load the news.</p></Panel>}
       {!error && !data && <Panel><p class="muted">Loading...</p></Panel>}
       {data && data.posts.length === 0 && <Panel><Empty>Nothing posted yet.</Empty></Panel>}
@@ -59,9 +71,9 @@ export function News({ kind }: { kind?: NewsKind } = {}) {
       )}
       {data && data.pages > 1 && (
         <nav class="news__pager" aria-label="Pages">
-          {page > 1 && <a class="chip" href={page === 2 ? base : `${base}?page=${page - 1}`}>Newer</a>}
+          {page > 1 && <a class="chip" href={pageHref(page - 1)}>Newer</a>}
           <span class="muted">Page {page} of {data.pages}</span>
-          {page < data.pages && <a class="chip" href={`${base}?page=${page + 1}`}>Older</a>}
+          {page < data.pages && <a class="chip" href={pageHref(page + 1)}>Older</a>}
         </nav>
       )}
     </div>

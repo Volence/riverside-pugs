@@ -1,9 +1,10 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import type { StateSnapshot } from '../api';
 import { QUEUE_SIZE } from '../queueSize';
 import { campaignName, fmtClock, secondsLeft } from '../format';
 import { useSecondsLeft } from './Countdown';
 import { playPopSound } from '../popSound';
+import { fallbackTitleForPath, staticTitleForPath } from '../pageTitle';
 
 const URGENT_AT = 10;
 
@@ -118,10 +119,23 @@ export function QueueBar({ state, path }: { state: StateSnapshot | null; path: s
     return () => document.body.removeAttribute('data-urgent');
   }, [urgent]);
 
+  const initialPath = useRef(path);
+  const baseTitle = useRef(staticTitleForPath(path) ?? (document.title || 'Riverside'));
+
+  useEffect(() => {
+    const exact = staticTitleForPath(path);
+    if (exact !== null) {
+      baseTitle.current = exact;
+    } else if (path !== initialPath.current) {
+      baseTitle.current = fallbackTitleForPath(path);
+    }
+    if (title === null) document.title = baseTitle.current;
+  }, [path, title]);
+
   useEffect(() => {
     if (title === null) return;
     document.title = `(${fmtClock(secondsLeft(deadline ?? 0))}) ${title}`;
-    return () => { document.title = 'Riverside'; };
+    return () => { document.title = baseTitle.current; };
   }, [title, left, deadline]);
 
   if (!status || path === '/') return null;

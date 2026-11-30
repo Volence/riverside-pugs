@@ -22,12 +22,12 @@ function valueCell(v: GameValueView) {
 const withUnit = (value: string, unit: string | null) => <span class="values-num">{value}{unit && <span class="muted"> {unit}</span>}</span>;
 const isVanilla = (v: GameValueView) => v.status === 'reported' && v.vanilla !== null && !v.differsFromVanilla && !v.noEffect;
 
-function changeCell(v: GameValueView, admin: boolean) {
+function changeCell(v: GameValueView) {
   if (!v.lastChange) return <span class="muted">unchanged since tracking began</span>;
   const date = fmtDate(v.lastChange.at);
   const p = v.lastChange.patch;
   if (!p) return date;
-  return admin ? <>{p.name}, {date}</> : <><a href={`/balance#patch-${p.id}`}>{p.name}</a>, {date}</>;
+  return <>{p.name}, {date}</>;
 }
 
 /** Changed rows first, then our own settings (no vanilla), then the rest
@@ -47,7 +47,7 @@ function Row({ v, admin }: { v: GameValueView; admin: boolean }) {
       <td class="values-table__setting" data-label="Setting">{v.label}{admin && v.conditionOff && <> <span class="admin-tag">hidden publicly: condition off</span></>}{v.note && v.status !== 'hidden' && <div class="muted values-note">{v.note}</div>}</td>
       <td data-label="Ours">{valueCell(v)}</td>
       <td data-label="Vanilla">{v.vanilla !== null ? withUnit(v.vanilla, v.unit) : <span class="muted">-</span>}</td>
-      <td data-label="Last changed">{changeCell(v, admin)}</td>
+      <td data-label="Last changed">{changeCell(v)}</td>
     </tr>
   );
 }
