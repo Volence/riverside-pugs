@@ -635,10 +635,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (req.url.split('?')[0] === '/auth/logout') return;
     renewSession(req, reply, deps.db, secureCookies);
   });
+  const sendPageShell = (url: string, reply: FastifyReply) => {
+    const shell = readShell();
+    if (shell === null) return reply.code(404).type('text/html').send('404 Not Found');
+    const meta = resolvePageMeta(deps.db, url, deps.config.publicUrl);
+    const html = injectPageMeta(shell, meta, deps.config.publicUrl);
+    return reply.code(meta.statusCode).type('text/html; charset=utf-8').send(html);
+  };
+
   await app.register(websocket);
-  // index: false so GET / runs through our SEO-injected app shell below rather
-  // than serving static index.html directly.
+  // index: false so @fastify/static does not register GET / for raw index.html;
+  // our explicit GET / route below serves the SEO-injected app shell instead
+  // (without an explicit GET /, @fastify/static returns 403 for the root dir).
   await app.register(fastifyStatic, { root: STATIC_ROOT, index: false });
+
+  app.get('/', async (req, reply) => sendPageShell(req.url, reply));
 
   app.get('/robots.txt', async (_req, reply) => {
     return reply
@@ -2682,13 +2693,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (isPageRequest(req.method, req.url) && /^\/widget\/\d{17}\/[a-z]+\/?(\?|$)/.test(req.url)) {
       return reply.type('text/html').header('Cache-Control', 'no-cache').sendFile('widget.html', { cacheControl: false });
     }
-    if (isPageRequest(req.method, req.url)) {
-      const shell = readShell();
-      if (shell === null) return reply.code(404).type('text/html').send('404 Not Found');
-      const meta = resolvePageMeta(deps.db, req.url, deps.config.publicUrl);
-      const html = injectPageMeta(shell, meta, deps.config.publicUrl);
-      return reply.code(meta.statusCode).type('text/html; charset=utf-8').send(html);
-    }
+    if (isPageRequest(req.method, req.url)) return sendPageShell(req.url, reply);
     return reply.code(404).send({ error: 'not found' });
   });
 

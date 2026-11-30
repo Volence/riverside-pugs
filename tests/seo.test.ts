@@ -220,6 +220,8 @@ describe('robots.txt & sitemap.xml', () => {
       expect(sitemap.body).toContain(`<loc>${BASE}/how-to-play</loc>`);
 
       const home = await app.inject({ url: '/' });
+      expect(home.statusCode).not.toBe(403);
+      expect(home.headers['content-type']).toContain('text/html');
       if (home.statusCode === 200) {
         expect(home.body).toContain('<title>Riverside | Competitive Left 4 Dead 1 PUGs</title>');
         expect(home.body).toContain(`<link rel="canonical" href="${BASE}/">`);
