@@ -134,14 +134,14 @@ export function Streams({ session }: { session?: Session } = {}) {
           {profileBase ? (
             <>
               Want to be included here? Connect Twitch on{' '}
-              <a href={`${profileBase}#account`}>your profile</a>, or set up live OBS overlays in{' '}
-              <a href={`${profileBase}#stream-widgets`}>Stream widgets</a>{' '}
+              <a href={`${profileBase}#account`}>your profile</a>. You can also add live OBS overlays
+              in <a href={`${profileBase}#stream-widgets`}>Stream widgets</a>{' '}
               (<a href="/how-to-play#streaming">setup guide</a>).
             </>
           ) : (
             <>
-              Want to be included here or add live OBS overlays? Sign in, connect Twitch on your
-              profile, and open Stream widgets. <a href="/how-to-play#streaming">Setup guide</a>.
+              Want to be included here? Sign in and connect Twitch on your profile. You can also add
+              live OBS overlays from your profile (<a href="/how-to-play#streaming">setup guide</a>).
             </>
           )}
         </p>
