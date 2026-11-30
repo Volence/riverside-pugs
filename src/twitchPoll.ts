@@ -57,12 +57,23 @@ export async function pollTwitch(db: DB, api: TwitchApi, now: Date = new Date())
 
   const byId = new Map(streams.map((s) => [s.userId, s]));
   const iso = now.toISOString();
+  // Who is on a live public match roster right now. Only a stream seen during
+  // a public PUG advances last_pug_live_at (private scrims stay private, and
+  // streaming another game does not keep someone on the Riverside Streams page).
+  const inLivePug = new Set(
+    (db.prepare(
+      `SELECT DISTINCT mp.player_id
+       FROM match_players mp
+       JOIN matches m ON m.id = mp.match_id
+       WHERE m.state = 'live' AND m.visibility = 'public'`,
+    ).all() as { player_id: string }[]).map((r) => r.player_id),
+  );
 
   const write = db.transaction(() => {
     const upsert = db.prepare(
       `INSERT INTO twitch_status
-         (player_id, is_live, title, game_name, viewers, thumbnail, started_at, last_live_at, checked_at)
-       VALUES (@player_id, @is_live, @title, @game_name, @viewers, @thumbnail, @started_at, @last_live_at, @checked_at)
+         (player_id, is_live, title, game_name, viewers, thumbnail, started_at, last_live_at, last_pug_live_at, checked_at)
+       VALUES (@player_id, @is_live, @title, @game_name, @viewers, @thumbnail, @started_at, @last_live_at, @last_pug_live_at, @checked_at)
        ON CONFLICT(player_id) DO UPDATE SET
          is_live = excluded.is_live,
          title = excluded.title,
@@ -73,6 +84,7 @@ export async function pollTwitch(db: DB, api: TwitchApi, now: Date = new Date())
          -- Only ever moves forward. An offline poll must not erase when they
          -- were last seen, because that is what orders the offline tier.
          last_live_at = COALESCE(excluded.last_live_at, twitch_status.last_live_at),
+         last_pug_live_at = COALESCE(excluded.last_pug_live_at, twitch_status.last_pug_live_at),
          checked_at = excluded.checked_at`,
     );
     const rename = db.prepare('UPDATE players SET twitch_name = ? WHERE steamid = ?');
@@ -87,6 +99,7 @@ export async function pollTwitch(db: DB, api: TwitchApi, now: Date = new Date())
         thumbnail: s?.thumbnailUrl ?? null,
         started_at: s?.startedAt ?? null,
         last_live_at: s ? iso : null,
+        last_pug_live_at: s && inLivePug.has(row.steamid) ? iso : null,
         checked_at: iso,
       });
       // The login is a cache of something that changes. This is the only place

@@ -6,10 +6,10 @@ import { twitchCacheStale } from './twitchPoll.js';
  *  who ever linked: the community grows and the page should not. */
 export const OFFLINE_CAP = 24;
 
-/** A channel is listed only while its owner has played a Riverside match this
- *  recently, live or not (owner's call, 2026-11-05). The next match lists it
- *  again: nothing is stored, the check runs on every read. */
-export const STREAM_ACTIVE_DAYS = 30;
+/** A channel stays listed in the Live (other games) and Offline tiers for this
+ *  many days after its owner last streamed a Riverside PUG. Anyone actively
+ *  live in a PUG or queued always appears right away and refreshes the timer. */
+export const STREAM_ACTIVE_DAYS = 14;
 
 export interface StreamMatch { id: number; campaign: string; map: string | null }
 
@@ -52,7 +52,7 @@ interface Row {
   steamid: string; name: string; avatar: string | null; twitch_name: string;
   is_live: number | null; title: string | null; game_name: string | null;
   viewers: number | null; thumbnail: string | null; started_at: string | null;
-  last_live_at: string | null;
+  last_live_at: string | null; last_pug_live_at: string | null;
 }
 
 function activeSince(now: Date): string {
@@ -73,13 +73,6 @@ export function streamsView(
   const now = opts.now ?? new Date();
   const stale = twitchCacheStale(db, now);
 
-  // LEFT JOIN, so somebody who linked a minute ago and has never been polled
-  // still appears, as offline, rather than vanishing until the next tick.
-  //
-  // Played a match in the last STREAM_ACTIVE_DAYS, so the page lists the
-  // community as it is now rather than everyone who ever linked. Aborted
-  // matches do not count: nobody played them.
-  //
   // Members in good standing only, which is inGoodStanding (src/standing.ts)
   // written as SQL: active, no ban in force, not merged into another account.
   // The title and thumbnail on a card are whatever the streamer typed into
@@ -87,18 +80,16 @@ export function streamsView(
   // question and the answer is the same one the queue gives.
   const rows = db.prepare(
     `SELECT p.steamid, p.name, p.avatar, p.twitch_name,
-            t.is_live, t.title, t.game_name, t.viewers, t.thumbnail, t.started_at, t.last_live_at
+            t.is_live, t.title, t.game_name, t.viewers, t.thumbnail, t.started_at,
+            t.last_live_at, t.last_pug_live_at
      FROM players p
      LEFT JOIN twitch_status t ON t.player_id = p.steamid
      WHERE p.twitch_id IS NOT NULL AND p.twitch_name IS NOT NULL
        AND p.status = 'active'
        AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.player_id = p.steamid
                        AND b.lifted_at IS NULL AND (b.expires_at IS NULL OR b.expires_at > ?))
-       AND NOT EXISTS (SELECT 1 FROM player_aliases a WHERE a.steamid = p.steamid)
-       AND EXISTS (SELECT 1 FROM match_players mp JOIN matches m ON m.id = mp.match_id
-                   WHERE mp.player_id = p.steamid AND m.state IN ('live', 'completed')
-                     AND m.created_at >= datetime(?))`,
-  ).all(now.toISOString(), activeSince(now)) as Row[];
+       AND NOT EXISTS (SELECT 1 FROM player_aliases a WHERE a.steamid = p.steamid)`,
+  ).all(now.toISOString()) as Row[];
 
   // Who is on a live match roster, and which match. A player on two live
   // matches is not a state the matchmaker can produce, so first wins.
@@ -120,6 +111,7 @@ export function streamsView(
   }
 
   const engaged = new Set(opts.engaged);
+  const cutoff = activeSince(now);
 
   const inPug: StreamCard[] = [];
   const live: StreamCard[] = [];
@@ -129,17 +121,22 @@ export function streamsView(
     // A stale cache means we do not know, and "we do not know" is reported as
     // not-live rather than as a claim.
     const isLive = !stale && r.is_live === 1;
+    const match = matchOf.get(r.steamid) ?? null;
+    const streamingPugNow = isLive && (match !== null || engaged.has(r.steamid));
+    const streamedPugRecently = r.last_pug_live_at !== null && r.last_pug_live_at >= cutoff;
+
+    if (!streamingPugNow && !streamedPugRecently) continue;
+
     if (!isLive) {
       offline.push({
         steamid: r.steamid,
         name: r.name,
         avatar: r.avatar,
         twitchName: r.twitch_name,
-        lastLiveAt: r.last_live_at,
+        lastLiveAt: r.last_pug_live_at,
       });
       continue;
     }
-    const match = matchOf.get(r.steamid) ?? null;
     const card: StreamCard = {
       steamid: r.steamid,
       name: r.name,
@@ -152,7 +149,7 @@ export function streamsView(
       startedAt: r.started_at,
       match,
     };
-    if (match || engaged.has(r.steamid)) inPug.push(card);
+    if (streamingPugNow) inPug.push(card);
     else live.push(card);
   }
 

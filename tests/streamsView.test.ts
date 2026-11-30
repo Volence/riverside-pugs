@@ -40,16 +40,19 @@ function polled(at: Date = T0) {
 
 function status(id: string, live: boolean, over: Record<string, unknown> = {}) {
   polled(new Date(String(over.checked_at ?? T0.toISOString())));
+  const lastLive = 'last_live_at' in over ? over.last_live_at : (live ? T0.toISOString() : null);
+  const lastPugLive = 'last_pug_live_at' in over ? over.last_pug_live_at : (lastLive ?? T0.toISOString());
   db.prepare(
     `INSERT INTO twitch_status
-       (player_id, is_live, title, game_name, viewers, thumbnail, started_at, last_live_at, checked_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
+       (player_id, is_live, title, game_name, viewers, thumbnail, started_at, last_live_at, last_pug_live_at, checked_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id, live ? 1 : 0,
     over.title ?? 'streaming', over.game_name ?? 'Left 4 Dead',
     over.viewers ?? 10, over.thumbnail ?? 'https://t/{width}x{height}.jpg',
     over.started_at ?? T0.toISOString(),
-    'last_live_at' in over ? over.last_live_at : (live ? T0.toISOString() : null),
+    lastLive,
+    lastPugLive,
     over.checked_at ?? T0.toISOString(),
   );
 }
@@ -72,28 +75,35 @@ beforeEach(() => {
 });
 
 describe('streamsView', () => {
-  it(`hides a channel, live or not, until its owner plays again within ${STREAM_ACTIVE_DAYS} days`, () => {
+  it(`hides a channel until its owner streams a PUG within ${STREAM_ACTIVE_DAYS} days (unless live in a PUG now)`, () => {
     player('1', 'alice');
     player('2', 'bob');
-    db.prepare("UPDATE players SET twitch_id = '11', twitch_name = 'alicetv' WHERE steamid = '1'").run();
-    db.prepare("UPDATE players SET twitch_id = '22', twitch_name = 'bobtv' WHERE steamid = '2'").run();
-    status('1', true);
-    status('2', false);
+    player('3', 'carol');
+    linked('1', '11', 'alicetv');
+    linked('2', '22', 'bobtv');
+    linked('3', '33', 'caroltv');
+    // Alice streamed another game today, never streamed a PUG.
+    status('1', true, { last_live_at: T0.toISOString(), last_pug_live_at: null });
+    // Bob streamed a PUG 15 days ago (outside 14-day window), streamed another game today.
+    status('2', false, {
+      last_live_at: T0.toISOString(),
+      last_pug_live_at: new Date(T0.getTime() - (STREAM_ACTIVE_DAYS + 1) * DAY).toISOString(),
+    });
+    // Carol streamed a PUG 5 days ago (inside 14-day window).
+    status('3', false, {
+      last_live_at: new Date(T0.getTime() - 5 * DAY).toISOString(),
+      last_pug_live_at: new Date(T0.getTime() - 5 * DAY).toISOString(),
+    });
     const ids = () => {
       const v = streamsView(db, { engaged: [], now: T0 });
       return [...v.inPug, ...v.live, ...v.offline].map((c) => c.steamid).sort();
     };
-    // Never played.
-    expect(ids()).toEqual([]);
-    // Played, but too long ago; an aborted match last week does not count.
-    played('1', new Date(T0.getTime() - (STREAM_ACTIVE_DAYS + 1) * DAY));
-    played('2', new Date(T0.getTime() - (STREAM_ACTIVE_DAYS + 1) * DAY));
-    played('2', new Date(T0.getTime() - 7 * DAY), 'aborted');
-    expect(ids()).toEqual([]);
-    // Inside the window, and a match being played right now counts.
-    played('1', new Date(T0.getTime() - (STREAM_ACTIVE_DAYS - 1) * DAY));
-    liveMatch(77, 'dead_air', null, ['2']);
-    expect(ids()).toEqual(['1', '2']);
+    expect(ids()).toEqual(['3']);
+    // The moment Alice joins a live public PUG while streaming, she shows up immediately in Live in a PUG.
+    liveMatch(77, 'dead_air', null, ['1']);
+    const withLive = streamsView(db, { engaged: [], now: T0 });
+    expect(withLive.inPug.map((c) => c.steamid)).toEqual(['1']);
+    expect(withLive.offline.map((c) => c.steamid)).toEqual(['3']);
   });
 
   it('is empty and stale before anything has polled', () => {
@@ -148,15 +158,16 @@ describe('streamsView', () => {
     expect(v.live.map((s) => s.viewers)).toEqual([50, 20, 5]);
   });
 
-  it('lists offline streamers most recently live first, never-seen last', () => {
+  it('lists offline streamers by most recent PUG stream, not general Twitch stream', () => {
     player('1', 'a'); linked('1', 't1', 'l1');
-    status('1', false, { last_live_at: '2026-09-18T00:00:00.000Z' });
+    status('1', false, { last_live_at: '2026-09-20T00:00:00.000Z', last_pug_live_at: '2026-09-18T00:00:00.000Z' });
     player('2', 'b'); linked('2', 't2', 'l2');
-    status('2', false, { last_live_at: '2026-09-19T00:00:00.000Z' });
+    status('2', false, { last_live_at: '2026-09-19T00:00:00.000Z', last_pug_live_at: '2026-09-19T00:00:00.000Z' });
     player('3', 'c'); linked('3', 't3', 'l3');
-    status('3', false, { last_live_at: null });
+    status('3', false, { last_live_at: '2026-09-20T00:00:00.000Z', last_pug_live_at: null });
     const v = streamsView(db, { engaged: [], now: T0 });
-    expect(v.offline.map((o) => o.steamid)).toEqual(['2', '1', '3']);
+    expect(v.offline.map((o) => o.steamid)).toEqual(['2', '1']);
+    expect(v.offline[0].lastLiveAt).toBe('2026-09-19T00:00:00.000Z');
   });
 
   it('caps the offline tier and reports the true total', () => {
@@ -202,14 +213,14 @@ describe('streamsView', () => {
     expect(streamsView(db, { engaged: ['1'], now: T0 }).offline).toEqual([]);
   });
 
-  it('lists a linked player who has never been polled, as offline', () => {
+  it('hides a linked player who has never been polled or streamed a PUG', () => {
     player('1', 'alice');
     linked('1', '11', 'alicetv');
     player('2', 'bob');
     linked('2', '22', 'bobtv');
     status('2', false);
     const v = streamsView(db, { engaged: [], now: T0 });
-    expect(v.offline.map((o) => o.steamid).sort()).toEqual(['1', '2']);
+    expect(v.offline.map((o) => o.steamid)).toEqual(['2']);
   });
 
   it('leaves out a roster on a live but participants-only scrim', () => {

@@ -111,6 +111,33 @@ describe('pollTwitch', () => {
     const n = db.prepare('SELECT COUNT(*) AS n FROM twitch_status').get() as { n: number };
     expect(n.n).toBe(2);
   });
+
+  it('stamps last_pug_live_at only while live in a public match and preserves it afterward', async () => {
+    link(P1, '11', 'alicetv');
+    link(P2, '22', 'bobtv');
+    // Streaming without being in a live match does not stamp last_pug_live_at.
+    await pollTwitch(db, fakeTwitchApi({ live: { 11: {}, 22: {} } }), T0);
+    expect((db.prepare('SELECT last_pug_live_at FROM twitch_status WHERE player_id = ?').get(P1) as any).last_pug_live_at).toBe(null);
+
+    // P1 enters a live public match; P2 enters a live participants-only scrim.
+    db.prepare("INSERT INTO matches (id, season_id, state, campaign, visibility) VALUES (1,1,'live','no_mercy','public')").run();
+    db.prepare("INSERT INTO match_players (match_id, player_id, team) VALUES (1,?,'a')").run(P1);
+    db.prepare("INSERT INTO matches (id, season_id, state, campaign, visibility) VALUES (2,1,'live','no_mercy','participants')").run();
+    db.prepare("INSERT INTO match_players (match_id, player_id, team) VALUES (2,?,'a')").run(P2);
+
+    const t1 = new Date(T0.getTime() + 60_000);
+    await pollTwitch(db, fakeTwitchApi({ live: { 11: {}, 22: {} } }), t1);
+    expect((db.prepare('SELECT last_pug_live_at FROM twitch_status WHERE player_id = ?').get(P1) as any).last_pug_live_at).toBe(t1.toISOString());
+    expect((db.prepare('SELECT last_pug_live_at FROM twitch_status WHERE player_id = ?').get(P2) as any).last_pug_live_at).toBe(null);
+
+    // After the match finishes, streaming another game advances last_live_at but keeps last_pug_live_at.
+    db.prepare("UPDATE matches SET state = 'completed' WHERE id = 1").run();
+    const t2 = new Date(T0.getTime() + 3_600_000);
+    await pollTwitch(db, fakeTwitchApi({ live: { 11: {} } }), t2);
+    const row = db.prepare('SELECT last_live_at, last_pug_live_at FROM twitch_status WHERE player_id = ?').get(P1) as any;
+    expect(row.last_live_at).toBe(t2.toISOString());
+    expect(row.last_pug_live_at).toBe(t1.toISOString());
+  });
 });
 
 describe('twitchCacheStale', () => {

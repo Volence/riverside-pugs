@@ -56,9 +56,10 @@ CREATE TABLE IF NOT EXISTS twitch_status (
   game_name    TEXT,
   viewers      INTEGER,
   thumbnail    TEXT,
-  started_at   TEXT,
-  last_live_at TEXT,
-  checked_at   TEXT NOT NULL
+  started_at       TEXT,
+  last_live_at     TEXT,
+  last_pug_live_at TEXT,
+  checked_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_twitch_status_live ON twitch_status (is_live, viewers DESC);
 CREATE TABLE IF NOT EXISTS seasons (
@@ -3348,6 +3349,40 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'match_round_alt', 'curve', 'TEXT');
   ensureColumn(db, 'match_round_alt', 'tank_open', 'INTEGER');
   ensureColumn(db, 'match_round_alt', 'tank_close', 'INTEGER');
+  // When this player was last seen live on Twitch while in a public Riverside
+  // PUG (src/twitchPoll.ts). Drives the 14-day visibility window on /streams.
+  // One-time seed on existing databases: players who both played a match and
+  // streamed on Twitch in the last 14 days keep their spot until their next
+  // streamed PUG (taking the earlier timestamp so streaming another game never
+  // bumps an inactive player up).
+  if (!(db.prepare('PRAGMA table_info(twitch_status)').all() as { name: string }[]).some((c) => c.name === 'last_pug_live_at')) {
+    db.exec('ALTER TABLE twitch_status ADD COLUMN last_pug_live_at TEXT');
+    db.exec(`
+      UPDATE twitch_status
+      SET last_pug_live_at = CASE
+        WHEN last_live_at < (
+          SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(m.created_at))
+          FROM match_players mp JOIN matches m ON m.id = mp.match_id
+          WHERE mp.player_id = twitch_status.player_id
+            AND m.state IN ('live', 'completed')
+        ) THEN last_live_at
+        ELSE (
+          SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(m.created_at))
+          FROM match_players mp JOIN matches m ON m.id = mp.match_id
+          WHERE mp.player_id = twitch_status.player_id
+            AND m.state IN ('live', 'completed')
+        )
+      END
+      WHERE last_live_at IS NOT NULL
+        AND last_live_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-14 days')
+        AND EXISTS (
+          SELECT 1 FROM match_players mp JOIN matches m ON m.id = mp.match_id
+          WHERE mp.player_id = twitch_status.player_id
+            AND m.state IN ('live', 'completed')
+            AND m.created_at >= datetime('now', '-14 days')
+        )
+    `);
+  }
   markIgnoredLilac(db);
 
   seed(db);

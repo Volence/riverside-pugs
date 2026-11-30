@@ -188,8 +188,8 @@ export function Streams({ session }: { session?: Session } = {}) {
       {nothing && (
         <Panel>
           <Empty>
-            Nobody who has played in the last 30 days has a Twitch channel linked. Connect
-            yours from your profile and you will show up here while you keep playing.
+            Nobody with a linked Twitch channel has streamed a PUG in the last 14 days. Connect
+            Twitch from your profile and go live during a match to appear here.
           </Empty>
         </Panel>
       )}

@@ -428,8 +428,9 @@ viewmodel_fov_override 70`}</code></pre>
               press <strong>Edit profile</strong>, and click <strong>Connect Twitch</strong>.
             </li>
             <li>
-              Play at least one Riverside match in the last 30 days on an active account in good
-              standing. If you take a break, your channel comes back automatically on your next match.
+              Stream a Riverside PUG on an active account in good standing. Your channel appears
+              immediately while you are live in a PUG and stays listed on <a href="/streams">Streams</a>{' '}
+              for 14 days after your last streamed PUG.
             </li>
           </ol>
           <p class="muted">
