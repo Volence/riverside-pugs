@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { openDb, type DB } from '../src/db.js';
 import { currentSeasonId } from '../src/players.js';
 import { PendingMatches } from '../src/pendingMatches.js';
+import { addServer, setEnabled } from '../src/serverPool.js';
 
 function configuringMatch(db: DB): number {
   return Number(
@@ -63,5 +64,38 @@ describe('PendingMatches', () => {
     pending.rebuildFromDb();
 
     expect(pending.size()).toBe(1);
+  });
+
+  // 2026-11-30, match 1346: the watchdog had drained every box, an operator set
+  // enabled=1 straight in the database, and nothing freed a server, so the
+  // waiting match never heard about it until the site restarted.
+  it('sweep retries a waiting match once a box is claimable by any route', async () => {
+    const db = openDb(':memory:');
+    const id = configuringMatch(db);
+    const box = addServer(db, { name: 'S1', host: '127.0.0.1', port: 27015, rconPort: 27015, rconPassword: 'x' });
+    setEnabled(db, box, false);
+    const tried: number[] = [];
+    const pending = new PendingMatches(db, async (i) => { tried.push(i); });
+    pending.add(id);
+
+    pending.sweep();
+    await new Promise((r) => setImmediate(r));
+    expect(tried).toEqual([]);
+    expect(pending.size()).toBe(1);
+
+    db.prepare('UPDATE servers SET enabled = 1 WHERE id = ?').run(box);
+    pending.sweep();
+    await new Promise((r) => setImmediate(r));
+    expect(tried).toEqual([id]);
+  });
+
+  it('sweep does nothing with no match waiting', async () => {
+    const db = openDb(':memory:');
+    addServer(db, { name: 'S1', host: '127.0.0.1', port: 27015, rconPort: 27015, rconPassword: 'x' });
+    const tried: number[] = [];
+    const pending = new PendingMatches(db, async (i) => { tried.push(i); });
+    pending.sweep();
+    await new Promise((r) => setImmediate(r));
+    expect(tried).toEqual([]);
   });
 });

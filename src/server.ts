@@ -314,6 +314,8 @@ export interface ServerDeps {
 
 /** A minute whose worst event-loop stall reaches this is logged (see the reaper). */
 const LOOP_STALL_LOG_MS = 250;
+/** How often a waiting match looks for a box that became claimable without a release (PendingMatches.sweep). */
+const PENDING_SWEEP_MS = 30_000;
 
 /** Delays between attempts to collect a finished match, in ms.
  *
@@ -772,6 +774,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // The release engine below holds boxes the same way; the two share one
   // record of whose hold a reserved box is (src/serverHolds.ts).
   let holdFreed: () => void = () => {};
+  let pendingSweep: ReturnType<typeof setInterval> | null = null;
   const serverHolds = new ServerHolds();
   const balanceWriter = new BalanceRolloutWriter({
     db: deps.db, transport: deps.balanceTransport, holds: serverHolds,
@@ -1803,6 +1806,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       // land last and leave a recovered ranked match sitting unpassworded.
       // Not awaited, so an unreachable box delays only the drain, not boot.
       void releaser.settled().then(() => pending.drain());
+      // And a sweep every 30 s, for a box that becomes claimable without being
+      // freed: enabled=1 set by hand or by the admin panel, a hold ending
+      // without its callback. Match 1346 (2026-11-30) waited on five enabled,
+      // idle boxes until the site was restarted.
+      pendingSweep = setInterval(() => pending?.sweep(), PENDING_SWEEP_MS);
+      pendingSweep.unref();
 
       // Day one is a single game server, so the self-start burst is admitted
       // from each known server's address and adopted onto the first server row.
@@ -2365,6 +2374,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     clearInterval(slowReadyupSweep);
     clearInterval(renameDigestTimer);
     clearInterval(pruneTimer);
+    if (pendingSweep) clearInterval(pendingSweep);
     clearInterval(livePruneTimer);
     stopTwitchPoll?.();
     stopSignalRefresh?.();
