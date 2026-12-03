@@ -165,7 +165,8 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
 - Per half (`Event_RoundEnd`): the mode, plus in mode 1 the held hr2 total (`Score_GetAltHalf2`
   walk + tank + door) and `Score_GetStockHalf`, are read before the score is used. In mode 1 the engine
   score is checked against the hr2 total. If they differ, the hr2 total is credited and a line goes out.
-  If mode 1 has no hr2 half held at all, the engine score stands and a different line goes out:
+  If mode 1 has no hr2 half held at all, the engine score stands and a different line goes out (not
+  for a half that never went live and scored 0, which is no fault):
   ```
   PUG <token> SCORE_NOTE kind=board_lost map=l4d_vs_airport03_garage half=2 engine=700 hr2=1081
   PUG <token> SCORE_NOTE kind=hr2_missing map=l4d_vs_airport03_garage half=1 engine=560
@@ -187,11 +188,17 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
   sends no `sc` at all:
   `LIVEHUD prog=62 tank=74 witch=31 p=... sc=hr2:581,0,0,581,1081,1200` (walk, tank, door, banked,
   ifFinish, toBeat).
-- `!gg` / abandon ceiling (`Gg_TeamCeiling`) in mode 1: `Score_GetHalfCeiling()` for the current map
-  (1900 if that native is missing or returns <0), and max(1900, stock ceiling) for each later map.
-  Stock mode is unchanged.
-- NEW, not in the design: the read-only cvar `sm_pug_version "0.3.53"` (FCVAR_NOTIFY|DONTRECORD). It is
-  the capability probe. The site had no record of plugin versions, so this is how it learns the version.
+- `!gg` / abandon ceiling (`Gg_TeamCeiling`). The match counts as health-run when some map of it already
+  ran health-run (`g_iRealModesSeen & 2`) or `l4d_score_mode` reads 1 now (FindConVar, optional). Then
+  every remaining survivor half, the current map's included, counts max(stock ceiling, health-run
+  ceiling): `Score_GetHalfCeiling()` for the current map when it returns > 0, else 1900, and 1900 for
+  later maps. It is never less than stock would count. Example in the code: map 2 refused, map 3
+  health-run, a team trailing by 2500 at mod 1.0: 1100 + 1100 = 2200 would say "decided", but 1100 + 1900
+  = 3000 is reachable. A match that never ran health-run and whose cvar reads 0 is counted exactly as
+  before.
+- NEW, not in the design: the read-only cvar `sm_pug_version "0.3.53"` (FCVAR_DONTRECORD only, so it is
+  not in the public server rules). It is the capability probe, read over rcon. The site had no record of
+  plugin versions, so this is how it learns the version.
 
 ### Site
 
@@ -203,19 +210,36 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
    Health-run scoring" switch on Balance > Alt scoring, with a confirm before turning it on and a plain
    warning. `matchmaker.ts` writes the rule when it inserts a queue PUG. Self-started, scrim, tournament
    and booking inserts leave the default `std`.
-3. Sending (`pushScoreMode`, called by the orchestrator right after `sm_pug_requeue`, i.e. after
-   `exec pug_match` and before `sm_pug_match`):
-   - `std` match: sends `l4d_score_mode 0` and nothing else. There is no version probe. On an old l4dscores
-     the reply is `Unknown command "l4d_score_mode"`. `rcon.exec` returns that as ordinary text, nothing
-     reads it for a std match, and it is harmless (the same pattern as `sm_pug_leave_hold_max`).
-   - `hr2` match: sends `sm_pug_version` first. If the reply has no version, or the version is below 0.3.53
-     (an old plugin answers `Unknown command`), the match is set to `std`, a staff `problem` alert is
-     raised, and `l4d_score_mode 0` is sent. Otherwise it sends `l4d_score_mode 1`. If that reply is
-     `Unknown command "l4d_score_mode"` (an old l4dscores), the match is also set to `std` with an alert.
-     A match is only ever moved down, and always before it goes live.
+3. Sending (`pushScoreMode`, called by the orchestrator just BEFORE `exec pug_match`, outside the
+   window after it in which every later line must fit). Checked first: `pug_match.cfg` and what it
+   execs (`rotoblin_pug_4v4.cfg`, `riverside/reset.cfg`, `riverside/plugins_off.cfg`,
+   `rotoblin_pug_4v4_map.cfg`, `riverside/shared.cfg`) never touch `l4d_score_mode`, never reset l4dscores
+   cvars and never load, unload or reload l4dscores. l4dscores has no AutoExecConfig. l4dscores latches
+   the mode at a map's first half, which comes later still. `pushScoreMode` never throws.
+   - `std` match: one fire-and-forget `l4d_score_mode 0` (`rcon.send`). Nothing waits for it and nothing
+     probes. A failed send is logged. An old l4dscores answers `Unknown command`, and nobody reads it.
+   - `hr2` match: `sm_pug_version` (3 s timeout). With no version or one below 0.3.53, the match is set to
+     `std`, a staff `problem` alert goes out, and `l4d_score_mode 0` is sent fire-and-forget. Otherwise
+     it sends `l4d_score_mode 1` (3 s). If that reply is `Unknown command "l4d_score_mode"`, the match is
+     moved to stock the same way. A timeout or error on either probe does the same ("did not answer"). It
+     never aborts the match. A match is only ever moved down, and always before it goes live.
+   - Setup order, before and after this fix (other lines unchanged):
+     ```
+     stock, before:   ... beforeLive (bans) | exec pug_match | notice | leave_budget | autounpause |
+                      sm_pug_requeue | l4d_score_mode 0 (exec, waited) | hold_max | sv_password | sm_pug_match ...
+     stock, after:    ... beforeLive (bans) | l4d_score_mode 0 (send, not waited) | exec pug_match |
+                      notice | leave_budget | autounpause | sm_pug_requeue | hold_max | sv_password | sm_pug_match ...
+     health-run, before: ... exec pug_match | ... | sm_pug_requeue | sm_pug_version | l4d_score_mode 1 | hold_max ...
+     health-run, after:  ... beforeLive (bans) | sm_pug_version | l4d_score_mode 1 | exec pug_match | ... | sm_pug_requeue | hold_max ...
+     ```
+     With the setting off, the whole net change in the setup is that one fire-and-forget line before
+     `exec pug_match`.
    - Crash restore: `resumeLines` puts `l4d_score_mode 0|1` (from `scoring_rule`) after the roster
      lines, before the series line and `sm_pug_resume_commit`.
-   - `CLEAR_LINES` ends with `l4d_score_mode 0`.
+   - Back to idle: the release cleaner (`src/serverCleaner.ts`) sends `l4d_score_mode 0` on the same line
+     as the spec_stays_spec reload. Every path that frees a match box goes through it: completion,
+     abort, no-show, abandon, admin cancel or teardown, live-view and the orphan reaper. Bookings use
+     `CLEAR_LINES`, which ends with `l4d_score_mode 0`.
 4. Parsers. MATCH_END carries `scoring` when the field is std|hr2|mixed, and drops it on any other value
    without losing the result. The dump `scoring` is null when absent. ROUND_PARTS gets an optional
    `stock` (a bad value costs only the field). `SCORE_NOTE` is a new event. LIVEHUD `sc=hr2:` becomes
@@ -224,10 +248,12 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
 5. Alerts (`src/scoreCheck.ts`, all through `raiseScoreFindings`, deduped per match):
    - `score_healthrun`: a rule=hr2 ROUND_PARTS `score` that is not the half's ALT walk + tank + door. It
      stays silent until that half's ALT_ROUND is stored.
-   - `score_note`: each SCORE_NOTE, once per map and half.
+   - `score_note`: each SCORE_NOTE, once per map and half. `hr2_missing` with `engine=0` raises nothing.
    - `scoring_seen`: raised when the reported scoring is not the match's rule, or is `mixed`. The value
-     is stored at MATCH_END and again from the dump at completion (`completeMatch`). It is a report only
-     and is never part of the result.
+     is stored ONLY from the verified dump at completion (`completeMatch`). It overwrites what was there,
+     and a dump without the field stores NULL. The UDP MATCH_END `scoring=` is parsed but not stored,
+     because it can be forged. It is a report only and is never part of the result. A self-started match
+     (always `std`) on a box that reports `hr2` or `mixed` is alerted and kept off both scales (tested).
 6. Stats on one scale. `stockScored(alias)` = `scoring_rule = 'std' AND (scoring_seen IS NULL OR
    scoring_seen = 'std')`; `healthRunScored` is the hr2 twin. A match whose report disagrees with its rule
    is on neither scale. `isStockScored(row)` is the same test in code. Gated call sites:
@@ -244,6 +270,12 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
    - `src/routes/stats.ts` `matchListSummary`: average margin, closest and widest. These are now null
      when nothing in scope is on the stock scale; `web/src/routes/Matches.tsx` hides a null figure.
    - `src/weeklyRecap.ts` closest match.
+   - `src/playerStats.ts` `mapDetail.avgScore` and `mapIndex.avgScore` (map pages). Those are summed in
+     TypeScript; each row carries `stockScored('m') AS stock`. `played`, games and wins still count every
+     recorded playing.
+   - Reviewed and left ungated: TypeScript sums over one match's or one series' own halves
+     (`winProb.ts` running totals, `winLive/liveState.ts`, `winLive/finishedLine.ts`,
+     `matchArchive.ts`, web `event/room/seriesMath.ts`). They are listed in the guard's header.
    - Map multipliers (saferoom rates), winner, ratings, forfeits, Discord cards, widgets and plain score
      displays are not gated: they follow the reported score.
    - `tests/stockScoredGuard.test.ts` fails on a new raw SQL aggregate over a score column (AVG, SUM,
@@ -272,7 +304,9 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
    The same columns are used whenever a health-run match is in the list. How to play's `!scores` line
    follows the setting. It fetches `/api/scoring/recent` for that.
 10. Caster: `HealthRunBonus` on every overlay look, and the desk's `!health` box, show Walk / Tank /
-    Saferoom / Banked / If they finish (plus "To beat" in round 2) when `hud.healthRun` is present.
+    Saferoom / Banked / If they finish when `hud.healthRun` is present. They also show "To beat" whenever
+    `toBeat >= 0`. l4dscores sends -1 in a first half ("First round: no target yet" on the desk), and 0 is
+    a real second-half target.
 11. Bo2 series and carry are untouched and std-only.
 
 ### Not done / owner decisions
@@ -295,3 +329,13 @@ master's known failures: db "creates all tables", matchKindGuard on src/db.ts, a
 presenceWiring failed under load and passes alone (3/3). carry.test's resume-line order was the one
 real failure. Fixed by putting `l4d_score_mode` before the series line; carry, bookingRestore,
 bookingRunner and healthRunReal then pass (219/219).
+
+Review fixes (2026-12-03): the `!gg` rule, `sm_pug_version` flags, the `hr2_missing` guard, the setup
+order, the `scoring_seen` source, the release reset, the playerStats gates and toBeat are described in
+place above. Checks: `npm run typecheck` clean, `npm run build` OK, pug-match rebuilt (only the
+pre-existing halflife.inc warning). Affected tests 381/381: playerStats, matchKindAggregates,
+stockScoredGuard, healthRunReal, scoreCheck, serverCleaner, orchestrator, CastDesk, Scenes,
+bookingRestore, bookingRunner, carry. Full suite, memory-capped: 13280 passed, 6 failed. Five are
+master's known failures (db "creates all tables", matchKindGuard on src/db.ts only, three in
+streamsApi). The sixth, web Hud.import, is a load flake that passes alone (35/35).
+
