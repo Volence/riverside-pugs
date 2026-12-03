@@ -7,6 +7,9 @@ import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../src/altMapLengthTable';
 import { HealthBuilder } from '../components/scoring/HealthBuilder';
 import { HalfPlayback } from '../components/scoring/HalfPlayback';
+import {
+  SAFEROOM_TAKEAWAY, SaferoomVisual, TANK_TAKEAWAY, TankVisual, WALK_TAKEAWAY, WalkingVisual,
+} from '../components/scoring/PartVisuals';
 
 /** Health-run scoring pays this many walking points per 1,000 units of map. */
 export const WALK_POINTS_PER_1000 = 38;
@@ -168,34 +171,41 @@ export function Scoring() {
 
         <Panel id="points">
           <h3>Three ways to earn points</h3>
-          <ol class="howto">
+          <ol class="howto pv-list">
             <li>
-              <strong>Walking.</strong> Every 1,000 units of map is worth {WALK_POINTS_PER_1000} points,
-              the same on every map, so a longer map has more walking points. Each survivor earns for
-              the ground they cover themselves, at the health they have when they cover it.
-              <p>
-                Example: on a map with {n(DA3)} walking points, walk half of it at full health and
-                the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
-              </p>
-              <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
+              <strong>Walking.</strong> Every 1,000 units of map is worth {WALK_POINTS_PER_1000} points, the same
+              on every map. Each survivor earns for the ground they cover, at the health they have when they
+              cover it.
+              <WalkingVisual />
+              <p class="pv__takeaway">{WALK_TAKEAWAY}</p>
             </li>
             <li>
-              <strong>Tank.</strong> 300 points on every map.
-              <p>
-                100 for the damage you do to it: kill it for all 100, or wipe while it still has a
-                quarter of its health for 75.
-              </p>
-              <p>
-                200 more for your team's health when it dies. Example: at 40% health that is{' '}
-                {EX_TANK_HEALTH}.
-              </p>
+              <strong>Tank.</strong> 300 points: 100 for the damage you do to it, and 200 for your team's
+              health when it dies.
+              <TankVisual />
+              <p class="pv__takeaway">{TANK_TAKEAWAY}</p>
             </li>
             <li>
-              <strong>Saferoom.</strong> 500 points. Each survivor inside banks up to 125, by their
-              health.
-              <p>Example: four survivors inside at 30% health bank {EX_SAFEROOM}.</p>
+              <strong>Saferoom.</strong> 500 points. Each survivor inside banks up to 125, by their own health.
+              <SaferoomVisual />
+              <p class="pv__takeaway">{SAFEROOM_TAKEAWAY}</p>
             </li>
           </ol>
+          <details class="howto-more">
+            <summary>More examples in numbers</summary>
+            <ul class="howto">
+              <li>
+                A longer map has more walking points. On a map with {n(DA3)} walking points, walk half of it
+                at full health and the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
+              </li>
+              <li>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</li>
+              <li>
+                Tank damage: kill it for all 100, or wipe while it still has a quarter of its health for 75.
+                Tank health: at 40% team health when it dies that is {EX_TANK_HEALTH}.
+              </li>
+              <li>Saferoom: four survivors inside at 30% health bank {EX_SAFEROOM}.</li>
+            </ul>
+          </details>
         </Panel>
 
         <Panel id="maps">

@@ -1,9 +1,12 @@
-# Health-run scoring: the Discord still
+# Health-run scoring: the Discord cards
 
-A 1600 x 900 PNG that explains health-run scoring on its own, for a Discord post (people who will not
-open /scoring). It is not a page on the site: there is no route for it.
+A set of four 1600 x 900 PNGs that explain health-run scoring on their own, for a Discord post (people who
+will not open /scoring): 1 the overview (health and the three sizes), 2 walking, 3 tank, 4 saferoom. They
+are not pages on the site: there is no route for them.
 
-- Layout: `web/src/components/scoring/DiscordCard.tsx`, styles under `.dcard` in `web/src/styles/app.css`.
+- Layout: `web/src/components/scoring/DiscordCard.tsx` (`DISCORD_CARDS`), styles under `.dcard` in
+  `web/src/styles/app.css`. Cards 2 to 4 use the same pictures as "Three ways to earn points" on the page
+  (`PartVisuals.tsx`, numbers in `partsModel.ts`, pinned by `partsModel.test.ts`), at card size (`.pv--card`).
 - It reuses the page's health bars (`HealthBars.tsx`) and takes every number from the rule module
   (`src/altScore.ts`) and the page's half model (`halfModel.ts`, the "Rough run, still made it" story), so
   it stays true when a constant changes. `DiscordCard.test.tsx` pins the text and numbers.
@@ -15,18 +18,16 @@ open /scoring). It is not a page on the site: there is no route for it.
 From the repo root (needs `google-chrome-stable` and the network for the site's Google fonts):
 
 ```
-npx tsx --tsconfig web/tsconfig.json scripts/scoring-discord-card.tsx /path/to/health-run-scoring-discord.png
+npx tsx --tsconfig web/tsconfig.json scripts/scoring-discord-card.tsx --set /path/to/dir
 ```
 
-Add `--html /path/to/card.html` after the PNG path to keep the static page too.
+writes `health-run-scoring-discord-1.png` to `-4.png`, a 550 px wide preview of each (`-N-550.png`, about
+how Discord shows it on a phone) and card 1 again as `health-run-scoring-discord.png`. With a file path in
+place of `--set <dir>` it writes card 1 only, as before.
 
-The script prints `layout: {"height":900,"overflow":[]}`. A height above 900 or anything listed under
-`overflow` means a longer number or label pushed the card past its edges: shorten the text or tighten the
-`.dcard` spacing until it is clean, then look at the PNG at full size and scaled to 550 px wide (about how
-Discord shows it on a phone), for example:
-
-```
-python3 -c "from PIL import Image; im = Image.open('card.png'); im.resize((550, 309), Image.LANCZOS).save('card-550.png')"
-```
+For each card the script prints `card N layout: {"height":900,"overflow":[]}` and exits non-zero if not.
+Anything listed under `overflow` (past the card's edges, into its 80 px side margins, or a picture taller
+than the room it has) means a longer number or label no longer fits: shorten the text or tighten the
+`.dcard` spacing until it is clean, then look at every card at full size and at the 550 px preview.
 
 Text on the card stays at 30 px or more so it is still readable at that size. No emojis and no em dashes.

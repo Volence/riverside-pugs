@@ -67,10 +67,14 @@ describe('Scoring (health-run scoring explainer)', () => {
   it('keeps the worked examples right', () => {
     const { container } = render(<Scoring />);
     const points = container.querySelector('#points')!.textContent!;
-    expect(points).toContain('on a map with 987 walking points');
+    expect(points).toContain('On a map with 987 walking points');
     expect(points).toContain('the team earns 494');
     expect(points).toContain('At half health, 247');
-    expect(points).toContain('at 40% health that is 80');
+    expect(points).toContain('at 40% team health when it dies that is 80');
+    // One picture per part, each with its takeaway.
+    for (const id of ['walk-visual', 'tank-visual', 'saferoom-visual']) expect(container.querySelector(`#points [data-testid="${id}"]`)).toBeTruthy();
+    expect(points).toContain('Same ground, fewer points once you are hurt.');
+    expect(points).toContain('Everyone who gets in banks their own share, at their own health.');
     expect(points).toContain('bank 150');
     expect(points).toContain('That ground is paid once the tank is gone, at the health you have then.');
     const health = container.querySelector('#health')!.textContent!;

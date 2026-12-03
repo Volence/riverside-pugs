@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/preact';
-import { DiscordCard, averageStockWalk } from './DiscordCard';
+import { DISCORD_CARDS, DiscordCard, SaferoomCard, TankCard, WalkingCard, averageStockWalk } from './DiscordCard';
 import { SCENARIOS, simulate } from './halfModel';
 
 afterEach(cleanup);
@@ -36,5 +36,27 @@ describe('DiscordCard (the Discord still)', () => {
 
   it('draws walking at the average stock map (713 with the built-in lengths)', () => {
     expect(Math.round(averageStockWalk())).toBe(713);
+  });
+
+  it('is a set of four, each with the header, its marker and the URL', () => {
+    expect(DISCORD_CARDS).toHaveLength(4);
+    const parts: [typeof WalkingCard, number, string, string][] = [
+      [WalkingCard, 2, 'Walking', 'Same ground, fewer points once you are hurt.'],
+      [TankCard, 3, 'Tank', 'Damage counts even on a wipe. A tank never touched pays 0.'],
+      [SaferoomCard, 4, 'Saferoom', 'Everyone who gets in banks their own share, at their own health.'],
+    ];
+    for (const [Card, i, name, takeaway] of parts) {
+      render(<Card />);
+      const text = screen.getByTestId(`discord-card-${i}`).textContent!;
+      expect(text).toContain('Being tested, the real score has not changed.');
+      expect(text).toContain(`${i} of 4`);
+      expect(text).toContain(name);
+      expect(text).toContain(takeaway);
+      expect(text).toContain('riversidepug.com/scoring');
+      expect(text).not.toMatch(/\u2014|counts? a quarter/);
+      cleanup();
+    }
+    render(<DiscordCard />);
+    expect(screen.getByTestId('discord-card').textContent).toContain('1 of 4');
   });
 });
