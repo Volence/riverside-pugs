@@ -125,7 +125,7 @@ describe('alerts', () => {
     recordScoringSeen(db, ok, null, publish);
     expect(events).toHaveLength(1);
     expect(scoringSeenFinding(1, 'hr2', 'mixed')!.text).toContain('some maps with health-run scoring and some with the stock scoring');
-    for (const f of [scoringSeenFinding(1, 'std', 'hr2')!, scoringSeenFinding(1, 'hr2', 'mixed')!]) expect(f.text).not.toMatch(/—|–/);
+    for (const f of [scoringSeenFinding(1, 'std', 'hr2')!, scoringSeenFinding(1, 'hr2', 'mixed')!]) expect(f.text).not.toMatch(/\u2014|\u2013/);
   });
 
   it('SCORE_NOTE board_lost raises once per map and half', () => {

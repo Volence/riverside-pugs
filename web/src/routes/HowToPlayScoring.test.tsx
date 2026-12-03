@@ -24,7 +24,7 @@ describe('HowToPlay !scores line and the scoring setting', () => {
     const { container } = render(<HowToPlay session={{ kind: 'anonymous' }} />);
     await waitFor(() => expect(container.querySelector('#commands')!.textContent).toContain('walking, tank and saferoom'));
     const text = container.querySelector('#commands')!.textContent!;
-    expect(text).not.toMatch(/testing|real score|\bhr2\b|—/);
+    expect(text).not.toMatch(/testing|real score|\bhr2\b|\u2014/);
     expect(container.querySelector('#commands a[href="/scoring"]')).toBeTruthy();
   });
 });

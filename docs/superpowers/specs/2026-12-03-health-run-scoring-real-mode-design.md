@@ -151,3 +151,138 @@ round panel breakdown, removing hr1.
 Site first (setting off: no behaviour change), then pug-match 0.3.53, then l4dscores riverside12 on
 empty servers; turn the setting on for a test window; the kill switch is the setting (new matches) and
 `l4d_score_mode 0` by rcon (takes effect next map).
+
+## As built (pug repo, branch `feat/hr2-real`, 2026-12-03)
+
+Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the worktree only.
+
+### pug-match 0.3.53
+
+- New `plugin/pug-realscore.inc`. The four l4dscores natives (`Score_GetScoreMode`, `Score_GetStockHalf`,
+  `Score_GetLiveHealthRun`, `Score_GetHalfCeiling`) are declared inline, marked optional and
+  feature-checked before every call. With an l4dscores that has none of them the mode is always 0, and
+  every line is 0.3.52's apart from the `scoring=std` tail below.
+- Per half (`Event_RoundEnd`): the mode, plus in mode 1 the held hr2 total (`Score_GetAltHalf2`
+  walk + tank + door) and `Score_GetStockHalf`, are read before the score is used. In mode 1 the engine
+  score is checked against the hr2 total. If they differ, the hr2 total is credited and a line goes out.
+  If mode 1 has no hr2 half held at all, the engine score stands and a different line goes out:
+  ```
+  PUG <token> SCORE_NOTE kind=board_lost map=l4d_vs_airport03_garage half=2 engine=700 hr2=1081
+  PUG <token> SCORE_NOTE kind=hr2_missing map=l4d_vs_airport03_garage half=1 engine=560
+  ```
+- ROUND_PARTS (parts are still the stock netprops):
+  ```
+  ... ROUND_PARTS map=m half=1 score=1081 comp=.. dist=.. hb=.. mult=.. mapmult=.. mapbits=.. rule=std
+  ... ROUND_PARTS map=m half=1 score=1081 comp=.. dist=.. hb=.. mult=.. mapmult=.. mapbits=.. rule=hr2 stock=560
+  ```
+  (`stock=` is left off when `Score_GetStockHalf` is missing or false.) ALT_ROUND is unchanged.
+- MATCH_END and the dump END line get a `scoring=` tail after the forfeit and abandon tails, and
+  before the dump's nonce/state tail. It is left off when this server scored no half.
+  ```
+  PUG <token> MATCH_END a=1300 b=1100 winner=a scoring=hr2
+  PUG <token> MATCH_END a=812 b=1044 winner=b forfeit=a scoring=std
+  END winner=a a=1300 b=1100 scoring=mixed nonce=<n> state=ended
+  ```
+- LIVEHUD in mode 1 sends only the health-run form in place of the stock `sc=`. With no live numbers it
+  sends no `sc` at all:
+  `LIVEHUD prog=62 tank=74 witch=31 p=... sc=hr2:581,0,0,581,1081,1200` (walk, tank, door, banked,
+  ifFinish, toBeat).
+- `!gg` / abandon ceiling (`Gg_TeamCeiling`) in mode 1: `Score_GetHalfCeiling()` for the current map
+  (1900 if that native is missing or returns <0), and max(1900, stock ceiling) for each later map.
+  Stock mode is unchanged.
+- NEW, not in the design: the read-only cvar `sm_pug_version "0.3.53"` (FCVAR_NOTIFY|DONTRECORD). It is
+  the capability probe. The site had no record of plugin versions, so this is how it learns the version.
+
+### Site
+
+1. Storage. `matches.scoring_rule TEXT NOT NULL DEFAULT 'std'` and `matches.scoring_seen TEXT`, plus
+   `match_round_feeds.parts_stock INTEGER` (ROUND_PARTS `stock=`).
+2. The setting. The settings row `health_run_real_mode` is `off` (or missing) or `all_pugs`. Any other
+   value counts as off (`src/healthRunMode.ts`). Admin toggle: `GET/POST /api/admin/balance/alt-scoring/mode`
+   (admin only, audited as `health_run_mode`). On the page it is a "Scoring for new PUGs: Stock scoring /
+   Health-run scoring" switch on Balance > Alt scoring, with a confirm before turning it on and a plain
+   warning. `matchmaker.ts` writes the rule when it inserts a queue PUG. Self-started, scrim, tournament
+   and booking inserts leave the default `std`.
+3. Sending (`pushScoreMode`, called by the orchestrator right after `sm_pug_requeue`, i.e. after
+   `exec pug_match` and before `sm_pug_match`):
+   - `std` match: sends `l4d_score_mode 0` and nothing else. There is no version probe. On an old l4dscores
+     the reply is `Unknown command "l4d_score_mode"`. `rcon.exec` returns that as ordinary text, nothing
+     reads it for a std match, and it is harmless (the same pattern as `sm_pug_leave_hold_max`).
+   - `hr2` match: sends `sm_pug_version` first. If the reply has no version, or the version is below 0.3.53
+     (an old plugin answers `Unknown command`), the match is set to `std`, a staff `problem` alert is
+     raised, and `l4d_score_mode 0` is sent. Otherwise it sends `l4d_score_mode 1`. If that reply is
+     `Unknown command "l4d_score_mode"` (an old l4dscores), the match is also set to `std` with an alert.
+     A match is only ever moved down, and always before it goes live.
+   - Crash restore: `resumeLines` puts `l4d_score_mode 0|1` (from `scoring_rule`) just before
+     `sm_pug_resume_commit`.
+   - `CLEAR_LINES` ends with `l4d_score_mode 0`.
+4. Parsers. MATCH_END carries `scoring` when the field is std|hr2|mixed, and drops it on any other value
+   without losing the result. The dump `scoring` is null when absent. ROUND_PARTS gets an optional
+   `stock` (a bad value costs only the field). `SCORE_NOTE` is a new event. LIVEHUD `sc=hr2:` becomes
+   `line.healthRun` with `scores: null`. An old site ignores every new field: its key=value parsers skip
+   unknown keys.
+5. Alerts (`src/scoreCheck.ts`, all through `raiseScoreFindings`, deduped per match):
+   - `score_healthrun`: a rule=hr2 ROUND_PARTS `score` that is not the half's ALT walk + tank + door. It
+     stays silent until that half's ALT_ROUND is stored.
+   - `score_note`: each SCORE_NOTE, once per map and half.
+   - `scoring_seen`: raised when the reported scoring is not the match's rule, or is `mixed`. The value
+     is stored at MATCH_END and again from the dump at completion (`completeMatch`). It is a report only
+     and is never part of the result.
+6. Stats on one scale. `stockScored(alias)` = `scoring_rule = 'std' AND (scoring_seen IS NULL OR
+   scoring_seen = 'std')`; `healthRunScored` is the hr2 twin. A match whose report disagrees with its rule
+   is on neither scale. `isStockScored(row)` is the same test in code. Gated call sites:
+   - `src/winProb.ts`: `trainingHalves` (win-chance training), `finishedPlayed` (finished match line, so
+     also the match page, the Discord card's `winnerLow` and the stored in-half points), and
+     `liveWinLine` (rule must be std, so a health-run match shows no live line).
+   - `src/winLive/finishedLine.ts` `pendingWinPointMatches`.
+   - `src/metrics/defs/outcomes.ts` `round.score` and `round.score_on_wipe` (via `RoundInput.stockScale`
+     from `src/metrics/loadRound.ts`). `round.saferoom` still counts every round.
+   - `src/mapLooks.ts` `lookStats` avg score (the finish rate still counts every round).
+   - `src/seasonWrapped.ts`: community average half, per-player survivor/conceded averages, per-map
+     average margin, closest/blowout records and best half. Games, wins and survival rates still count
+     every match.
+   - `src/routes/stats.ts` `matchListSummary`: average margin, closest and widest. These are now null
+     when nothing in scope is on the stock scale; `web/src/routes/Matches.tsx` hides a null figure.
+   - `src/weeklyRecap.ts` closest match.
+   - Map multipliers (saferoom rates), winner, ratings, forfeits, Discord cards, widgets and plain score
+     displays are not gated: they follow the reported score.
+   - `tests/stockScoredGuard.test.ts` fails on a new raw SQL aggregate over a score column (AVG, SUM,
+     MAX, MIN or ABS of score, team_a_score or team_b_score) outside its allowlist. It also pins the gate
+     at each call site above. Aggregates written in TypeScript cannot be found by a regex, so the pinned
+     files are the guard for those.
+7. Match page. `publicHealthRun` adds `scoring: 'std'|'hr2'` and, for a health-run match, a per-half
+   `stock`. For a health-run match `otherWinner` is always false. `HealthRunPanel` renders "Score
+   breakdown" for `scoring: 'hr2'`: totals, the parts and "Old scoring: N" under a half's total where it
+   was sent. There is no test wording and no line about who decided the match. A std match's panel is
+   unchanged.
+8. Admin report (`buildAltReportHr2`). Each match gets `scoringRule`, `scoringSeen`, `healthRun` and
+   `otherA/otherB/otherWinner`. The other scoring is hr2 for a stock match, and the sum of the halves'
+   stock scores for a health-run one (null unless every half has one). Each half gets `stock`. The
+   summary counts (`matchesWithData`, `complete`, `differentWinner`, `rulesDiffer`) are stock matches
+   only. `summary.healthRun = { matches, complete, differentWinner }` counts the health-run matches,
+   where "different winner" means the stock score puts the other team ahead. A disagreeing match is in
+   neither. The page columns are "Score (A - B)" and "Other scoring (A - B)". It marks health-run matches
+   "HR", marks disagreeing ones "rule?", and adds a Stock column in the halves of a health-run match.
+   `/api/scoring/recent` adds `scoring`, `otherA` and `otherB` per row and a top-level `mode` (read fresh;
+   the list stays cached for 60 s).
+9. `/scoring` and How to play. With the setting off and no health-run match in the list, both are
+   exactly today's text and table. With `all_pugs`, `/scoring` says "This is how PUG matches are scored",
+   puts "Why" in the past tense, describes the previous scoring in place of "This is a test", lists
+   `!health` / `!scores`, and uses Score / Other scoring columns (marked "+" for health-run matches).
+   The same columns are used whenever a health-run match is in the list. How to play's `!scores` line
+   follows the setting. It fetches `/api/scoring/recent` for that.
+10. Caster: `HealthRunBonus` on every overlay look, and the desk's `!health` box, show Walk / Tank /
+    Saferoom / Banked / If they finish (plus "To beat" in round 2) when `hud.healthRun` is present.
+11. Bo2 series and carry are untouched and std-only.
+
+### Not done / owner decisions
+
+- The tab title and the SEO title of `/scoring` stay "Health-run Scoring (in testing)" (`src/seo.ts`,
+  `web/src/pageTitle.ts` are static). Change both at rollout.
+- A match the server reports differently from its rule (e.g. someone set `l4d_score_mode` by hand) is
+  alerted and kept off both scales. Its winner and ratings still follow the reported score, as the
+  design says.
+- `scoring_seen` stays null for matches before 0.3.53, so for them `stockScored` rests on `scoring_rule`
+  alone.
+- The l4dscores side (riverside12) is built on the deploy branch by another agent. These lines only do
+  something once it exposes the four natives and `l4d_score_mode`.
