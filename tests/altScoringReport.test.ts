@@ -341,6 +341,20 @@ describe('buildAltReportHr2', () => {
     expect(row).toMatchObject({ halves: 6, mapLen: 27500, walkPool: 1045 });
   });
 
+  it('totals use the integers the plugin sent; the wire precision is not a mismatch, a real 2-point gap is', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage']);
+    realRoundsOne(1);
+    // Tank at 2043/8000 health removed short of the full 8000: the plugin's share 0.744625 scored 74, the wire says td=0.745.
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, tankDmg: 0.745, tankDmgPts: 74, tank: 74 });
+    // Damage points 2 off what td gives: a real mismatch.
+    hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 }, tankDmg: 0.745, tankDmgPts: 73, tank: 73 });
+    const [h1, h2] = buildAltReportHr2(db).matches[0].halves;
+    expect(h1).toMatchObject({ tankDmgPts: 74, tank: 74, total: 494 + 74, mismatch: false });
+    expect(h2).toMatchObject({ tankDmgPts: 73, mismatch: true });
+    expect(buildAltReportHr2(db).matches[0]).toMatchObject({ altA: 494 + 74, altB: 494 + 73 });
+  });
+
   it('flags a server-sent length more than 3% off the site table, apart from the score mismatch', () => {
     match(db, 1);
     maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage', 'l4d_custom_nowhere']);

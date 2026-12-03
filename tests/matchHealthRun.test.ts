@@ -170,6 +170,16 @@ describe('publicHealthRun review fixes', () => {
     expect((await get(id)).json().healthRun).toMatchObject({ complete: true, totalA: 247, totalB: 494, otherWinner: false });
   });
 
+  it('shows the damage points the plugin sent, not ones recomputed from the 3-decimal share', async () => {
+    const id = oneMap();
+    // 2043/8000 short: the plugin's share 0.744625 scored 74; td=0.745 would recompute 75.
+    altRow(id, 0, 1, 'hr2', { ws: 255 }, { walk: 494, tank: 74, door: 0 }, { mapLen: 25983, tankDmg: 0.745, tankDmgPts: 74, tanks: 1 });
+    altRow(id, 0, 2, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    const hr = (await get(id)).json().healthRun;
+    expect(hr.maps[0].halves[0]).toMatchObject({ tank: 74, tankDamage: 74, tankHealth: 0, total: 568 });
+    expect(hr).toMatchObject({ totalA: 568, totalB: 494 });
+  });
+
   it('clamps the tank health part at 0 and says whether a tank came', async () => {
     const id = oneMap();
     // A stored tdp above the stored tank (a server bug): health would be -20.

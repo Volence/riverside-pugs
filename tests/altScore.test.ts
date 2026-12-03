@@ -231,14 +231,17 @@ describe('hr2', () => {
     expect(halfParts(door, 1, 1.75).door).not.toBe(halfParts(door, 1, 0.8).door);
   });
 
-  it('compareMatch totals the halves under hr2 when asked', () => {
+  it('recomputed from the 3-decimal wire share, the damage part can land 1 off the plugin\'s', () => {
+    // Tank at 2043/8000: the plugin's share 0.744625 scores 74; the wire says td=0.745, which recomputes 75.
+    expect(halfPartsHr2(ZERO, GARAGE, 0.744625).tankDmg).toBe(74);
+    expect(halfPartsHr2(ZERO, GARAGE, 0.745).tankDmg).toBe(75);
+  });
+
+  it('compareMatch is hr1 only, multipliers applied', () => {
     const hs: AltHalf[] = [
-      { ordinal: 1, half: 1, survTeam: 'a', raw: PERFECT, walkMult: 1.15, doorMult: 1.75, mapLen: GREENHOUSE, damageShare: 1 },
-      { ordinal: 1, half: 2, survTeam: 'b', raw: PERFECT, walkMult: 1, doorMult: 1, mapLen: GREENHOUSE, damageShare: 0.75 },
+      { ordinal: 1, half: 1, survTeam: 'a', raw: PERFECT, walkMult: 1.15, doorMult: 1.75 },
+      { ordinal: 1, half: 2, survTeam: 'b', raw: PERFECT, walkMult: 1, doorMult: 1 },
     ];
-    // hr2 ignores the multipliers: 394 + 800 against 394 + 775.
-    expect(compareMatch(hs, 2, 'b', HR1, HR2_RULE)).toEqual({ altA: 1194, altB: 1169, altWinner: 'a', complete: true, differs: true });
-    // The default stays hr1, multipliers applied.
     expect(compareMatch(hs, 2, 'b')).toMatchObject({ altA: 1980, altB: 1500 });
   });
 });

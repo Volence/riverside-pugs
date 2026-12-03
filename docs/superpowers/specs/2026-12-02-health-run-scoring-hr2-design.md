@@ -180,8 +180,13 @@ any real handler in l4dscores. Each piece must be safe to deploy without the oth
   `tank_dmg_pts` INTEGER. The primary key already includes `rule`, so hr2 rows sit beside any hr1 rows.
 - `src/altScore.ts`: `HR2` constants (rate 38 per 1000, cap 1100, fallback 700, tank damage 100, tank health 200,
   door 500) and a pure `halfPartsHr2(raw, mapLen, damageShare)` returning walk, tankDmg, tankHealth, tank, door,
-  total, rounded as the plugin rounds. `compareMatch` gains the rule. hr1 from an hr2 row is the existing
-  `halfParts(raw, walkMult, doorMult, HR1)`.
+  total, rounded as the plugin rounds. hr1 from an hr2 row is the existing
+  `halfParts(raw, walkMult, doorMult, HR1)`. As built, `compareMatch` stays hr1 only: every hr2 display and total
+  (match panel, recent list, admin report) uses the integers the plugin sent (`walk`, `tank`, `door`, `tdp`), and
+  the recomputation is only the admin `mismatch` cross-check. The wire rounds its inputs (`td` to 3 decimals, `wp`
+  to 2, `len` to 1), so a recomputed part can land 1 off the plugin's (tank at 2043/8000: share 0.744625 scores
+  74, `td=0.745` recomputes 75); each part (walk, damage, health, door) is checked on its own with a tolerance
+  of 1.
 - Report (`src/altScoringReport.ts`, `GET /api/admin/balance/alt-scoring?rule=hr1|hr2`, default hr2):
   - hr2: rows with `rule = 'hr2'`. Per half: the stored hr2 parts, the tank split, map length and walking pool,
     `mismatch` (stored parts against `halfPartsHr2` by more than 1, or a stored `walk_pool` that disagrees with

@@ -590,9 +590,6 @@ function splitLengths(rows: AltRow[]): Set<string> {
   return split;
 }
 
-/** The stored hr2 parts against halfPartsHr2 on the same raw, length and
- *  damage share. Walking is checked only with a length and the tank only with
- *  a share, since without them the rule cannot be recomputed. */
 /** At most this many hr2 rows are read looking for each map's latest length. */
 const LATEST_LENGTH_ROWS = 5000;
 
@@ -636,6 +633,18 @@ function lengthDiffers(h: AltRow): boolean {
   return table !== null && Math.abs(h.mapLen - table) > table * LENGTH_SLACK;
 }
 
+/**
+ * The admin cross-check only: the stored hr2 parts against halfPartsHr2 on the
+ * same raw components, length and damage share. Every display and total uses
+ * the integers the plugin sent (walk, tank, door, tdp), never this
+ * recomputation. The wire rounds its inputs (td to 3 decimals, wp to 2, len to
+ * 1, the components to their print precision), so a part recomputed from them
+ * can land 1 point off the plugin's own (tank at 2043/8000: share 0.744625
+ * scores 74, td=0.745 recomputes 75). Each part is therefore checked on its
+ * own with a tolerance of 1: walk, the damage part, the health part, door.
+ * Walking is checked only with a length and the damage part only with a share,
+ * since without them the rule cannot be recomputed.
+ */
 function isMismatchHr2(h: AltRow, lenSplit: Set<string>): boolean {
   if (lenSplit.has(`${h.matchId}:${h.ordinal}`)) return true;
   const p = halfPartsHr2(rawOf(h), h.mapLen, h.tankDmg);
@@ -643,10 +652,11 @@ function isMismatchHr2(h: AltRow, lenSplit: Set<string>): boolean {
   if (off(h.door, p.door)) return true;
   if (h.mapLen !== null && off(h.walk, p.walk)) return true;
   if (h.mapLen !== null && h.walkPool !== null && Math.abs(h.walkPool - p.walkPool) > WALK_POOL_SLACK) return true;
-  if (h.tankDmg !== null) {
-    if (off(h.tank, p.tank)) return true;
-    if (h.tankDmgPts !== null && off(h.tankDmgPts, p.tankDmg)) return true;
-  } else if (h.tankDmgPts !== null && off(h.tank - h.tankDmgPts, p.tankHealth)) return true;
+  if (h.tankDmgPts !== null) {
+    // The sent split: the damage points against the share, the rest against the health snapshot.
+    if (h.tankDmg !== null && off(h.tankDmgPts, p.tankDmg)) return true;
+    if (off(h.tank - h.tankDmgPts, p.tankHealth)) return true;
+  } else if (h.tankDmg !== null && off(h.tank, p.tank)) return true;
   return false;
 }
 

@@ -152,9 +152,6 @@ export interface AltHalf {
   raw: AltRaw;
   walkMult: number;
   doorMult: number;
-  /** hr2 only: the map length and the tank damage share the half was sent with. */
-  mapLen?: number | null;
-  damageShare?: number | null;
 }
 
 export interface AltMatch {
@@ -166,23 +163,21 @@ export interface AltMatch {
 }
 
 /**
- * Totals each team's halves under the rule and compares the alt winner with the real one.
+ * Totals each team's halves under hr1 and compares the alt winner with the real one.
  * `differs` is null unless every real half has an alt half and the real winner is known.
- * Under hr2 the weights `w` are not used (hr2 has its own fixed numbers).
+ * There is no hr2 form: an hr2 total is always the stored integers the plugin
+ * sent (src/altScoringReport.ts), never a recomputation from the rounded wire inputs.
  */
 export function compareMatch(
   halves: AltHalf[],
   realHalfCount: number,
   realWinner: 'a' | 'b' | 'draw' | null,
   w: AltWeights = HR1,
-  rule: typeof ALT_RULE | typeof HR2_RULE = ALT_RULE,
 ): AltMatch {
   let altA = 0;
   let altB = 0;
   for (const h of halves) {
-    const { total } = rule === HR2_RULE
-      ? halfPartsHr2(h.raw, h.mapLen, h.damageShare)
-      : halfParts(h.raw, h.walkMult, h.doorMult, w);
+    const { total } = halfParts(h.raw, h.walkMult, h.doorMult, w);
     if (h.survTeam === 'a') altA += total;
     else altB += total;
   }
