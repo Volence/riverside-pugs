@@ -331,6 +331,16 @@ bool Gg_TeamCeiling(int team, int &best, char[] why, int whyLen)
 
 	float ceiling = g_cvGgCeiling.FloatValue;
 	float total = 0.0;
+	// Health-run scoring (0.3.53): the match may score any remaining half under
+	// it if some map of it already ran health-run or l4d_score_mode reads 1 now.
+	// The current map's latched mode alone is not enough: it reads 0 from map
+	// start until the first half latches, and for a whole map l4dscores refused
+	// while the cvar stays 1. Example: map 2 refused, map 3 health-run, a team
+	// trailing by 2500 at mod 1.0: counting 1100 + 1100 = 2200 says "decided",
+	// yet 1100 + 1900 = 3000 is reachable. So every remaining survivor half, the
+	// current map's included, counts max(stock ceiling, health-run ceiling):
+	// never less than stock mode would count.
+	bool healthRun = RealScore_MatchMayBeHealthRun();
 
 	// The current map: does this team still have its survivor half here?
 	if (g_iGgCurIdx <= last && !Gg_CurrentMapFinalized() && !g_bPendingFinalize)
@@ -345,19 +355,20 @@ bool Gg_TeamCeiling(int team, int &best, char[] why, int whyLen)
 			return false;
 		}
 		else remaining = true;                                                  // half 1 not over
-		// Health-run mode (0.3.53): l4dscores' own ceiling for this map's half.
-		int real = RealScore_CurrentCeiling();
-		if (remaining) total += (real >= 0) ? float(real) : ceiling * g_fGgMod[g_iGgCurIdx];
+		if (remaining)
+		{
+			float stockMax = ceiling * g_fGgMod[g_iGgCurIdx];
+			float hr = float(RealScore_CurrentMapHalfCeiling());
+			total += (healthRun && hr > stockMax) ? hr : stockMax;
+		}
 	}
 
-	// Later maps: in health-run mode each could score up to the rule's maximum
-	// (1900), or more under the stock rule should the mode change; take the
-	// larger, so "decided" fires less often, never wrongly.
-	bool realNow = RealScore_Mode() == 1;
+	// Later maps: under health-run scoring each could score up to the rule's
+	// maximum (1900), or more under the stock rule; take the larger.
 	for (int i = g_iGgCurIdx + 1; i <= last; i++)
 	{
 		float stockMax = ceiling * g_fGgMod[i];
-		total += (realNow && float(REAL_HR2_HALF_MAX) > stockMax) ? float(REAL_HR2_HALF_MAX) : stockMax;
+		total += (healthRun && float(REAL_HR2_HALF_MAX) > stockMax) ? float(REAL_HR2_HALF_MAX) : stockMax;
 	}
 
 	best = RoundToCeil(total);

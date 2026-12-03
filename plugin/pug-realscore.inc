@@ -31,6 +31,8 @@ int g_iRealModesSeen;
 int g_iRealHalfMode;
 int g_iRealHalfHr2 = -1;
 int g_iRealHalfStock = -1;
+// The half read at round_end had gone live (g_bHalfWasLive then).
+bool g_bRealHalfLive;
 
 /** The most a survivor half can score under hr2: 1100 walking + 300 tank + 500 door. */
 #define REAL_HR2_HALF_MAX 1900
@@ -57,6 +59,7 @@ int RealScore_Mode()
 void RealScore_CaptureHalf()
 {
 	g_iRealHalfMode = RealScore_Mode();
+	g_bRealHalfLive = g_bHalfWasLive;
 	g_iRealHalfHr2 = -1;
 	g_iRealHalfStock = -1;
 	if (g_iRealHalfMode != 1) return;
@@ -83,6 +86,9 @@ int RealScore_Settle(int half, int engine)
 	if (g_iRealHalfMode != 1) return engine;
 	if (g_iRealHalfHr2 < 0)
 	{
+		// A half that never went live scores 0 and l4dscores holds no half for
+		// it: nothing to report.
+		if (engine == 0 && !g_bRealHalfLive) return engine;
 		EmitPug("SCORE_NOTE kind=hr2_missing map=%s half=%d engine=%d", g_sCurrentMap, half, engine);
 		LogError("[pug] health-run map with no hr2 half held (half %d, engine score %d kept)", half, engine);
 		return engine;
@@ -114,15 +120,29 @@ void RealScore_EndTail(char[] out, int maxlen)
 	}
 }
 
-/** !gg / abandon: the ceiling for this team's survivor half on the current map
- *  in mode 1 (Score_GetHalfCeiling), or -1 in stock mode or without the native
- *  (the caller then uses its own stock rule). */
-int RealScore_CurrentCeiling()
+/** !gg / abandon: could any remaining half of this match be scored under
+ *  health-run scoring? True when a half of it already was (bit 2), the current
+ *  map runs it, or l4d_score_mode reads 1 now (l4dscores may latch it on a
+ *  later map). Errs towards true: the ceiling only grows. */
+bool RealScore_MatchMayBeHealthRun()
 {
-	if (RealScore_Mode() != 1) return -1;
-	if (GetFeatureStatus(FeatureType_Native, "Score_GetHalfCeiling") != FeatureStatus_Available) return REAL_HR2_HALF_MAX;
-	int c = Score_GetHalfCeiling();
-	return c >= 0 ? c : REAL_HR2_HALF_MAX;
+	if (g_iRealModesSeen & 2) return true;
+	if (RealScore_Mode() == 1) return true;
+	ConVar cv = FindConVar("l4d_score_mode");
+	return cv != null && cv.IntValue == 1;
+}
+
+/** !gg / abandon: the health-run ceiling for a survivor half on the current
+ *  map: Score_GetHalfCeiling() when it gives one (> 0), else the rule's
+ *  maximum 1900. */
+int RealScore_CurrentMapHalfCeiling()
+{
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetHalfCeiling") == FeatureStatus_Available)
+	{
+		int c = Score_GetHalfCeiling();
+		if (c > 0) return c;
+	}
+	return REAL_HR2_HALF_MAX;
 }
 
 /** LIVEHUD's sc= in mode 1: " sc=hr2:<walk>,<tank>,<door>,<banked>,<ifFinish>,<toBeat>",
@@ -143,4 +163,5 @@ void RealScore_Reset()
 	g_iRealHalfMode = 0;
 	g_iRealHalfHr2 = -1;
 	g_iRealHalfStock = -1;
+	g_bRealHalfLive = false;
 }

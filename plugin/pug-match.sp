@@ -551,8 +551,9 @@ public void OnPluginStart()
 
 	// 0.3.53: the version the site reads over rcon to decide what it may send
 	// (health-run real mode needs 0.3.53). Read only; reset on every load.
+	// No FCVAR_NOTIFY: kept out of the public server rules; rcon still reads it.
 	CreateConVar("sm_pug_version", PLUGIN_VERSION, "pug-match version (read by the site).",
-		FCVAR_NOTIFY | FCVAR_DONTRECORD).SetString(PLUGIN_VERSION);
+		FCVAR_DONTRECORD).SetString(PLUGIN_VERSION);
 	g_cvMinOrient = CreateConVar("sm_pug_min_orient", "3",
 		"Rostered players that must agree before the pug-team<->side mapping moves. \
 Production value is 3. Set to 1 on a test instance to drive a match solo.",
