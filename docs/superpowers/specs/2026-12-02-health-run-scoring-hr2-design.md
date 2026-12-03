@@ -1,0 +1,264 @@
+# Health-run scoring, rule hr2: design
+
+Date: 2026-12-02. Author: Malevolence (with Claude). Status: owner approved direction, shadow build.
+
+This changes the rule of health-run scoring after two weeks of shadow data. Everything not restated here is as
+in `2026-11-18-health-run-scoring-design.md` (the hr1 design): the health stores, the ledge clamp, how walking is
+paid, the tank window, the commands, shadow isolation. Read that first.
+
+## What changed and why
+
+Shadow hr1 ran on every server from 2026-11-18. The owner and Claude reviewed 91 completed, unvoided, unforfeited
+ranked matches (720 halves) on 2026-12-02. The data was clean (no half whose stored parts disagreed with its own
+breakdown). Three changes came out of it.
+
+| Part | hr1 | hr2 |
+|---|---|---|
+| Walking | 700 on every map, times a fitted per-map `walkMult` | 38 points per 1000 units of map length, the same rate on every map, capped at 1100 |
+| Tank | 300 x team health when the tank goes, 0 on a wipe | 100 for the damage done to the tank + 200 x team health when it goes |
+| Door | 500 x health, times the map's versus multiplier | 500 x health, no multiplier |
+
+So hr2 has no per-map numbers at all: one rate for ground, one tank pool, one door pool.
+
+Reasons, with the numbers behind them:
+
+1. **Walking by length.** hr1 measures distance as a percent of the map with the same pool everywhere, so the same
+   ground paid 32 points per 1000 units on Greenhouse (10,362 long) and 12 on Garage (25,983 long). The versus
+   multipliers do not fix that: they are last season's saferoom rate, scaled to a fixed campaign total and
+   clamped, and several are already stale (Terminal 1.05 with a 34% make rate, the same as Garage at 1.75). Health
+   lost per unit of ground does not follow length (correlation -0.14 across the 16 stock maps), so one rate does
+   not systematically overpay long maps. 38 per 1000 units makes the average stock map 700, as before.
+2. **Tank damage.** 36% of halves ended at the tank. In those the survivors had dealt a median 6,700 of the
+   tank's 8,000 health and 90% had dealt more than half, and all of them got 0 from the tank pool: the same
+   all-or-nothing the owner disliked about the saferoom. A third of the pool now pays for damage.
+3. **No door multiplier.** With walking by length a made half already totals more on the long maps. The
+   multiplier moved a made half by 8 to 83 points out of 600 to 900 and changed the winner in 1 of 74 matches.
+   Owner ruling 2026-12-02: drop it.
+
+Pool sizes stay 700 (average) / 300 / 500. Walking is about 70% of points paid, but measured by what separates the
+two teams in a match it is about 40% walking, 21% tank, 38% door.
+
+Considered and rejected on the same data: a bigger door pool; the versus multiplier on walking; per-map tank
+pools (tank difficulty follows neither length nor multiplier, and 32 halves a map is too few); a flat bonus for
+being inside the saferoom (a make already averages nearly double a half that beat the tank and then wiped); later
+ground paying more than early ground; equal totals per campaign (only matters for a Bo2 decided on total score,
+which is a site series rule and can be handled there later, for example by each team's share of the points per
+game).
+
+Known and accepted (owner, 2026-12-02): long maps count for more, so the same two performances can give a
+different result depending on which map each lands on. The real score has the same tilt today (a make on Garage
+is worth 2.2 times a make on Greenhouse). Fallback if it feels wrong in real matches: halfway scaling (pool =
+700 x sqrt(length / 18408)).
+
+Caveats the owner wants kept in view: every shadow match was played for the saferoom, so behaviour will change
+once health counts; and no rule tested was measurably more accurate than another (which team leads on two maps of
+a match says nothing about the other two, for the real score and for every variant), so this is a choice about
+how it feels.
+
+## The rule (hr2)
+
+Health stores, states, the ledge clamp and team stored health % are exactly hr1's. A fresh survivor is 127.5
+points.
+
+### Map length and the walking pool
+
+`mapLength` is the map's max flow distance as the game reports it in a live round
+(`L4D2Direct_GetMapMaxFlowDistance()`, the value the alt include already reads as `maxFlow`). It must be one number
+per map for both halves:
+
+- Read it when a half goes live (survivors are in the map by then; an empty server reports wrong lengths on
+  several maps). Keep the first valid reading (above 0) for the map and reuse it for every later half of the same
+  map until the map changes.
+- A per-map override: `altscore_maps.txt` may carry `"length" "<units>"` in a map's block; when present it wins.
+  This is for a map whose reported length is wrong. None is set to start with.
+- No valid length: `mapLength` is reported as 0 and the walking pool is 700.
+
+`walkPool = min(1100, 38 x mapLength / 1000)`, kept as a float. The cap only bites above 28,947 units; no stock
+map reaches it (Garage, the longest, is 25,983 = 987.4).
+
+### The three payouts
+
+1. **Walking.** As hr1 with `walkPool / 4` in place of 175 and no multiplier: at each sample a standing survivor
+   with no tank up is paid `(walkPool / 4) x (own points / 127.5) x ((distance - mark) / 100)`. Distance, marks,
+   the door credit to 100 and the dead-respawn guard are unchanged. From the raw components:
+   `walk = round((walkPool / 4) x (ws + 0.25 wt + 0.25 wr) / 127.5)`.
+2. **Tank (300), two parts.**
+   - **Health part, 200.** Exactly hr1's tank payout on a pool of 200: paid once per half when a tank window
+     closes with the tank dead or vanished and at least one survivor standing, `200 x team stored health %` at
+     that instant. `tankHealthPts = round(200 x (ts + 0.25 tt + 0.25 tr) / 510)`.
+   - **Damage part, 100.** `tankDmgPts = round(100 x damageShare)`, where `damageShare` (0..1) is how much of the
+     tanks' health was removed:
+     - a window that paid the health part counts 1.0 (owner ruling 2026-11-18: a tank that vanishes pays exactly
+       like a dead one, and whatever killed it, the survivors outlived it);
+     - a window that closed without paying (no survivor standing), or that is still open when the half ends,
+       counts `1 - (sum of the current health of that window's living tanks) / (sum of the max health of every
+       tank that spawned in that window)`, clamped to 0..1. A dead tank has 0 health; an incapacitated (dying)
+       tank counts 0; a tank that vanished counts the health it had at its last sample. A frustration pass is the
+       same tank (its health carries over), not a new one, as hr1 already counts tanks;
+     - a half's `damageShare` is the largest over its windows (0 with no tank).
+     Tank health is read from the tank entity (`m_iHealth` against `m_iMaxHealth`) in the alt sampler every 0.5 s
+     while a window is open, and once more in the alt round_end hook, so a wipe uses the last reading. It counts
+     all health removed (survivors, fire, a fall), which matches "pays whatever killed it".
+   - `tank = tankDmgPts + tankHealthPts`, each rounded on its own so the printed parts add up.
+3. **Door (500).** As hr1 without the multiplier: `door = round(125 x (ds + 0.25 dt + 0.25 dr) / 127.5)`.
+
+The half is `walk + tank + door`. A perfect half is `walkPool + 300 + 500`.
+
+### Properties to keep (they are the tests)
+
+All of hr1's, with the last one now: the sum of a perfect half is exactly `round(walkPool) + 300 + 500`. New:
+
+- Both halves of a map use the same `mapLength` and `walkPool`.
+- `damageShare` never falls during a half, and never exceeds 1.
+- A wipe with the tank untouched gives `tankDmgPts` 0; a wipe with the tank at a quarter health gives 75.
+- A paid tank always has `tankDmgPts` 100.
+- No map multiplier reaches any hr2 number (a map with versus multiplier 1.75 and one with 0.80 give the same
+  door for the same health).
+
+## Design
+
+Shadow isolation is unchanged: nothing here may touch a real score, the winner, SR, the dump's existing lines or
+any real handler in l4dscores. Each piece must be safe to deploy without the others, in any order.
+
+### Plugin: l4dscores (deploy repo, `plugins-src/l4dscores_alt.inc`, 8.5.9-riverside10 to riverside11)
+
+- The include computes hr2 as the rule players see. `!healthalt`, `!scoresalt`, `!scoresalt full`, the tank line,
+  the 25/50/75% lines, the round-over lines, the in-game tally and "To beat" all show hr2 numbers.
+- The raw components are unchanged (they are unweighted and unmultiplied), so hr1 stays computable from them.
+- `Score_GetAltHalf(...)` keeps its signature AND its meaning: it returns the **hr1** numbers for the held half
+  (walk with `walkMult`, tank at 300 x health, door with `doorMult`, both multipliers), computed from the same raw
+  components. A pug-match that only knows this native therefore keeps sending valid `rule=hr1` lines.
+  `altscore_maps.txt` walk multipliers and `MapVersusDifficulty` keep being loaded for this only.
+- New optional native, same validity as `Score_GetAltHalf` (false when alt scoring is off or no finished half is
+  held):
+
+  ```
+  native bool Score_GetAltHalf2(int &walk, int &tank, int &door, int &tankDmgPts,
+                                float &mapLength, float &walkPool, float &damageShare);
+  ```
+
+  `walk`, `tank`, `door` are the hr2 integers (`tank` includes `tankDmgPts`).
+- `Score_GetAltCurve` is unchanged.
+- Chat wording is the builder's to tune; the content is fixed:
+  - `!healthalt` walk line: banked walk, % covered, what the rest is worth at full health and at this health,
+    using `walkPool`. Tank line before it pays: `Tank: up to 300 (N at this health)`, where "up to" is 100 + 200
+    and "at this health" is 100 + 200 x team health %; while a tank is up it also shows the damage so far
+    (`tank at 62% health, 38 banked for damage`). After it pays: `Tank: 186 = 100 damage + 86 for team health
+    43%`. A window that closed unpaid: `Tank: 75 for damage (no survivor was standing when it ended)`.
+    Door line: `Door: up to 500 (N at this health)`.
+  - Tank line to opted-in players when the window settles:
+    `[Alt] Tank is gone. Health-run scoring gives the survivors 186 of 300 (100 damage + 86 for team health 43%). Not the real score.`
+    and for a close with no survivor standing:
+    `[Alt] Tank is gone with no survivor standing. Health-run scoring gives 100 of 300 for the damage. Not the real score.`
+  - Round-over line: the three parts and total as now. When the half ended with the tank alive, the tank part is
+    the damage credit, and the line says so once: `Tank 75 (damage)`.
+  - `!scoresalt full`: `Tank 186 (43%)` for a paid tank as now, `Tank 75 (damage)` for an unpaid one,
+    `Tank 0 (no tank)` as now.
+  - The 25/50/75% line uses hr2 walking.
+- `altscore_maps.txt`: header comment rewritten (hr2 does not use the walk values; they stay for the hr1
+  comparison the site still computes; `"length"` override documented).
+- Rig (`tools/altscore-test`): cases for every property above, plus the unchanged hr1 cases through
+  `Score_GetAltHalf`.
+
+### Plugin: pug-match (pug repo, `plugin/pug-altscore.inc`, 0.3.51 to 0.3.52)
+
+- Mark `Score_GetAltHalf2` optional and feature-check it on its own.
+- With `Score_GetAltHalf2` available the line is sent as `rule=hr2`: `walk=`, `tank=`, `door=` carry the hr2
+  integers, and four fields are added after `in=` and before `curve=`:
+  `len=<mapLength, %.1f> wp=<walkPool, %.2f> td=<damageShare, %.3f> tdp=<tankDmgPts>`.
+  Everything else is as today, including `wm=` and `dm=` (the hr1 multipliers) and the nine raw components, which
+  still come from `Score_GetAltHalf`. So one line carries everything needed to compute both rules.
+- Without `Score_GetAltHalf2` (an older l4dscores) the line is exactly today's `rule=hr1` line.
+- Recheck the body length against `ALT_BODY_LEN`, `EmitPug`'s 768 and `DumpLine`'s 1024, and update the comment.
+
+### Site (pug repo)
+
+- `parseAltFields` (`src/logParse.ts`, shared by the dump parser): accept `rule=hr2`; parse `len`, `wp`, `td`,
+  `tdp` as optional (absent or malformed means null, the rest of the line is stored). An hr1 line is parsed as
+  today.
+- `match_round_alt`: new nullable columns by `ensureColumn`: `map_len` REAL, `walk_pool` REAL, `tank_dmg` REAL,
+  `tank_dmg_pts` INTEGER. The primary key already includes `rule`, so hr2 rows sit beside any hr1 rows.
+- `src/altScore.ts`: `HR2` constants (rate 38 per 1000, cap 1100, fallback 700, tank damage 100, tank health 200,
+  door 500) and a pure `halfPartsHr2(raw, mapLen, damageShare)` returning walk, tankDmg, tankHealth, tank, door,
+  total, rounded as the plugin rounds. `compareMatch` gains the rule. hr1 from an hr2 row is the existing
+  `halfParts(raw, walkMult, doorMult, HR1)`.
+- Report (`src/altScoringReport.ts`, `GET /api/admin/balance/alt-scoring?rule=hr1|hr2`, default hr2):
+  - hr2: rows with `rule = 'hr2'`. Per half: the stored hr2 parts, the tank split, map length and walking pool,
+    `mismatch` (stored parts against `halfPartsHr2` by more than 1, or a stored `walk_pool` that disagrees with
+    the pool computed from `map_len`, or the two halves of a map carrying different lengths), and the hr1 total
+    recomputed from the same row. Per match: hr2 totals and winner, hr1 totals and winner, the real score.
+    Summary: matches with data, complete, different winner against the real score, matches where hr1 and hr2
+    disagree with each other, points share walk / tank / door. Per-map table: halves, map length, walking pool,
+    average walk earned, average half total, make rate. No suggested multiplier.
+  - hr1: exactly today's report over `rule = 'hr1'` rows (the history from 2026-11-18 until the new plugins).
+- Admin page (`AltScoring.tsx`): a rule switch (hr2 / hr1), the hr2 columns above, help text rewritten for hr2.
+  The curve chart is unchanged.
+- Public page: see below.
+
+### Public page
+
+Route `/scoring`, linked from wherever the site lists its player guides. Public, no data fetch: the content is
+static, with the 16 stock maps' lengths and walking pools in a small table. It replaces the older explainer
+linked from the Discord feedback thread. Plain language, short sentences, straightforward examples only, no
+jargon (never "hr2", "shadow", "raw components", "window"). It must say clearly that it is a test and the real
+score, the winner and ranks are not affected. Copy (the builder may tune wording and layout, not the numbers or
+the claims):
+
+> **Health-run scoring (in testing)**
+>
+> A new way to score versus rounds that we are testing in the background. The real score has not changed.
+>
+> **Why.** Today almost all of a map's points come from reaching the saferoom. A team can play a strong map,
+> wipe near the end and get almost nothing, while a team that limps in on 1 health gets nearly everything.
+> Health-run scoring pays for staying healthy across the whole map.
+>
+> **How health is counted.** Every survivor is worth up to 100%. Solid health counts in full. Pills (held or
+> eaten) and unused revives count for a quarter of their value. A survivor who is down counts no solid health,
+> and a dead survivor counts nothing. Going down can never raise your score.
+>
+> **Three ways to earn points.**
+>
+> 1. *Walking.* Every 1,000 units of map is worth 38 points, the same on every map, so a longer map has more
+>    walking points. Each survivor earns for the ground they cover themselves, at the health they have when they
+>    cover it. Dead Air 3 has 987 walking points: walk half of it at full health and the team earns 494; at half
+>    health, 247. Walking is paused while a tank is alive and paid once it is gone.
+> 2. *Tank.* 300 points on every map. 100 for the damage you do to it: kill it for all 100, wipe with it at a
+>    quarter health for 75. 200 more for your team's health when it dies: at 40% health that is 80.
+> 3. *Saferoom.* 500 points. Each survivor inside banks up to 125, by their health. Four inside at 30% health
+>    is 150.
+>
+> **One half, start to finish** (Dead Air 3, 987 walking points): the team reaches the tank 40% of the way in at
+> 90% health (355), kills it and comes out at 45% (100 + 90 = 190), covers the rest at about 40% (237), and three
+> survivors make the saferoom at 35% (131). Total 913.
+>
+> **Walking points by map** (table: map, length, walking points).
+>
+> **See it in game.** `!newhealth` turns on updates in chat during the round. `!healthalt` shows your team's
+> breakdown right now. `!scoresalt` shows every round under this scoring (`!scoresalt full` for each part).
+>
+> **This is a test.** It runs on every server next to the real score. Wins, losses and ranks still come from the
+> real score. Tell us what you think in the feedback thread on Discord.
+
+Worked numbers, for the builder to keep right: the page table is `round(38 x length / 1000)` per map, the same
+formula the plugin and site use, from the stock lengths in the deploy repo
+(`tools/boss-realflow-test/maxflow-final.txt`). Dead Air 1 is 10,362 units = 394. Dead Air 3 is 25,983 units =
+987. (The 2026-12-02 analysis scaled by the 16-map average and showed 988; the rule is exactly 38 per 1000.)
+
+### Rollout
+
+Order: site (parses and stores hr2, page), then pug-match 0.3.52, then l4dscores riverside11. Until l4dscores
+riverside11 is on a box, that box keeps sending hr1 and its in-game commands keep showing hr1. Rollback:
+`l4d_score_alt 0`, or restage the previous l4dscores. Game-server plugins only go on with 0 humans on the box.
+
+## Left to the builder
+
+Chat wording within the fixed content, how the per-window tank health is tracked across passes and overlapping
+tanks, the admin page layout within the desk's patterns, and the public page layout within the site's guide
+pages.
+
+## Later (not in this build)
+
+Making the rule the real score for a switchable trial. Known needs from 2026-11-26: pug-match's `ROUND_PARTS`
+line must send a rule name other than `std` or every half raises a `score_formula` staff alert, and the stock
+scoreboard follows l4dscores through `l4dscores_board.inc`. Not yet audited: win chance, `!gg`, series
+carry-over, the Bo2 total-score rule.
