@@ -682,6 +682,11 @@ export interface PublicHealthRunHalf {
   recalculated: boolean;
   /** A match played under health-run scoring: the old scoring's score for this half, when sent. */
   stock?: number;
+  /** The most each part could pay in this half under the rule numbers it was
+   *  scored with ("of N"); null when not known. Absent from an older site. */
+  max?: { walk: number; tank: number; door: number; total: number } | null;
+  /** Hold finales: the walking points the holdout adds to the pool. Absent off one. */
+  holdout?: number;
 }
 export interface PublicHealthRun {
   /** 'hr2': played under health-run scoring, these numbers ARE the score.
@@ -714,6 +719,23 @@ export interface ScoringRecentMatch {
   /** The scoring that did not decide the match, null when a half lacks it. */
   otherA?: number | null;
   otherB?: number | null;
+  /** Hold finales: the walking points the holdout added to a half's pool. Absent when none. */
+  holdout?: number;
+}
+
+/** hr2's eleven rule numbers (src/altScore.ts HrConfig), as /api/scoring/recent sends them. */
+export interface HrRuleNumbers {
+  walkRate: number;
+  walkCap: number;
+  walkFallback: number;
+  tankDmgPool: number;
+  tankHealthPool: number;
+  doorPool: number;
+  pills: number;
+  revives: number;
+  pillStore: number;
+  holdPoints: number;
+  holdSecs: number;
 }
 
 /** The health-run scoring setting: 'all_pugs' when new PUGs are scored with it. */
@@ -1707,6 +1729,12 @@ export interface AltReportHalfHr2 {
   tankClose: number | null;
   /** The half's old (stock) score, sent for a half scored under health-run scoring. */
   stock?: number | null;
+  /** pug-match 0.3.54: the horde ground inside mapLen (0 off a hold finale),
+   *  the normalized rule numbers the half was scored with, and whether a
+   *  malformed cfg= was sent. Absent from an older site. */
+  holdUnits?: number | null;
+  cfg?: string | null;
+  cfgBad?: boolean;
 }
 export interface AltReportMatchHr2 {
   id: number;
@@ -1738,6 +1766,10 @@ export interface AltReportMatchHr2 {
   otherA?: number | null;
   otherB?: number | null;
   otherWinner?: string | null;
+  /** A completed match whose halves carry different rule numbers. */
+  cfgMixed?: boolean;
+  /** Some half carries rule numbers other than the site's defaults. */
+  cfgNonDefault?: boolean;
   halves: AltReportHalfHr2[];
 }
 export interface AltSummaryCounts {
@@ -1749,10 +1781,14 @@ export interface AltReportHr2 {
   /** Server-computed matches; `recalculated` the same counts over matches recalculated from hr1 data. */
   summary: AltSummaryCounts & {
     mismatchedHalves: number; lengthDiffersHalves: number; recalculated: AltSummaryCounts;
+    cfgMixedMatches?: number; cfgNonDefaultMatches?: number; cfgBadHalves?: number;
     /** Matches played under health-run scoring, kept out of the counts above. */
     healthRun?: { matches: number; complete: number; differentWinner: number };
   };
-  maps: { map: string; halves: number; recalculatedHalves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
+  maps: {
+    map: string; halves: number; recalculatedHalves: number; mapLen: number | null; holdUnits?: number | null;
+    walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number;
+  }[];
   matches: AltReportMatchHr2[];
 }
 
@@ -3957,7 +3993,10 @@ export const api = {
   map: (map: string, signal?: AbortSignal) =>
     get<MapDetail>(`/api/maps/${encodeURIComponent(map)}`, signal),
   scoringRecent: (signal?: AbortSignal) =>
-    get<{ matches: ScoringRecentMatch[]; lengths?: Record<string, number>; mode?: HealthRunRealMode }>('/api/scoring/recent', signal),
+    get<{
+      matches: ScoringRecentMatch[]; lengths?: Record<string, number>; mode?: HealthRunRealMode;
+      rules?: { defaults: HrRuleNumbers; latest: HrRuleNumbers | null };
+    }>('/api/scoring/recent', signal),
   match: (id: string, signal?: AbortSignal) =>
     get<MatchApiResult>(`/api/matches/${encodeURIComponent(id)}`, signal),
   endorseState: (matchId: number, signal?: AbortSignal) =>

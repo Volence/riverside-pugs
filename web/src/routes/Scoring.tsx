@@ -5,15 +5,17 @@ import { PageHeader } from '../components/PageHeader';
 import { DocLayout, type DocSection } from '../components/DocLayout';
 import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../src/altMapLengthTable';
+import { BUILT_IN_HR_RULES, hrRulesOf, type HrRules } from '../hooks/useHrRules';
 
-/** Health-run scoring pays this many walking points per 1,000 units of map. */
-export const WALK_POINTS_PER_1000 = 38;
-/** A custom campaign's map pays at most this many walking points. */
-export const WALK_POINTS_CAP = 1100;
+/** The built-in walking rate and cap (the page shows the live ones from
+ *  /api/scoring/recent, see hrRulesOf). */
+export const WALK_POINTS_PER_1000 = BUILT_IN_HR_RULES.walkRate;
+export const WALK_POINTS_CAP = BUILT_IN_HR_RULES.walkCap;
 
-/** Walking points for a map of this length: the plugin's and site's formula. */
-export function walkingPoints(length: number): number {
-  return Math.round(WALK_POINTS_PER_1000 * length / 1000);
+/** Walking points for a map of this length: the plugin's and site's formula
+ *  (rate x length / 1000, at most the cap), at the given rule numbers. */
+export function walkingPoints(length: number, rules: Pick<HrRules, 'walkRate' | 'walkCap'> = BUILT_IN_HR_RULES): number {
+  return Math.round(Math.min(rules.walkCap, rules.walkRate * length / 1000));
 }
 
 /** The 16 stock versus maps' built-in lengths in units, from the site's one
@@ -26,18 +28,40 @@ export const STOCK_MAP_LENGTHS: readonly { campaign: string; maps: readonly (rea
 const FEEDBACK_URL = 'https://discord.com/channels/1539966341543633117/1575421039339507863';
 
 // The worked examples: an illustration on a map of a fixed size, so they stay
-// true whatever a real map's length becomes.
+// true whatever a real map's length becomes. The tank and saferoom numbers
+// follow the rule numbers in force.
 const DA3 = 987;
 const EX_HALF_FULL = Math.round(DA3 * 0.5);
 const EX_HALF_HALF = Math.round(DA3 * 0.5 * 0.5);
-const EX_TANK_HEALTH = Math.round(200 * 0.4);
-const EX_SAFEROOM = Math.round(4 * 125 * 0.3);
 const RUN_WALK_1 = Math.round(DA3 * 0.4 * 0.9);
-const RUN_TANK_HEALTH = Math.round(200 * 0.45);
-const RUN_TANK = 100 + RUN_TANK_HEALTH;
 const RUN_WALK_2 = Math.round(DA3 * 0.6 * 0.4);
-const RUN_SAFEROOM = Math.round(3 * 125 * 0.35);
-const RUN_TOTAL = RUN_WALK_1 + RUN_TANK + RUN_WALK_2 + RUN_SAFEROOM;
+
+/** The worked examples' tank and saferoom numbers at these rule numbers. */
+export function examplesOf(r: HrRules) {
+  const tank = Math.round(r.tankDmgPool + r.tankHealthPool);
+  const perSurvivor = Math.round(r.doorPool / r.teamSize);
+  const runTankHealth = Math.round(r.tankHealthPool * 0.45);
+  const runTank = Math.round(r.tankDmgPool) + runTankHealth;
+  const runSaferoom = Math.round(3 * (r.doorPool / r.teamSize) * 0.35);
+  return {
+    tank, dmg: Math.round(r.tankDmgPool), dmgQuarterLeft: Math.round(r.tankDmgPool * 0.75), health: Math.round(r.tankHealthPool),
+    door: Math.round(r.doorPool), perSurvivor,
+    exTankHealth: Math.round(r.tankHealthPool * 0.4),
+    exSaferoom: Math.round(r.teamSize * (r.doorPool / r.teamSize) * 0.3),
+    runTankHealth, runTank, runSaferoom,
+    runTotal: RUN_WALK_1 + runTank + RUN_WALK_2 + runSaferoom,
+    hold: Math.round(r.holdPoints), holdSecs: Math.round(r.holdSecs),
+  };
+}
+
+/** A weight in words: 0.25 is "a quarter". */
+function shareWords(w: number): string {
+  if (w === 0.25) return 'a quarter';
+  if (w === 0.5) return 'half';
+  if (w === 0.75) return 'three quarters';
+  if (w === 1) return 'all';
+  return `${Math.round(w * 1000) / 10}%`;
+}
 
 const n = (v: number) => v.toLocaleString('en-US');
 
@@ -84,6 +108,7 @@ export function RecentScoring({ data, error }: { data: RecentData | null; error:
                 <td>
                   <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
                   <div class="muted">{fmtDate(m.endedAt)}</div>
+                  <Holdout m={m} />
                 </td>
                 {/* Scores on one line; on a phone the campaign and date wrap instead. */}
                 <td class="num" style={{ whiteSpace: 'nowrap' }}>{n(m.realA)} - {n(m.realB)}</td>
@@ -101,6 +126,12 @@ export function RecentScoring({ data, error }: { data: RecentData | null; error:
       )}
     </>
   );
+}
+
+/** A match with a hold finale: its walking includes the holdout's points. */
+function Holdout({ m }: { m: RecentData['matches'][number] }) {
+  if (!m.holdout || !(m.holdout > 0)) return null;
+  return <div class="muted" data-testid="scoring-recent-holdout">Finale walking includes {n(m.holdout)} for the holdout</div>;
 }
 
 function RecentBothWays({ data }: { data: RecentData }) {
@@ -121,6 +152,7 @@ function RecentBothWays({ data }: { data: RecentData }) {
                     <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
                     {m.scoring === 'hr2' && <span class="muted" title="Played with health-run scoring" data-testid="scoring-recent-hr"> +</span>}
                     <div class="muted">{fmtDate(m.endedAt)}</div>
+                    <Holdout m={m} />
                   </td>
                   <td class="num" style={{ whiteSpace: 'nowrap' }}>{n(m.realA)} - {n(m.realB)}</td>
                   <td class="num" style={{ whiteSpace: 'nowrap' }}>
@@ -154,6 +186,18 @@ export function Scoring() {
   // The admin setting (src/healthRunMode.ts): 'all_pugs' when PUGs are scored
   // this way. Until the list loads, and on any error, the testing text shows.
   const real = recent.data?.mode === 'all_pugs';
+  // The rule numbers: the newest set a server sent, else the defaults (one
+  // helper, src: hooks/useHrRules.ts).
+  const rules = hrRulesOf(recent.data);
+  const ex = examplesOf(rules);
+  const weights = rules.pills === rules.revives
+    ? <li>Pills (held or eaten) and unused revives count for {shareWords(rules.pills)} of their value.</li>
+    : (
+      <>
+        <li>Pills (held or eaten) count for {shareWords(rules.pills)} of their value.</li>
+        <li>Unused revives count for {shareWords(rules.revives)} of their value.</li>
+      </>
+    );
   return (
     <div class="page page--list">
       {real ? (
@@ -198,7 +242,7 @@ export function Scoring() {
           <p>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</p>
           <ul class="howto">
             <li>Solid health counts in full.</li>
-            <li>Pills (held or eaten) and unused revives count for a quarter of their value.</li>
+            {weights}
             <li>A survivor who is down counts no solid health.</li>
             <li>A dead survivor counts nothing.</li>
             <li>Team health is the four survivors averaged.</li>
@@ -210,7 +254,7 @@ export function Scoring() {
           <h3>Three ways to earn points</h3>
           <ol class="howto">
             <li>
-              <strong>Walking.</strong> Every 1,000 units of map is worth {WALK_POINTS_PER_1000} points,
+              <strong>Walking.</strong> Every 1,000 units of map is worth {n(rules.walkRate)} points,
               the same on every map, so a longer map has more walking points. Each survivor earns for
               the ground they cover themselves, at the health they have when they cover it.
               <p>
@@ -218,22 +262,26 @@ export function Scoring() {
                 the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
               </p>
               <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
-            </li>
-            <li>
-              <strong>Tank.</strong> 300 points on every map.
-              <p>
-                100 for the damage you do to it: kill it for all 100, or wipe while it still has a
-                quarter of its health for 75.
-              </p>
-              <p>
-                200 more for your team's health when it dies. Example: at 40% health that is{' '}
-                {EX_TANK_HEALTH}.
+              <p data-testid="scoring-holdout">
+                On a finale where you hold out, each horde is worth {n(ex.hold)} more walking points, earned by
+                time: all of it after {ex.holdSecs} seconds of the horde, or when the horde ends.
               </p>
             </li>
             <li>
-              <strong>Saferoom.</strong> 500 points. Each survivor inside banks up to 125, by their
+              <strong>Tank.</strong> {n(ex.tank)} points on every map.
+              <p>
+                {n(ex.dmg)} for the damage you do to it: kill it for all {n(ex.dmg)}, or wipe while it still has a
+                quarter of its health for {n(ex.dmgQuarterLeft)}.
+              </p>
+              <p>
+                {n(ex.health)} more for your team's health when it dies. Example: at 40% health that is{' '}
+                {n(ex.exTankHealth)}.
+              </p>
+            </li>
+            <li>
+              <strong>Saferoom.</strong> {n(ex.door)} points. Each survivor inside banks up to {n(ex.perSurvivor)}, by their
               health.
-              <p>Example: four survivors inside at 30% health bank {EX_SAFEROOM}.</p>
+              <p>Example: four survivors inside at 30% health bank {n(ex.exSaferoom)}.</p>
             </li>
           </ol>
         </Panel>
@@ -243,13 +291,13 @@ export function Scoring() {
           <p>A map with {n(DA3)} walking points.</p>
           <ol class="howto">
             <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
-            <li>They kill the tank and come out at 45% health: 100 + {RUN_TANK_HEALTH} = <strong>{RUN_TANK}</strong> tank points.</li>
+            <li>They kill the tank and come out at 45% health: {ex.dmg} + {ex.runTankHealth} = <strong>{ex.runTank}</strong> tank points.</li>
             <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
-            <li>Three survivors make the saferoom at 35% health: <strong>{RUN_SAFEROOM}</strong> saferoom points.</li>
+            <li>Three survivors make the saferoom at 35% health: <strong>{ex.runSaferoom}</strong> saferoom points.</li>
           </ol>
           <p>
-            Total: {RUN_WALK_1} + {RUN_TANK} + {RUN_WALK_2} + {RUN_SAFEROOM} ={' '}
-            <strong>{RUN_TOTAL}</strong>.
+            Total: {RUN_WALK_1} + {ex.runTank} + {RUN_WALK_2} + {ex.runSaferoom} ={' '}
+            <strong>{ex.runTotal}</strong>.
           </p>
         </Panel>
 
@@ -269,7 +317,7 @@ export function Scoring() {
                         <div class="muted">{mapName(map)}</div>
                       </td>
                       <td class="num">{n(Math.round(length))}</td>
-                      <td class="num">{n(walkingPoints(length))}</td>
+                      <td class="num">{n(walkingPoints(length, rules))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -277,8 +325,9 @@ export function Scoring() {
             </table>
           </div>
           <p class="muted">
-            Maps not listed here (custom campaigns) use the same {WALK_POINTS_PER_1000} points per
-            1,000 units, capped at {n(WALK_POINTS_CAP)} walking points.
+            Maps not listed here (custom campaigns) use the same {n(rules.walkRate)} points per
+            1,000 units, capped at {n(rules.walkCap)} walking points. On a finale where you hold out, the
+            length includes the hordes.
           </p>
         </Panel>
 

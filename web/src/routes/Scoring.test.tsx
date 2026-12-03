@@ -207,3 +207,50 @@ describe('Scoring when health-run scoring is the real scoring', () => {
     expect(container.querySelector('#test')).toBeTruthy();
   });
 });
+
+describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54)', () => {
+  const SERVER = {
+    walkRate: 40, walkCap: 1200, walkFallback: 700, tankDmgPool: 150, tankHealthPool: 250, doorPool: 400,
+    pills: 0.5, revives: 0.5, pillStore: 50, holdPoints: 300, holdSecs: 90,
+  };
+
+  it('uses the newest set a server sent for the text, the examples and the map table', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { defaults: {}, latest: SERVER } });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#points')!.textContent).toContain('Every 1,000 units of map is worth 40 points'));
+    const points = container.querySelector('#points')!.textContent!;
+    expect(points).toContain('Tank. 400 points on every map.');
+    expect(points).toContain('150 for the damage you do to it: kill it for all 150, or wipe while it still has a quarter of its health for 113.');
+    expect(points).toContain('250 more for your team\'s health when it dies. Example: at 40% health that is 100.');
+    expect(points).toContain('Saferoom. 400 points. Each survivor inside banks up to 100');
+    expect(points).toContain('bank 120');
+    expect(points).toContain('each horde is worth 300 more walking points');
+    expect(points).toContain('after 90 seconds');
+    expect(container.querySelector('#health')!.textContent).toContain('count for half of their value');
+    expect(container.querySelector('#example')!.textContent).toContain('150 + 113 = 263');
+    expect(container.querySelector('#maps')!.textContent).toContain('use the same 40 points per 1,000 units, capped at 1,200 walking points');
+    // Dead Air 3 at 40 per 1,000: 1,039.
+    const da3 = [...container.querySelectorAll('#maps tbody tr')].find((r) => r.querySelector('td')!.textContent!.startsWith('Dead Air 3'))!;
+    expect(da3.querySelectorAll('td')[2].textContent).toBe('1,039');
+  });
+
+  it('the defaults text is today\'s when the site sends only the defaults', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { defaults: { ...SERVER, walkRate: 38, walkCap: 1100, tankDmgPool: 100, tankHealthPool: 200, doorPool: 500, pills: 0.25, revives: 0.25, holdPoints: 250, holdSecs: 75 }, latest: null } });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
+    const points = container.querySelector('#points')!.textContent!;
+    expect(points).toContain('Tank. 300 points on every map.');
+    expect(points).toContain('each horde is worth 250 more walking points');
+    expect(container.querySelector('#health')!.textContent).toContain('count for a quarter of their value');
+  });
+
+  it('says where a recent match\'s walking includes a holdout', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [
+      { id: 2, endedAt: '2026-12-03 12:00:00', campaign: 'diescraper', realA: 1, realB: 0, testA: 1378, testB: 1300, otherAhead: false, holdout: 250 },
+      { id: 1, endedAt: '2026-12-03 11:00:00', campaign: 'dead_air', realA: 1, realB: 0, testA: 900, testB: 800, otherAhead: false },
+    ] });
+    render(<Scoring />);
+    await waitFor(() => expect(screen.getByTestId('scoring-recent')).toBeTruthy());
+    expect(screen.getAllByTestId('scoring-recent-holdout').map((e) => e.textContent)).toEqual(['Finale walking includes 250 for the holdout']);
+  });
+});
