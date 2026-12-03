@@ -244,6 +244,65 @@ formula the plugin and site use, from the stock lengths in the deploy repo
 (`tools/boss-realflow-test/maxflow-final.txt`). Dead Air 1 is 10,362 units = 394. Dead Air 3 is 25,983 units =
 987. (The 2026-12-02 analysis scaled by the 16-map average and showed 988; the rule is exactly 38 per 1000.)
 
+### Recalculated hr2 for hr1-era matches (as built)
+
+Halves recorded under hr1 (2026-11-18 until the hr2 plugins) carry the nine raw components but no map length and no
+tank damage share. The site works hr2 out for them on the fly (`recalcHr2FromHr1` in `src/altScore.ts`); nothing is
+written and the schema is unchanged. They are called "recalculated", not estimated: every part is computed from
+recorded data.
+
+- Map length: `src/altMapLengths.ts`, the 44 lengths from the deploy repo's
+  `tools/boss-realflow-test/maxflow-final.txt`; a mirror (`l4d_vs_mX`) uses its original's length. A map not in
+  the table cannot be recalculated: its half has null parts (`recalculated: null`) and the match is incomplete. It
+  never falls back to 700.
+- Walking and door: `halfPartsHr2` on the raw components and that length, exactly as for an hr2 row.
+- Tank health part: exact from the raw tank snapshot (200 x team health), as hr2 computes it.
+- Tank damage part: 100 when hr1 paid the tank (stored hr1 `tank` above 0). Otherwise
+  `damageShare = min(1, survivors' tank_damage for the half / (8000 x max(1, tanks)))`, 0 when `tanks` is 0.
+  `tank_damage` is the sum over players of `match_round_stats` (stat `tank_damage`, same match, ordinal and half),
+  which pug-match records from its own damage hook per survivor. 8000 is `TANK_HEALTH_VS`: `z_tank_health 8000` in
+  the deploy repo's `overrides/left4dead/cfg/riverside/shared.cfg` (line 477), and across 430 killed tanks the
+  survivors' recorded total is 7995 to 8009 (quartiles), median 8001. Damage from other sources (fire, falls) is not
+  in the stat, so an unpaid tank's damage part can read slightly low.
+- A server-computed hr2 row always wins over a recalculation of the same half.
+- Admin report (`rule=hr2`): each half has `recalculated` (false, true or null) and each match `recalculated`
+  (any half recalculated or unavailable). The summary keeps server-computed matches in its top-level counts and
+  recalculated matches in `summary.recalculated`, never mixed into one number. Mismatch checks apply to
+  server-computed rows only. The per-map table counts both, with `recalculatedHalves` per map. The page says
+  "Recalculated from the recorded match data: tank damage is the survivors' recorded damage out of 8,000; damage
+  from other sources is not counted."
+
+### Public match view (as built)
+
+The public match page (`web/src/routes/MatchDetail.tsx`, panel `web/src/components/HealthRunPanel.tsx`) shows a
+"Health-run scoring (test)" panel for a completed, unvoided match with alt data (server-computed or recalculated).
+The data rides on `GET /api/matches/:id` as `healthRun` (`publicHealthRun` in `src/altScoringReport.ts`), after that
+route's own `canViewMatch` check, so a participants or staff match is a 404 to anyone else exactly as before. The
+field is absent with no alt data, for a voided or aborted match, and if building it throws (logged, the page is
+unaffected). It carries no mismatch flag, raw component, rule name, length or curve:
+
+```
+healthRun: { recalculated, complete, totalA, totalB, otherWinner,
+  maps: [{ ordinal, map, halves: [{ half, team, walk, tank, door, total, tankDamage, tankHealth, survivorsIn,
+                                    recalculated }] }] }
+```
+
+The panel says it is a test and the real score decided the match (linking `/scoring`), says "Recalculated from the
+recorded match data." when any half is, and gives the totals in one neutral line ("Under the test scoring the
+totals would be Team A 2,306 / Team B 2,335."), adding "That puts Team B ahead." only when the test scoring favours
+the team that did not win. Per half: walking, tank (with "100 damage + 86 health" where the split is known),
+saferoom, total and survivors in. A half with no length shows dashes and the totals are marked partial.
+
+### Recent matches on /scoring (as built)
+
+`GET /api/scoring/recent` (`src/routes/scoringRecent.ts`, public) returns the 10 newest matches that are completed,
+unvoided ranked PUGs, visible to a signed-out viewer (`visibleMatchesSql` for an anonymous viewer, the public match
+list's predicate, so the list is the same for everyone), and whose every half has a test score:
+`{ matches: [{ id, endedAt, campaign, realA, realB, testA, testB, otherAhead }] }`. It looks at the 40 newest
+candidates at most and is cached for 60 seconds. The /scoring page shows them after "See it in game" as "Recent
+matches under this scoring": date, campaign (linking the match page), real score, test score and a `*` when the test
+scoring had the other team ahead. Empty: "No matches yet." A failed load shows only in that section.
+
 ### Rollout
 
 Order: site (parses and stores hr2, page), then pug-match 0.3.52, then l4dscores riverside11. Until l4dscores
