@@ -2,6 +2,7 @@ import type { DB } from './db.js';
 import { campaignDisplayName } from './campaignRegistry.js';
 import { WEEK_MATCHES, WEEK_START_HOUR, weekBounds, weeklyMinGames } from './weeklyAwards.js';
 import { hasActiveBan, notBannedSql } from './banState.js';
+import { stockScored } from './matchKinds.js';
 
 /**
  * The numbers behind the weekly recap message, modelled on the owner's hand
@@ -136,6 +137,7 @@ export function computeRecap(db: DB, week: string, now: Date = new Date()): Reca
 
   const close = one<{ matchId: number; campaign: string; a: number; b: number }>(
     `SELECT id AS matchId, campaign, team_a_score AS a, team_b_score AS b FROM matches WHERE id IN ${inWeek}
+       AND ${stockScored()}
      ORDER BY ABS(team_a_score - team_b_score), id LIMIT 1`,
   );
 

@@ -37,6 +37,10 @@ export interface RoundInput {
   reliable: boolean;
   ended: boolean;
   score: number;
+  /** False when the match's scores are not on the stock scale (health-run
+   *  scoring real mode, see stockScored in src/matchKinds.ts): score metrics
+   *  skip the round. Absent reads as true. */
+  stockScale?: boolean;
   survivorsAlive: number | null;
   /** This round's events, ordered by tMs then seq. */
   events: RoundEvent[];

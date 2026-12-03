@@ -192,14 +192,14 @@ export function Matches() {
             <Figure label="Matches" value={summary.matches.toLocaleString()} />
             <Figure label="Campaigns" value={summary.campaigns} />
             <Figure label="Avg margin" value={summary.avgMargin} />
-            <Figure
+            {summary.closest && <Figure
               label="Closest" value={`${summary.closest.teamAScore} - ${summary.closest.teamBScore}`}
               sub={`${campaignName(summary.closest.campaign)} #${summary.closest.id}`}
-            />
-            <Figure
+            />}
+            {summary.widest && <Figure
               label="Widest" value={`${summary.widest.teamAScore} - ${summary.widest.teamBScore}`}
               sub={`${campaignName(summary.widest.campaign)} #${summary.widest.id}`}
-            />
+            />}
           </Figures>
         )}
       </PageHeader>

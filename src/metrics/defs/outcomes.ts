@@ -2,6 +2,9 @@ import { SUB_PHASES, type MetricDef, type MetricOut, type RoundCtx } from '../ty
 import { single } from '../kit.js';
 
 const finished = (c: RoundCtx) => c.reliable && c.ended && c.survivorsAlive !== null;
+/** Score values only on the stock scale (stockScored in src/matchKinds.ts):
+ *  a health-run match's scores would skew the stock averages. */
+const stockScale = (c: RoundCtx) => c.stockScale !== false;
 
 export const defs: MetricDef[] = [
   {
@@ -19,12 +22,12 @@ export const defs: MetricDef[] = [
     id: 'round.score', group: 'outcomes', version: 1,
     description: 'Survivor score for the round.',
     public: { label: 'Survivor distance score' },
-    compute: (c) => (c.reliable && c.ended ? single(c.score) : null),
+    compute: (c) => (c.reliable && c.ended && stockScale(c) ? single(c.score) : null),
   },
   {
     id: 'round.score_on_wipe', group: 'outcomes', version: 1,
     description: 'Survivor score on rounds that ended in a wipe, a stand-in for how far a wiped team got.',
-    compute: (c) => (finished(c) && c.survivorsAlive === 0 ? single(c.score) : null),
+    compute: (c) => (finished(c) && c.survivorsAlive === 0 && stockScale(c) ? single(c.score) : null),
   },
   {
     id: 'round.length_min', group: 'outcomes', version: 1,

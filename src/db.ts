@@ -2911,6 +2911,15 @@ export function openDb(path: string): DB {
   // !gg: the pug team that forfeited ('a' or 'b'), null for a match played
   // out. Rated like any other result; the column only drives the FF tag.
   ensureColumn(db, 'matches', 'forfeit_team', 'TEXT');
+  // Health-run scoring real mode (docs/superpowers/specs/2026-12-03-health-run-
+  // scoring-real-mode-design.md). scoring_rule: the rule the match was created
+  // to be scored by, fixed before it goes live ('std' stock, 'hr2'
+  // health-run). scoring_seen: what the server reported on MATCH_END / the
+  // dump's END line (std, hr2 or mixed), null when it said nothing (an older
+  // pug-match). Stats on the stock scale gate on stockScored()
+  // (src/matchKinds.ts), never on scoring_seen alone.
+  ensureColumn(db, 'matches', 'scoring_rule', "TEXT NOT NULL DEFAULT 'std'");
+  ensureColumn(db, 'matches', 'scoring_seen', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

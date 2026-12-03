@@ -1,6 +1,6 @@
 import type { DB } from './db.js';
 import type { LogEvent } from './logParse.js';
-import { completedPug } from './matchKinds.js';
+import { completedPug, stockScored } from './matchKinds.js';
 
 /**
  * Which look (time of day, weather, moon, event, power) l4d_nightmode had on
@@ -84,7 +84,7 @@ export interface LookStatRow {
 export function lookStats(db: DB, sinceIso: string): LookStatRow[] {
   return db.prepare(`
     WITH rl AS (
-      SELECT r.match_id, r.score, r.survivors_alive, m.campaign,
+      SELECT r.match_id, CASE WHEN ${stockScored('m')} THEN r.score END AS score, r.survivors_alive, m.campaign,
              (SELECT l.title FROM map_looks l
                WHERE l.match_id = r.match_id
                  AND l.at <= strftime('%s', COALESCE(r.started_at, r.ended_at)) * 1000 + 5000

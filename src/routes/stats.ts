@@ -16,7 +16,7 @@ import { getLiveMatches, mapStatsFor, eventsFor } from '../liveView.js';
  *  page, not to window anything a real match produces. */
 const MATCH_EVENT_LIMIT = 20_000;
 import { getCampaignPool } from '../settings.js';
-import { completedPug } from '../matchKinds.js';
+import { completedPug, stockScored } from '../matchKinds.js';
 import { viewerFor, canViewMatch, visibleMatchesSql } from '../matchVisibility.js';
 import { mapDetail, mapIndex } from '../playerStats.js';
 import { loadMultiplierTable, publicMultipliers } from '../mapMultipliers.js';
@@ -632,14 +632,16 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
 function matchListSummary(db: DB, where: string, params: (string | number)[]) {
   const totals = db.prepare(
     `SELECT COUNT(*) AS matches, COUNT(DISTINCT m.campaign) AS campaigns,
-            AVG(ABS(m.team_a_score - m.team_b_score)) AS avgMargin
+            AVG(CASE WHEN ${stockScored('m')} THEN ABS(m.team_a_score - m.team_b_score) END) AS avgMargin
      FROM matches m WHERE ${where}`,
   ).get(...params) as { matches: number; campaigns: number; avgMargin: number | null };
   if (totals.matches === 0) return null;
-  const pick = (dir: 'ASC' | 'DESC') => db.prepare(
+  // Margins only on the stock scale (stockScored): a health-run match's
+  // scores are on another scale. Null when the scope has none.
+  const pick = (dir: 'ASC' | 'DESC') => (db.prepare(
     `SELECT m.id, m.campaign, m.team_a_score AS teamAScore, m.team_b_score AS teamBScore
-     FROM matches m WHERE ${where} ORDER BY ABS(m.team_a_score - m.team_b_score) ${dir}, m.id DESC LIMIT 1`,
-  ).get(...params) as { id: number; campaign: string; teamAScore: number; teamBScore: number };
+     FROM matches m WHERE (${where}) AND ${stockScored('m')} ORDER BY ABS(m.team_a_score - m.team_b_score) ${dir}, m.id DESC LIMIT 1`,
+  ).get(...params) as { id: number; campaign: string; teamAScore: number; teamBScore: number } | undefined) ?? null;
   return {
     matches: totals.matches,
     campaigns: totals.campaigns,

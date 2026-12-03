@@ -28,7 +28,7 @@
  * plain one described here.
  */
 import type { DB } from './db.js';
-import { completedPug } from './matchKinds.js';
+import { completedPug, isStockScored, stockScored } from './matchKinds.js';
 import { unrecordedOrdinals } from './roundStats.js';
 import { campaignRegistry } from './campaignRegistry.js';
 import { stopAfterMap } from './stopPoint.js';
@@ -311,7 +311,7 @@ export function trainingHalves(db: DB): HalfRow[] {
      FROM match_rounds mr
      JOIN match_maps mm ON mm.match_id = mr.match_id AND mm.ordinal = mr.ordinal
      JOIN matches m ON m.id = mr.match_id
-     WHERE ${completedPug('m')} AND m.voided_at IS NULL AND mr.reliable = 1`,
+     WHERE ${completedPug('m')} AND m.voided_at IS NULL AND mr.reliable = 1 AND ${stockScored('m')}`,
   ).all() as { map: string; score: number; alive: number | null }[])
     .map((r) => ({ map: r.map, score: r.score, made: r.alive === null ? null : r.alive > 0 }));
 }
@@ -492,9 +492,12 @@ function wellFormed(rounds: PlayedHalf[], openEnd: boolean): boolean {
  */
 export function finishedPlayed(db: DB, matchId: number): PlayedHalf[] | null {
   const match = db.prepare(
-    'SELECT state, team_a_score AS a, team_b_score AS b FROM matches WHERE id = ?',
-  ).get(matchId) as { state: string; a: number; b: number } | undefined;
+    'SELECT state, team_a_score AS a, team_b_score AS b, scoring_rule, scoring_seen FROM matches WHERE id = ?',
+  ).get(matchId) as { state: string; a: number; b: number; scoring_rule: string; scoring_seen: string | null } | undefined;
   if (!match || match.state !== 'completed') return null;
+  // The model is trained on the stock scale: no line for a match scored
+  // otherwise (health-run scoring real mode; not in this build).
+  if (!isStockScored(match)) return null;
 
   const rounds = roundsWithMaps(db, matchId, 'match_maps') as RoundRow[];
   if (rounds.length === 0) return null;
@@ -605,6 +608,9 @@ export function matchPlan(db: DB, matchId: number, campaign: string): string[] |
 export function liveWinLine(db: DB, matchId: number, campaign: string, model: WinModel = winModel(db), opts: LiveLineOpts = {}): WinLine | null {
   const plan = matchPlan(db, matchId, campaign);
   if (plan === null) return null;
+  // Stock scale only (see finishedPlayed): a health-run match shows no line.
+  const rule = db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(matchId) as { scoring_rule: string } | undefined;
+  if (rule && rule.scoring_rule !== 'std') return null;
 
   const rows = roundsWithMaps(db, matchId, 'match_live_maps').filter((r) => r.endedAt !== null);
   // A score the plugin could not read is stored as a 0; pricing it as a real

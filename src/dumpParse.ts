@@ -1,5 +1,5 @@
 import { isKnownStat } from './statKeys.js';
-import { parseAltFields, type AltRoundFields } from './logParse.js';
+import { parseAltFields, scoringSeenOf, type AltRoundFields, type ScoringSeen } from './logParse.js';
 
 /** Why a game was forfeited (plan T5): a !gg, the reconnect pool running out, or a staff ruling. */
 export type ForfeitWhy = 'gg' | 'disconnect' | 'staff';
@@ -62,6 +62,10 @@ export interface Dump {
    *  as the UDP ALT_ROUND line. The parser always sets it ([] when the dump has
    *  none); optional so hand-built dumps need not. Never read for a result. */
   alt?: AltRoundFields[];
+  /** pug-match 0.3.53: the scoring rule(s) its halves ran under (END's
+   *  scoring=), null when absent (an older plugin, or no half scored) or not
+   *  one of the three words. A report only, never part of the result. */
+  scoring?: ScoringSeen | null;
 }
 
 /** StateName() in pug-match.sp, less `none`: with no match configured
@@ -148,7 +152,7 @@ export function parseDump(body: string, opts: ParseDumpOpts = {}): Dump | null {
   const skills: DumpSkill[] = [];
   const abandoners: string[] = [];
   const alt: AltRoundFields[] = [];
-  let end: { winner: 'a' | 'b' | 'draw'; totalA: number; totalB: number; forfeit: 'a' | 'b' | null; forfeitWhy: ForfeitWhy | null } | null = null;
+  let end: { winner: 'a' | 'b' | 'draw'; totalA: number; totalB: number; forfeit: 'a' | 'b' | null; forfeitWhy: ForfeitWhy | null; scoring: ScoringSeen | null } | null = null;
 
   for (const line of lines.slice(start + 1)) {
     const parts = line.split(/\s+/);
@@ -201,11 +205,11 @@ export function parseDump(body: string, opts: ParseDumpOpts = {}): Dump | null {
         ? rest.forfeit : null;
       const forfeitWhy: ForfeitWhy | null = forfeit === null ? null
         : rest.forfeit_why === 'disconnect' || rest.forfeit_why === 'staff' ? rest.forfeit_why : 'gg';
-      end = { winner: rest.winner, totalA: a, totalB: b, forfeit, forfeitWhy };
+      end = { winner: rest.winner, totalA: a, totalB: b, forfeit, forfeitWhy, scoring: scoringSeenOf(rest.scoring) };
       break;
     }
   }
 
   if (!end) return null;
-  return { matchId, maps, players, skillDetect, skills, winner: end.winner, totalA: end.totalA, totalB: end.totalB, nonce, state, forfeit: end.forfeit, forfeitWhy: end.forfeitWhy, abandoners, alt };
+  return { matchId, maps, players, skillDetect, skills, winner: end.winner, totalA: end.totalA, totalB: end.totalB, nonce, state, forfeit: end.forfeit, forfeitWhy: end.forfeitWhy, abandoners, alt, scoring: end.scoring };
 }

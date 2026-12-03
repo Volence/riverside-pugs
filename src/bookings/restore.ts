@@ -5,6 +5,7 @@ import { carryFor, seriesFor, seriesLine, type Carry, type SeriesInfo } from '..
 import { consoleText, quoted } from '../serverSetup.js';
 import { gameStopMap } from '../events/stopMap.js';
 import { matchPlayersRoster, tournamentRoster } from './tournamentGames.js';
+import { scoreModeLine } from '../healthRunMode.js';
 
 /**
  * Putting a booking game back after its srcds restarted (plan 5). The plugin
@@ -36,6 +37,8 @@ export interface RestoreSnapshot {
   nextSeq: number;
   /** The stop map the game was started with (a tournament game's), else null (audit 2026-10-09 D1). */
   stopMap: string | null;
+  /** The rule the match is scored by (matches.scoring_rule); absent reads as 'std'. */
+  scoringRule?: 'std' | 'hr2';
 }
 
 /** opts.replayFrom (plan T3c Ruling 12): the desk's "replay a chapter", the
@@ -45,8 +48,8 @@ export interface RestoreSnapshot {
  *  applies. Absent, this is crash recovery: every finished map stands and
  *  the map the game was on is replayed. */
 export function restoreSnapshot(db: DB, matchId: number, opts: { replayFrom?: number } = {}): RestoreSnapshot | null {
-  const m = db.prepare("SELECT id, campaign, token FROM matches WHERE id = ? AND state = 'live'").get(matchId) as
-    { id: number; campaign: string; token: string | null } | undefined;
+  const m = db.prepare("SELECT id, campaign, token, scoring_rule FROM matches WHERE id = ? AND state = 'live'").get(matchId) as
+    { id: number; campaign: string; token: string | null; scoring_rule: string } | undefined;
   if (!m || !m.token) return null;
   const entry = campaignRegistry(db).get(m.campaign);
   if (!entry) return null;
@@ -109,7 +112,7 @@ export function restoreSnapshot(db: DB, matchId: number, opts: { replayFrom?: nu
     .map((r) => ({ ...r, joinedMap: opts.replayFrom !== undefined ? Math.min(r.joinedMap, maps.length) : r.joinedMap }));
   const maxSeq = (db.prepare('SELECT MAX(seq) AS s FROM match_live_events WHERE match_id = ?').get(matchId) as { s: number | null }).s ?? 0;
 
-  return { matchId, token: m.token, campaign: m.campaign, firstMap, maps, map, firstSurv, carry, series: seriesFor(db, matchId), roster, nextSeq: maxSeq + 1, stopMap: gameStopMap(db, matchId) };
+  return { matchId, token: m.token, campaign: m.campaign, firstMap, maps, map, firstSurv, carry, series: seriesFor(db, matchId), roster, nextSeq: maxSeq + 1, stopMap: gameStopMap(db, matchId), scoringRule: m.scoring_rule === 'hr2' ? 'hr2' : 'std' };
 }
 
 /** The chapters of a live game that may be replayed from their start
@@ -147,6 +150,10 @@ export function resumeLines(s: RestoreSnapshot): string[] {
     // pug-match 0.3.49: the series line in chat (carry or not); latches onto the
     // pending match sm_pug_resume set up. An older plugin answers "Unknown command".
     ...(s.series ? [seriesLine(s.matchId, s.series, (n) => quoted(consoleText(n, 32)))] : []),
+    // Health-run scoring real mode: a recovered srcds starts at its default
+    // (0), so the match's mode is set again before the replayed map loads.
+    // An l4dscores without the cvar answers "Unknown command", which is harmless.
+    scoreModeLine(s.scoringRule ?? 'std'),
     'sm_pug_resume_commit',
   ];
 }

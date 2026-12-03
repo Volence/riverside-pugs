@@ -123,7 +123,7 @@ import { LogListener, type LogMeta } from './logListener.js';
 import { LogAuth, pushLogSecret } from './logAuth.js';
 import { SelfStartedMatches } from './selfStarted.js';
 import { SignonDropNotifier } from './signonDropNotify.js';
-import { runScoreCheck, recordScoreCheckLine, recordRoundParts } from './scoreCheck.js';
+import { runScoreCheck, recordScoreCheckLine, recordRoundParts, recordScoreNote, recordScoringSeen } from './scoreCheck.js';
 import {
   recordMatchStart, recordMapResult, recordHeartbeat, recordLiveStat, recordLiveEvent, recordChat,
   recordRoundStart, recordRoundEnd, ordinalForRoundEnd, recordAltRound,
@@ -1382,6 +1382,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         if (ev.kind === 'match_end') {
           noTankWatch.forget(ev.token);
           const row = deps.db.prepare('SELECT id FROM matches WHERE token = ?').get(ev.token) as { id: number } | undefined;
+          // pug-match 0.3.53 scoring=: stored and checked now, the dump's END
+          // line says it again at completion. Never throws.
+          if (row && ev.scoring) recordScoringSeen(deps.db, row.id, ev.scoring);
           // 'refresh' once collection settles: browsers no longer refetch the
           // queue state on 'live' (web/src/hooks/useLiveState.ts), and the
           // match leaving 'live' changes what /api/state shows its roster.
@@ -1673,6 +1676,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             // pug-match 0.3.51: the half's score parts, for the formula check.
             // Staff-only; recordRoundParts never throws.
             recordRoundParts(deps.db, ev);
+            return;
+          }
+          else if (ev.kind === 'score_note') {
+            // pug-match 0.3.53, health-run real mode: staff alert only.
+            // recordScoreNote never throws.
+            recordScoreNote(deps.db, ev);
             return;
           }
           else if (ev.kind === 'score_check' || ev.kind === 'score_seed') {

@@ -29,6 +29,34 @@ export function completedPug(alias?: string): string {
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'pug'`;
 }
 
+/**
+ * A match on the stock score scale, for every aggregate of score VALUES or
+ * margins (win chance, averages, records, recaps). Health-run scoring real
+ * mode (2026-12-03) puts a match's scores on a different scale; mixing the two
+ * would skew every such number. A match is on the stock scale when it was
+ * created to be scored by the stock rule AND the server did not report
+ * anything else (scoring_seen null for an older plugin, or 'std'). A match
+ * whose report disagrees with its rule is on NEITHER scale (healthRunScored
+ * excludes it too). Winner, ratings and saferoom-rate counts do not use this:
+ * they follow the reported result whatever the rule.
+ * tests/stockScoredGuard.test.ts pins the call sites.
+ */
+export function stockScored(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}scoring_rule = 'std' AND (${p}scoring_seen IS NULL OR ${p}scoring_seen = 'std')`;
+}
+
+/** A match scored under health-run scoring end to end (see stockScored). */
+export function healthRunScored(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}scoring_rule = 'hr2' AND (${p}scoring_seen IS NULL OR ${p}scoring_seen = 'hr2')`;
+}
+
+/** The same test in code, for rows already loaded. */
+export function isStockScored(m: { scoring_rule?: string | null; scoring_seen?: string | null }): boolean {
+  return (m.scoring_rule ?? 'std') === 'std' && (m.scoring_seen == null || m.scoring_seen === 'std');
+}
+
 /** A finished tournament game. It is stored as participants-only so nothing
  *  leaks while it is played, and opens to everyone once it is over
  *  (canViewMatch in src/matchVisibility.ts). Never PUG stats: highlights only. */

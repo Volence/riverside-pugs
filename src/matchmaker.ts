@@ -1,4 +1,5 @@
 import { serverPasswordFor } from './matchToken.js';
+import { scoringRuleForNewQueuePug } from './healthRunMode.js';
 import type { DB } from './db.js';
 import { Queue, QUEUE_SIZE } from './queue.js';
 import { Lobby, realScheduler, type Scheduler, type LobbySnapshot, type LobbyPhase, type PersistedLobby } from './lobby.js';
@@ -858,10 +859,12 @@ export class Matchmaker {
       let decision: StatBalanceDecision | null = null;
       const season = currentSeasonId(this.db);
       const matchId = this.db.transaction(() => {
+        // The scoring rule is fixed here, from the admin setting at creation
+        // (src/healthRunMode.ts); 'std' unless health-run real mode is on.
         const insertMatch = this.db.prepare(
-          "INSERT INTO matches (season_id, state, campaign, origin) VALUES (?, 'configuring', ?, 'queue')",
+          "INSERT INTO matches (season_id, state, campaign, origin, scoring_rule) VALUES (?, 'configuring', ?, 'queue', ?)",
         );
-        const id = Number(insertMatch.run(season, campaign).lastInsertRowid);
+        const id = Number(insertMatch.run(season, campaign, scoringRuleForNewQueuePug(this.db)).lastInsertRowid);
         let teamA: string[];
         let teamB: string[];
         try {

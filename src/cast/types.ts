@@ -460,6 +460,21 @@ export interface LiveScores {
   gap: number | null;
 }
 
+/** The live half under health-run scoring when it is the real score
+ *  (pug-match 0.3.53 LIVEHUD sc=hr2:, l4dscores Score_GetLiveHealthRun). */
+export interface LiveHealthRun {
+  /** Points so far for walking, the tank and the saferoom. */
+  walk: number;
+  tank: number;
+  door: number;
+  /** What the survivors have banked now. */
+  banked: number;
+  /** Their total if they finish the map from here at this health. */
+  ifFinish: number;
+  /** The score to beat this half (0 in the first half). */
+  toBeat: number;
+}
+
 export interface LiveHud {
   /** The furthest survivor's flow %, or null when the server could not tell. */
   progress: number | null;
@@ -472,6 +487,8 @@ export interface LiveHud {
   rivalReach: number | null;
   /** What !health prints (l4dscores via pug-match 0.3.43), null without it. */
   scores?: LiveScores | null;
+  /** In place of `scores` on a map scored under health-run scoring. */
+  healthRun?: LiveHealthRun | null;
 }
 
 export interface CastLiveRound {

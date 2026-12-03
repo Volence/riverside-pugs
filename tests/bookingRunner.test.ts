@@ -635,6 +635,8 @@ describe('fix wave (final review)', () => {
       'l4d_booking_title ""', 'l4d_booking_campaign ""', 'l4d_booking_ends 0', 'l4d_booking_next_at 0', 'l4d_booking_next_name ""', 'l4d_booking_close_at 0',
       // Scrims in game: pug-match forgets the booking's people.
       'sm_pug_book_clear',
+      // Health-run scoring real mode back to stock.
+      'l4d_score_mode 0',
     ]);
     expect(cmds.indexOf('l4d_booking_password ""')).toBeGreaterThan(cmds.indexOf('sm_kick @humans "The booking is over. Thanks for playing."'));
 

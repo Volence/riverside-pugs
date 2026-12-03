@@ -160,6 +160,8 @@ export const CLEAR_LINES: readonly string[] = [
   'l4d_booking_title ""', 'l4d_booking_campaign ""', 'l4d_booking_ends 0', 'l4d_booking_next_at 0', 'l4d_booking_next_name ""', 'l4d_booking_close_at 0',
   // Scrims in game: pug-match forgets the booking's people (an older plugin: Unknown command).
   'sm_pug_book_clear',
+  // Health-run scoring real mode back to stock (an older l4dscores: Unknown command).
+  'l4d_score_mode 0',
 ];
 
 /** The series engine's hand on a tournament booking (tournaments plan T3b). */

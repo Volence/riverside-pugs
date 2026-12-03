@@ -7,6 +7,12 @@ import type { AltRaw } from './altScore.js';
 
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
+/** What a server says its halves were scored by (pug-match 0.3.53 MATCH_END /
+ *  dump END scoring=): stock, health-run, or both across the match's maps. */
+export type ScoringSeen = 'std' | 'hr2' | 'mixed';
+export const scoringSeenOf = (v: string | undefined): ScoringSeen | null =>
+  v === 'std' || v === 'hr2' || v === 'mixed' ? v : null;
+
 export const PHASE_STATES = ['live', 'paused', 'readyup', 'roundover', 'loading'] as const;
 export type PhaseState = typeof PHASE_STATES[number];
 /** Client settings reported on an L4DV line; anything else is refused.
@@ -181,7 +187,16 @@ export type LogEvent =
     kind: 'round_parts'; token: string; map: string; half: 1 | 2; score: number;
     comp: number; dist: number; hb: number; mult: number;
     mapMult: number | null; mapBits: number | null; rule: string;
+    /** pug-match 0.3.53, rule=hr2: the stock score of the half, for comparison.
+     *  Absent on rule=std and when the plugin could not get it. */
+    stock?: number;
   }
+  // pug-match 0.3.53, health-run real mode: something about a half's score the
+  // site should tell staff. kind=board_lost: l4dscores' board lost its hold on
+  // the engine score, so pug-match credited the hr2 total (hr2) over the
+  // engine's (engine). kind=hr2_missing: a health-run map with no hr2 half
+  // held; the engine score stood. Any other kind is kept as is.
+  | { kind: 'score_note'; token: string; note: string; map: string; half: 1 | 2; engine: number | null; hr2: number | null }
   // `phase` rides on the heartbeat so a lost PHASE datagram self-corrects
   // within thirty seconds. Absent (not null) from an older plugin, so the
   // event is byte-for-byte what it was before phases existed.
@@ -222,7 +237,7 @@ export type LogEvent =
    *  (start) or the flag's note, and may be empty. */
   | { kind: 'tech'; token: string; event: TechEventKind; id: number; team: 'a' | 'b'; cause: 'call' | 'disconnect'; by: string | null; used: number; budget: number; tactical: number | null; text: string }
   | { kind: 'player'; token: string; steamid: string; event: 'connect' | 'disconnect' }
-  | { kind: 'match_end'; token: string; a: number; b: number; winner: 'a' | 'b' | 'draw' }
+  | { kind: 'match_end'; token: string; a: number; b: number; winner: 'a' | 'b' | 'draw'; scoring?: ScoringSeen | null }
   // Emitted by !load_4v4p for a match started in-game rather than by us. The
   // three arrive as a burst: one MATCH_CREATE, one MATCH_ROSTER per player,
   // then MATCH_CREATE_END. UDP is lossy and unordered, so the consumer must
@@ -1210,10 +1225,19 @@ export function parseLogDatagram(buf: Buffer): LogEvent | null {
       const [score, comp, dist, hb, mult] = nums as number[];
       const bits = intOf(rest.mapbits);
       const mm = /^\d{1,3}\.\d{1,6}$/.test(rest.mapmult ?? '') ? Number(rest.mapmult) : null;
+      // An unreadable stock= costs the field, never the line.
+      const stock = rest.stock === undefined ? null : intOf(rest.stock);
       return {
         kind: 'round_parts', token, map: rest.map, half: half as 1 | 2, score, comp, dist, hb, mult,
         mapMult: mm, mapBits: bits, rule: rest.rule,
+        ...(stock !== null && stock >= 0 ? { stock } : {}),
       };
+    }
+    case 'SCORE_NOTE': {
+      const half = halfOf(rest.half);
+      if (!rest.map || half === null || !/^[a-z0-9_]{1,24}$/.test(rest.kind ?? '')) return null;
+      const n = (v: string | undefined) => { const x = v === undefined ? null : intOf(v); return x !== null && x >= 0 ? x : null; };
+      return { kind: 'score_note', token, note: rest.kind!, map: rest.map, half: half as 1 | 2, engine: n(rest.engine), hr2: n(rest.hr2) };
     }
     case 'SCORE_SEED': {
       const l4dscores = teamOf(rest.l4dscores), totals = pairOf(rest.totals);
@@ -1371,6 +1395,13 @@ export function parseLogDatagram(buf: Buffer): LogEvent | null {
           wiped: n[7]!, made: n[8]!, gap: n[0] === 2 ? n[9]! : null,
         };
       }
+      // pug-match 0.3.53, a health-run map: sc=hr2:<walk>,<tank>,<door>,<banked>,<ifFinish>,<toBeat>.
+      const hr = /^hr2:(\d{1,5}),(\d{1,5}),(\d{1,5}),(\d{1,5}),(\d{1,5}),(-?\d{1,6})$/.exec(rest.sc ?? '');
+      if (hr) {
+        const n = hr.slice(1).map(Number);
+        const healthRun = { walk: n[0]!, tank: n[1]!, door: n[2]!, banked: n[3]!, ifFinish: n[4]!, toBeat: n[5]! };
+        return { kind: 'live_hud', token, line: { prog, tank, witch, players: players.slice(0, 12), scores: null, healthRun } };
+      }
       return { kind: 'live_hud', token, line: { prog, tank, witch, players: players.slice(0, 12), scores } };
     }
     case 'TANKDONE': {
@@ -1491,7 +1522,10 @@ export function parseLogDatagram(buf: Buffer): LogEvent | null {
       const a = intOf(rest.a), b = intOf(rest.b);
       if (a === null || b === null) return null;
       if (rest.winner !== 'a' && rest.winner !== 'b' && rest.winner !== 'draw') return null;
-      return { kind: 'match_end', token, a, b, winner: rest.winner };
+      // pug-match 0.3.53: scoring=std|hr2|mixed. Absent from an older plugin;
+      // anything else costs the field, never the result.
+      const scoring = scoringSeenOf(rest.scoring);
+      return { kind: 'match_end', token, a, b, winner: rest.winner, ...(scoring ? { scoring } : {}) };
     }
     case 'BALANCE': {
       const half = halfOf(rest.half);

@@ -468,8 +468,9 @@ export interface MatchList {
     matches: number;
     campaigns: number;
     avgMargin: number;
-    closest: MatchListPick;
-    widest: MatchListPick;
+    /** Null when no match in scope is on the stock score scale. */
+    closest: MatchListPick | null;
+    widest: MatchListPick | null;
   } | null;
   season?: { id: number; name: string; current: boolean } | null;
 }

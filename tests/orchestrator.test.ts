@@ -162,6 +162,61 @@ describe('RealOrchestrator', () => {
     expect(m.leave_control).toBe(1);
   });
 
+  it('health-run real mode: a stock match is sent l4d_score_mode 0 with no version probe', async () => {
+    const srv = await fakeServer('');
+    cleanup.push(srv.close);
+    addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+    const listener = new LogListener(() => {});
+    await listener.listen(0);
+    cleanup.push(() => listener.close());
+    const orch = new RealOrchestrator({
+      db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+    });
+    const mid = seedMatch(db);
+    await orch.setupMatch(mid);
+    expect(srv.cmds).toContain('l4d_score_mode 0');
+    expect(srv.cmds.indexOf('l4d_score_mode 0')).toBeGreaterThan(srv.cmds.indexOf('exec pug_match'));
+    expect(srv.cmds.indexOf('l4d_score_mode 0')).toBeLessThan(srv.cmds.findIndex((c) => c.startsWith('sm_pug_match ')));
+    expect(srv.cmds).not.toContain('sm_pug_version');
+    expect(db.prepare('SELECT state, scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'live', scoring_rule: 'std' });
+  });
+
+  it('health-run real mode: a health-run match on an older pug-match is played as std', async () => {
+    const srv = await fakeServer('', { sm_pug_version: 'Unknown command "sm_pug_version"' });
+    cleanup.push(srv.close);
+    addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+    const listener = new LogListener(() => {});
+    await listener.listen(0);
+    cleanup.push(() => listener.close());
+    const orch = new RealOrchestrator({
+      db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+    });
+    const mid = seedMatch(db);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
+    await orch.setupMatch(mid);
+    expect(srv.cmds).toContain('sm_pug_version');
+    expect(srv.cmds).toContain('l4d_score_mode 0');
+    expect(srv.cmds).not.toContain('l4d_score_mode 1');
+    expect(db.prepare('SELECT state, scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'live', scoring_rule: 'std' });
+  });
+
+  it('health-run real mode: a ready server is sent l4d_score_mode 1', async () => {
+    const srv = await fakeServer('', { sm_pug_version: '"sm_pug_version" = "0.3.53" ( def. "0.3.53" )' });
+    cleanup.push(srv.close);
+    addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+    const listener = new LogListener(() => {});
+    await listener.listen(0);
+    cleanup.push(() => listener.close());
+    const orch = new RealOrchestrator({
+      db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+    });
+    const mid = seedMatch(db);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
+    await orch.setupMatch(mid);
+    expect(srv.cmds).toContain('l4d_score_mode 1');
+    expect(db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ scoring_rule: 'hr2' });
+  });
+
   it('notices a plugin too old for clock control, and sets the match up anyway', async () => {
     const srv = await fakeServer('', { sm_pug_leave_hold_max: 'Unknown command "sm_pug_leave_hold_max"' });
     cleanup.push(srv.close);

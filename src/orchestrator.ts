@@ -22,6 +22,7 @@ import { campaignDisplayName, campaignRegistry, firstMapOf } from './campaignReg
 import { isInstalledEverywhere } from './campaignInstall.js';
 import { stopAfterMap } from './stopPoint.js';
 import { isUnknownCvar } from './leaveControl.js';
+import { pushScoreMode } from './healthRunMode.js';
 import { pushLogSecret } from './logAuth.js';
 import { holdMaxSeconds } from './presence.js';
 import { endNotes, standingSnapshot, type StandingSnapshot } from './endNotes.js';
@@ -262,6 +263,11 @@ export class RealOrchestrator implements Orchestrator {
       // !rq in game (pug-match 0.3.38) answers only once Season 1 is live; an
       // older plugin does not know the cvar, which is harmless.
       await rcon.exec(`sm_pug_requeue ${seasonOneLive(this.db) ? 1 : 0}`);
+      // Health-run scoring real mode (src/healthRunMode.ts): always sent, so a
+      // box left at 1 by an earlier match is reset to 0 for a stock match. A
+      // health-run match on a box that cannot run it is moved to the stock
+      // scoring here, before it goes live.
+      await pushScoreMode(this.db, rcon, matchId);
       // The ceiling on an admin hold of one player's reconnect clock. The
       // plugin enforces it itself, so a release that never arrives cannot pin
       // a box paused. The reply doubles as a free capability probe: a

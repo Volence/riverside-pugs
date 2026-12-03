@@ -1,6 +1,6 @@
 import type { DB } from './db.js';
 import type { FinalStanding } from './seasons.js';
-import { completedPug } from './matchKinds.js';
+import { completedPug, stockScored } from './matchKinds.js';
 import { notBannedSql } from './banState.js';
 import { getSetting } from './settings.js';
 import { standingMinGames, RANKED_MIN_GAMES } from './standings.js';
@@ -182,7 +182,7 @@ export function thin(xs: readonly number[], n: number): number[] {
   return Array.from({ length: n }, (_, i) => xs[Math.round((i * (xs.length - 1)) / (n - 1))]);
 }
 
-interface PmRow { id: number; campaign: string; winner: string | null; a: number; b: number; ended_at: string; started_at: string; hours: number }
+interface PmRow { id: number; campaign: string; winner: string | null; a: number; b: number; ended_at: string; started_at: string; hours: number; stock: number }
 interface MpRow { match_id: number; player_id: string; team: string; joined_map: number; si_damage: number; si_kills: number; common_kills: number; revives: number }
 interface Live { match_id: number; ordinal: number; player_id: string; stats_json: string; map: string | null }
 
@@ -205,7 +205,7 @@ export function computeWrapped(
   // The match set, with a duration: first round start to last round end,
   // falling back to went live (or created) to ended for a match without rounds.
   const pm = db.prepare(
-    `SELECT m.id, m.campaign, m.winner, m.team_a_score AS a, m.team_b_score AS b, m.ended_at,
+    `SELECT m.id, m.campaign, m.winner, m.team_a_score AS a, m.team_b_score AS b, m.ended_at, (${stockScored('m')}) AS stock,
             COALESCE(r.s, m.went_live_at, m.created_at) AS started_at,
             MAX(0, (julianday(COALESCE(r.e, m.ended_at)) - julianday(COALESCE(r.s, m.went_live_at, m.created_at))) * 24) AS hours
      FROM matches m
@@ -214,6 +214,10 @@ export function computeWrapped(
      ORDER BY m.ended_at, m.id`,
   ).all(seasonId) as PmRow[];
   const pmById = new Map(pm.map((m) => [m.id, m]));
+  // Score values and margins only from matches on the stock scale
+  // (stockScored, health-run scoring real mode); wins, games and saferoom
+  // rates count every match.
+  const onStock = (matchId: number) => pmById.get(matchId)?.stock === 1;
   const ids = `SELECT m.id FROM matches m WHERE m.season_id = ${Number(seasonId)} AND ${completedPug('m')} AND m.voided_at IS NULL AND m.ended_at IS NOT NULL`;
 
   const players = new Map((db.prepare('SELECT steamid, name FROM players').all() as { steamid: string; name: string }[]).map((p) => [p.steamid, p.name]));
@@ -273,7 +277,8 @@ export function computeWrapped(
   ).all() as { match_id: number; ordinal: number; surv_team: string; score: number; survivors_alive: number | null }[];
   const roundsByMatch = new Map<number, typeof rounds>();
   for (const r of rounds) (roundsByMatch.get(r.match_id) ?? roundsByMatch.set(r.match_id, []).get(r.match_id)!).push(r);
-  const communityAvgHalf = Math.round(ratio(rounds.reduce((s, r) => s + r.score, 0), rounds.length));
+  const stockRounds = rounds.filter((r) => onStock(r.match_id));
+  const communityAvgHalf = Math.round(ratio(stockRounds.reduce((s, r) => s + r.score, 0), stockRounds.length));
 
   // Per-map bests from the cumulative snapshots, diffed against the previous
   // map of the same match (liveView.mapStatsFor does the same).
@@ -455,7 +460,7 @@ export function computeWrapped(
 
     // Campaigns (match level) and maps (map level, recorded maps only).
     const camps = new Map<string, CampaignLine>();
-    const mapAgg = new Map<string, { games: number; wins: number; margin: number }>();
+    const mapAgg = new Map<string, { games: number; wins: number; margin: number; marginN: number }>();
     for (const r of rows) {
       const m = pmById.get(r.match_id)!;
       const c = camps.get(m.campaign) ?? camps.set(m.campaign, { campaign: m.campaign, games: 0, wins: 0 }).get(m.campaign)!;
@@ -463,15 +468,16 @@ export function computeWrapped(
       for (const mm of mapsByMatch.get(r.match_id) ?? []) {
         if (mm.ordinal < r.joined_map || !mm.reliable || mm.a + mm.b <= 0) continue;
         const mine = r.team === 'a' ? mm.a : mm.b; const theirs = r.team === 'a' ? mm.b : mm.a;
-        const e = mapAgg.get(mm.map) ?? mapAgg.set(mm.map, { games: 0, wins: 0, margin: 0 }).get(mm.map)!;
-        e.games++; if (mine > theirs) e.wins++; e.margin += mine - theirs;
+        const e = mapAgg.get(mm.map) ?? mapAgg.set(mm.map, { games: 0, wins: 0, margin: 0, marginN: 0 }).get(mm.map)!;
+        e.games++; if (mine > theirs) e.wins++;
+        if (onStock(r.match_id)) { e.margin += mine - theirs; e.marginN++; }
       }
     }
     const campList = [...camps.values()];
     const most = [...campList].sort((a, b) => b.games - a.games || b.wins - a.wins || a.campaign.localeCompare(b.campaign))[0] ?? null;
     const bestCamp = campList.filter((c) => c.games >= CAMPAIGN_MIN).sort((a, b) => b.wins / b.games - a.wins / a.games || b.games - a.games)[0] ?? null;
     const mapList: MapLine[] = [...mapAgg].filter(([, e]) => e.games >= MAP_MIN)
-      .map(([map, e]) => ({ map, games: e.games, wins: e.wins, avgMargin: Math.round(e.margin / e.games) }));
+      .map(([map, e]) => ({ map, games: e.games, wins: e.wins, avgMargin: e.marginN ? Math.round(e.margin / e.marginN) : 0 }));
     const bestMapLine = [...mapList].sort((a, b) => b.wins / b.games - a.wins / a.games || b.avgMargin - a.avgMargin)[0] ?? null;
     const worstMapLine = [...mapList].sort((a, b) => a.wins / a.games - b.wins / b.games || a.avgMargin - b.avgMargin)[0] ?? null;
 
@@ -491,11 +497,13 @@ export function computeWrapped(
 
     // Sides: the team's half scores while they were on each side.
     let sN = 0; let sSum = 0; let sMeas = 0; let sLived = 0; let iN = 0; let iSum = 0; let iMeas = 0; let iLived = 0;
+    let sScoreN = 0; let iScoreN = 0;
     for (const r of rows) {
       for (const h of roundsByMatch.get(r.match_id) ?? []) {
         if (h.ordinal < r.joined_map) continue;
         const surv = h.surv_team === r.team;
-        if (surv) { sN++; sSum += h.score; if (h.survivors_alive !== null) { sMeas++; if (h.survivors_alive > 0) sLived++; } } else { iN++; iSum += h.score; if (h.survivors_alive !== null) { iMeas++; if (h.survivors_alive > 0) iLived++; } }
+        const sc = onStock(h.match_id);
+        if (surv) { sN++; if (sc) { sScoreN++; sSum += h.score; } if (h.survivors_alive !== null) { sMeas++; if (h.survivors_alive > 0) sLived++; } } else { iN++; if (sc) { iScoreN++; iSum += h.score; } if (h.survivors_alive !== null) { iMeas++; if (h.survivors_alive > 0) iLived++; } }
       }
     }
 
@@ -531,8 +539,8 @@ export function computeWrapped(
       bestMap: mapBest.get(id) ?? {},
       bestMatchSkeets: matchSkeets.get(id) ?? null,
       sides: {
-        survivorHalves: sN, survivorAvg: sN ? Math.round(sSum / sN) : null, survivedPct: sMeas ? round1((100 * sLived) / sMeas) : null,
-        infectedHalves: iN, concededAvg: iN ? Math.round(iSum / iN) : null, wipedPct: iMeas ? round1((100 * (iMeas - iLived)) / iMeas) : null,
+        survivorHalves: sN, survivorAvg: sScoreN ? Math.round(sSum / sScoreN) : null, survivedPct: sMeas ? round1((100 * sLived) / sMeas) : null,
+        infectedHalves: iN, concededAvg: iScoreN ? Math.round(iSum / iScoreN) : null, wipedPct: iMeas ? round1((100 * (iMeas - iLived)) / iMeas) : null,
         communityAvg: communityAvgHalf,
       },
       endorsements: {
@@ -645,10 +653,11 @@ export function computeWrapped(
     const full = pm.filter((m) => (byMatch.get(m.id)?.length ?? 0) === 8);
     const score = (m: PmRow) => ({ matchId: m.id, campaign: m.campaign, a: m.a, b: m.b });
     const margin = (m: PmRow) => Math.abs(m.a - m.b);
-    const closest = [...full].sort((x, y) => margin(x) - margin(y) || x.id - y.id).slice(0, 3).map(score);
-    const blowout = [...full].sort((x, y) => margin(y) - margin(x) || x.id - y.id)[0];
+    const fullStock = full.filter((m) => m.stock === 1);
+    const closest = [...fullStock].sort((x, y) => margin(x) - margin(y) || x.id - y.id).slice(0, 3).map(score);
+    const blowout = [...fullStock].sort((x, y) => margin(y) - margin(x) || x.id - y.id)[0];
     const fourMap = full.filter((m) => (mapsByMatch.get(m.id)?.length ?? 0) === 4).sort((x, y) => y.hours - x.hours)[0];
-    const bestHalf = [...rounds].filter((r) => full.some((m) => m.id === r.match_id)).sort((x, y) => y.score - x.score)[0];
+    const bestHalf = [...stockRounds].filter((r) => full.some((m) => m.id === r.match_id)).sort((x, y) => y.score - x.score)[0];
 
     const endorsers = new Set(endorse.map((e) => e.from_id));
     const receivers = new Set(endorse.map((e) => e.to_id));

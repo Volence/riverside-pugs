@@ -1,5 +1,5 @@
 import type { DB } from '../db.js';
-import { completedPug } from '../matchKinds.js';
+import { completedPug, stockScored } from '../matchKinds.js';
 import { loadRoundReplay } from '../metrics/replayRound.js';
 import { REPLAY_WAIT_MIN } from '../metrics/job.js';
 import type { RoundKey, RoundReplay } from '../metrics/types.js';
@@ -212,7 +212,7 @@ export function pendingWinPointMatches(db: DB, opts: { limit: number; now?: stri
   return (db.prepare(`
     SELECT m.id FROM matches m
     LEFT JOIN match_win_point_runs w ON w.match_id = m.id AND w.model_version = ?
-    WHERE ${completedPug('m')} AND m.voided_at IS NULL AND w.match_id IS NULL AND m.ended_at IS NOT NULL
+    WHERE ${completedPug('m')} AND m.voided_at IS NULL AND ${stockScored('m')} AND w.match_id IS NULL AND m.ended_at IS NOT NULL
       AND m.ended_at >= datetime(?, '-' || ? || ' days')
       AND (m.ended_at <= datetime(?, '-' || ? || ' minutes') OR NOT EXISTS (
         SELECT 1 FROM match_rounds r

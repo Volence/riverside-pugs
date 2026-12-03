@@ -116,6 +116,9 @@ export function ensureDataFeedsSchema(db: DB): void {
       ['parts_map', 'TEXT'], ['parts_score', 'INTEGER'], ['parts_comp', 'INTEGER'], ['parts_dist', 'INTEGER'],
       ['parts_hb', 'INTEGER'], ['parts_mult', 'INTEGER'], ['parts_mapmult', 'REAL'], ['parts_mapbits', 'INTEGER'],
       ['parts_rule', 'TEXT'],
+      // pug-match 0.3.53, rule=hr2 halves: the stock score the engine computed
+      // for the half (l4dscores Score_GetStockHalf), for comparison only.
+      ['parts_stock', 'INTEGER'],
     ] as const) {
       if (!cols.has(col)) db.exec(`ALTER TABLE match_round_feeds ADD COLUMN ${col} ${ddl}`);
     }

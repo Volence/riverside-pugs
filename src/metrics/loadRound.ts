@@ -1,4 +1,5 @@
 import type { DB } from '../db.js';
+import { isStockScored } from '../matchKinds.js';
 import type { RoundEvent, RoundInput, RoundKey } from './types.js';
 
 /** Everything a metric needs about one round except the replay. Null when the
@@ -10,6 +11,8 @@ export function loadRoundInput(db: DB, key: RoundKey): Omit<RoundInput, 'replay'
       surv_team: 'a' | 'b'; score: number; reliable: number; started_at: string | null; ended_at: string | null;
       survivors_alive: number | null; skill_detect: number | null } | undefined;
   if (!row) return null;
+  const rule = db.prepare('SELECT scoring_rule, scoring_seen FROM matches WHERE id = ?').get(key.matchId) as
+    { scoring_rule: string | null; scoring_seen: string | null } | undefined;
 
   const events = db.prepare(`SELECT kind, actor, target, value, t_ms AS tMs FROM match_live_events
                              WHERE match_id = ? AND map_ordinal = ? AND half = ?
@@ -39,6 +42,7 @@ export function loadRoundInput(db: DB, key: RoundKey): Omit<RoundInput, 'replay'
     reliable: row.reliable === 1,
     ended: row.ended_at !== null && row.started_at !== null,
     score: row.score,
+    stockScale: isStockScored(rule ?? {}),
     survivorsAlive: row.survivors_alive,
     events,
     marks,

@@ -1,4 +1,4 @@
-import type { CastLiveRound, LiveHud, LiveScores } from './types.js';
+import type { CastLiveRound, LiveHealthRun, LiveHud, LiveScores } from './types.js';
 
 /**
  * The plugin's LIVEHUD line (pug-match 0.3.20, Timer_LiveHud): survivor map
@@ -35,6 +35,8 @@ export interface LiveHudLine {
   players: LiveHudPlayer[];
   /** !health from l4dscores (pug-match 0.3.43 `sc=`), null without it. */
   scores?: LiveScores | null;
+  /** pug-match 0.3.53 `sc=hr2:` on a health-run map, in place of `scores`. */
+  healthRun?: LiveHealthRun | null;
 }
 
 
@@ -210,6 +212,7 @@ export function applyLiveHud(live: CastLiveRound, line: LiveHudLine | null, riva
     witch: (line.witch >= 0 && line.witch <= 100) || line.witch === -2 ? line.witch : null,
     rivalReach: live.half === 2 ? rivalReach : null,
     scores: line.scores ?? null,
+    ...(line.healthRun ? { healthRun: line.healthRun } : {}),
   };
   return {
     ...live,

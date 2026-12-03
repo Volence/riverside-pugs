@@ -76,6 +76,15 @@ export interface ScParts {
   /** VersusModifier as float32 bits; null when the plugin did not know it. */
   mapBits: number | null;
   rule: string;
+  /** rule=hr2 (pug-match 0.3.53): the half's stock score, null when not sent. */
+  stock?: number | null;
+}
+
+/** A half's stored hr2 total (match_round_alt rule hr2: walk + tank + door). */
+export interface ScHealthRunHalf {
+  ordinal: number;
+  half: number;
+  total: number;
 }
 
 export interface ScoreCheckInput {
@@ -102,6 +111,8 @@ export interface ScoreCheckInput {
   final: boolean;
   /** ROUND_PARTS rows. Absent or empty from an older plugin: no finding. */
   parts?: ScParts[];
+  /** The hr2 totals from ALT_ROUND, for rule=hr2 ROUND_PARTS. */
+  healthRun?: ScHealthRunHalf[];
   /** A short human name for a map, e.g. "Dead Air 2". */
   label?: (ordinal: number, map: string) => string;
 }
@@ -116,7 +127,10 @@ export type FindingKind =
   | 'l4dscores'      // SCORE_CHECK: l4dscores' totals differ from pug-match's
   | 'seed_order'     // SCORE_SEED: l4dscores sent the other team out first
   | 'score_formula'  // ROUND_PARTS: the half's score is not what its parts give
-  | 'parts_vs_round';// ROUND_PARTS score= differs from the half score ROUND_END implies
+  | 'parts_vs_round' // ROUND_PARTS score= differs from the half score ROUND_END implies
+  | 'score_healthrun'// ROUND_PARTS rule=hr2: score= is not the half's ALT_ROUND walk + tank + door
+  | 'score_note'     // SCORE_NOTE (pug-match 0.3.53): the plugin flagged a health-run half
+  | 'scoring_seen';  // MATCH_END / END scoring= is not the rule the match was created with
 
 export interface Finding {
   kind: FindingKind;
@@ -358,6 +372,21 @@ export function checkScores(input: ScoreCheckInput): Finding[] {
     });
   }
 
+  // Health-run real mode: a rule=hr2 half's score= must be its hr2 total
+  // (ALT_ROUND walk + tank + door). Waits for the ALT_ROUND, which pug-match
+  // sends just after ROUND_PARTS; at completion a half still without one is
+  // left to the dump's ALT lines, stored before the final check runs.
+  for (const p of input.parts ?? []) {
+    if (p.rule !== 'hr2') continue;
+    const hr = (input.healthRun ?? []).find((x) => x.ordinal === p.ordinal && x.half === p.half);
+    if (!hr || hr.total === p.score) continue;
+    const label = input.label ? input.label(p.ordinal, p.map) : `map ${p.ordinal + 1} (${p.map})`;
+    out.push({
+      kind: 'score_healthrun', ordinal: p.ordinal, half: p.half,
+      text: `Match ${id}, ${label}, half ${p.half}: the health-run score does not match its parts. The server recorded ${p.score}, but the half's walking, tank and saferoom points add up to ${hr.total}. Check the demo and the l4dscores log.`,
+    });
+  }
+
   // 3c. The dump's maps against its total.
   if (input.final && input.dump && dumpMaps.length > 0) {
     const sa = dumpMaps.reduce((s, m) => s + m.a, 0);
@@ -420,9 +449,12 @@ export function loadScoreCheckInput(
   ).all(matchId) as { ordinal: number; half: number; steamid: string }[]);
   const parts = (db.prepare(
     `SELECT ordinal, half, parts_map AS map, parts_score AS score, parts_comp AS comp, parts_dist AS dist,
-            parts_hb AS hb, parts_mult AS mult, parts_mapbits AS mapBits, parts_rule AS rule
+            parts_hb AS hb, parts_mult AS mult, parts_mapbits AS mapBits, parts_rule AS rule, parts_stock AS stock
      FROM match_round_feeds WHERE match_id = ? AND parts_score IS NOT NULL`,
   ).all(matchId) as ScParts[]);
+  const healthRun = db.prepare(
+    "SELECT ordinal, half, walk + tank + door AS total FROM match_round_alt WHERE match_id = ? AND rule = 'hr2'",
+  ).all(matchId) as ScHealthRunHalf[];
   const mapResults = (db.prepare(
     'SELECT ordinal, map, team_a_score AS a, team_b_score AS b FROM match_live_maps WHERE match_id = ?',
   ).all(matchId) as ScMap[]);
@@ -430,7 +462,7 @@ export function loadScoreCheckInput(
   let name: string | null = null;
   try { name = campaign ? campaignDisplayName(db, campaign) : null; } catch { name = null; }
   return {
-    matchId, roster, rounds, flows, infected, mapResults, parts,
+    matchId, roster, rounds, flows, infected, mapResults, parts, healthRun,
     dump: opts.dump ?? null, final: opts.final,
     label: (ordinal, map) => (name ? `${name} ${ordinal + 1}` : `map ${ordinal + 1}`) + ` (${map})`,
   };
@@ -569,16 +601,84 @@ export function recordRoundParts(
     if (!r) return [];
     const ordinal = ordinalOf(db, r.id, ev.map);
     db.prepare(
-      `INSERT INTO match_round_feeds (match_id, ordinal, half, parts_map, parts_score, parts_comp, parts_dist, parts_hb, parts_mult, parts_mapmult, parts_mapbits, parts_rule)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO match_round_feeds (match_id, ordinal, half, parts_map, parts_score, parts_comp, parts_dist, parts_hb, parts_mult, parts_mapmult, parts_mapbits, parts_rule, parts_stock)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (match_id, ordinal, half) DO UPDATE SET
          parts_map = excluded.parts_map, parts_score = excluded.parts_score, parts_comp = excluded.parts_comp,
          parts_dist = excluded.parts_dist, parts_hb = excluded.parts_hb, parts_mult = excluded.parts_mult,
-         parts_mapmult = excluded.parts_mapmult, parts_mapbits = excluded.parts_mapbits, parts_rule = excluded.parts_rule`,
-    ).run(r.id, ordinal, ev.half, ev.map, ev.score, ev.comp, ev.dist, ev.hb, ev.mult, ev.mapMult, ev.mapBits, ev.rule);
+         parts_mapmult = excluded.parts_mapmult, parts_mapbits = excluded.parts_mapbits, parts_rule = excluded.parts_rule,
+         parts_stock = excluded.parts_stock`,
+    ).run(r.id, ordinal, ev.half, ev.map, ev.score, ev.comp, ev.dist, ev.hb, ev.mult, ev.mapMult, ev.mapBits, ev.rule, ev.stock ?? null);
     return runScoreCheck(db, r.id, { final: false }, publish);
   } catch (err) {
     console.error('[scoreCheck] ROUND_PARTS failed (non-fatal):', err);
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Health-run real mode (pug-match 0.3.53)
+
+type ScoreNoteEvent = Extract<LogEvent, { kind: 'score_note' }>;
+
+/** Pure: the staff alert for a SCORE_NOTE line. */
+export function scoreNoteFinding(ev: ScoreNoteEvent, matchId: number, label: string): Finding {
+  const what = ev.note === 'board_lost'
+    ? `l4dscores lost its hold on the engine score: the engine had ${ev.engine ?? '?'}, the health-run total was ${ev.hr2 ?? '?'}, and pug-match recorded the health-run total.`
+    : ev.note === 'hr2_missing'
+      ? `the map ran under health-run scoring but l4dscores held no health-run half, so pug-match recorded the engine's ${ev.engine ?? '?'}.`
+      : `pug-match flagged the half's score (${ev.note}).`;
+  return {
+    kind: 'score_note', ordinal: -1, half: ev.half,
+    text: `Match ${matchId}, ${label}, half ${ev.half}: ${what} Check the demo and the l4dscores log.`,
+  };
+}
+
+/** Raise a SCORE_NOTE once per match, map and half. Never throws. */
+export function recordScoreNote(
+  db: DB, ev: ScoreNoteEvent,
+  publish: (e: AdminEvent) => void = publishAdminEvent,
+): Finding[] {
+  try {
+    const matchId = matchForToken(db, ev.token);
+    if (matchId === null) return [];
+    const ordinal = ordinalOf(db, matchId, ev.map);
+    const label = loadScoreCheckInput(db, matchId, { final: false }).label!(ordinal, ev.map);
+    console.warn(`[scoreCheck] match ${matchId} ${ev.map} half ${ev.half}: SCORE_NOTE ${ev.note} engine=${ev.engine ?? '?'} hr2=${ev.hr2 ?? '?'}`);
+    return raiseScoreFindings(db, matchId, [{ ...scoreNoteFinding(ev, matchId, label), ordinal }], publish);
+  } catch (err) {
+    console.error('[scoreCheck] SCORE_NOTE failed (non-fatal):', err);
+    return [];
+  }
+}
+
+/** Pure: the alert when what the server reports it scored by is not what the
+ *  match was created for, or is a mix. Null when they agree. */
+export function scoringSeenFinding(matchId: number, rule: string, seen: string): Finding | null {
+  if (seen === rule) return null;
+  const name = (r: string) => (r === 'hr2' ? 'health-run scoring' : r === 'std' ? 'the stock scoring' : r);
+  const text = seen === 'mixed'
+    ? `Match ${matchId}: the server scored some maps with health-run scoring and some with the stock scoring, but the match was set up for ${name(rule)}. Its scores are left out of score averages and records on both scales.`
+    : `Match ${matchId}: the match was set up for ${name(rule)}, but the server reports it was scored with ${name(seen)}. Its scores are left out of score averages and records on both scales. Check l4d_score_mode and the l4dscores version on that server.`;
+  return { kind: 'scoring_seen', ordinal: -1, text };
+}
+
+/** Store the server's report of the rule it scored by (dump END or
+ *  MATCH_END scoring=) and alert once when it is not the match's rule. Never
+ *  throws: a report, never part of the result. */
+export function recordScoringSeen(
+  db: DB, matchId: number, seen: string | null | undefined,
+  publish: (e: AdminEvent) => void = publishAdminEvent,
+): Finding[] {
+  if (!seen) return [];
+  try {
+    db.prepare('UPDATE matches SET scoring_seen = ? WHERE id = ?').run(seen, matchId);
+    const row = db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(matchId) as { scoring_rule: string } | undefined;
+    if (!row) return [];
+    const f = scoringSeenFinding(matchId, row.scoring_rule, seen);
+    return f ? raiseScoreFindings(db, matchId, [f], publish) : [];
+  } catch (err) {
+    console.error(`[scoreCheck] match ${matchId}: storing scoring_seen failed (non-fatal):`, err);
     return [];
   }
 }
