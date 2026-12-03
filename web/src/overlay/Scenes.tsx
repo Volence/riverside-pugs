@@ -1049,7 +1049,7 @@ export function HealthRunBonus({ h, team }: { h: LiveHealthRun; team: CastTeam |
       <span class="ov-bonus__sep" />
       <span class="ov-bonus__item"><em>Banked</em>{n(h.banked)}</span>
       <span class="ov-bonus__item ov-bonus__item--made"><em>If they finish</em>{n(h.ifFinish)}</span>
-      {h.toBeat > 0 && <span class="ov-bonus__need">To beat {n(h.toBeat)}</span>}
+      {h.toBeat >= 0 && <span class="ov-bonus__need">To beat {n(h.toBeat)}</span>}
     </div>
   );
 }

@@ -331,8 +331,9 @@ function ScoreNow({ match, live }: { match: CastMatchView; live: CastLiveRound |
           <div class="desk__nowbig"><dt>Banked</dt><dd>{num(hr.banked)}</dd></div>
           <div class="desk__nowbig desk__nowmade"><dt>If they finish</dt><dd>{num(hr.ifFinish)}</dd></div>
         </dl>
-        <p class={`desk__need${hr.toBeat > 0 ? '' : ' is-none'}`}>
-          {hr.toBeat > 0 ? `To beat: ${num(hr.toBeat)}` : 'First round: no target yet'}
+        {/* toBeat -1: the first half; 0 is a real second-half target. */}
+        <p class={`desk__need${hr.toBeat >= 0 ? '' : ' is-none'}`}>
+          {hr.toBeat >= 0 ? `To beat: ${num(hr.toBeat)}` : 'First round: no target yet'}
         </p>
       </div>
     );

@@ -471,7 +471,8 @@ export interface LiveHealthRun {
   banked: number;
   /** Their total if they finish the map from here at this health. */
   ifFinish: number;
-  /** The score to beat this half (0 in the first half). */
+  /** The score to beat this half: -1 in the first half (no target yet); 0
+   *  is a real second-half target. */
   toBeat: number;
 }
 

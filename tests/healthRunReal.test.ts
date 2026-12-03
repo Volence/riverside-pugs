@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,19 @@ describe('wire lines (pug-match 0.3.53)', () => {
     for (const w of ['std', 'hr2', 'mixed']) expect(inc).toContain(`" scoring=${w}"`);
     expect(sp).toContain('"MATCH_END a=%d b=%d winner=%s%s%s%s"');
     expect(sp).toMatch(/CreateConVar\("sm_pug_version", PLUGIN_VERSION/);
+    // Read over rcon, kept out of the public server rules.
+    expect(sp).toMatch(/CreateConVar\("sm_pug_version", PLUGIN_VERSION, "[^"]*",\s*FCVAR_DONTRECORD\)/);
+    // hr2_missing is not sent for a half that never went live with a 0 score.
+    expect(inc).toMatch(/if \(engine == 0 && !g_bRealHalfLive\) return engine;\s*EmitPug\("SCORE_NOTE kind=hr2_missing/);
+    // !gg / abandon: the match counts as health-run if any map ran it or the cvar reads 1,
+    // and every remaining half (the current map's too) counts max(stock, health-run).
+    expect(inc).toMatch(/g_iRealModesSeen & 2/);
+    expect(inc).toMatch(/FindConVar\("l4d_score_mode"\)/);
+    const gg = readFileSync(join(here, '../plugin/pug-gg.inc'), 'utf8');
+    expect(gg).toMatch(/bool healthRun = RealScore_MatchMayBeHealthRun\(\);/);
+    expect(gg).toMatch(/float hr = float\(RealScore_CurrentMapHalfCeiling\(\)\);\s*total \+= \(healthRun && hr > stockMax\) \? hr : stockMax;/);
+    expect(gg).toMatch(/total \+= \(healthRun && float\(REAL_HR2_HALF_MAX\) > stockMax\) \? float\(REAL_HR2_HALF_MAX\) : stockMax;/);
+    expect(gg).toContain('1100 + 1900 = 3000 is reachable');
     expect(sp).toMatch(/#define PLUGIN_VERSION "0\.3\.53"/);
   });
 });
@@ -121,11 +134,19 @@ describe('alerts', () => {
     expect(events).toHaveLength(1);
     expect((events[0] as { text: string }).text).toContain('set up for the stock scoring, but the server reports it was scored with health-run scoring');
     expect((db.prepare('SELECT scoring_seen FROM matches WHERE id = ?').get(bad) as { scoring_seen: string }).scoring_seen).toBe('hr2');
-    // Nothing reported: nothing stored, nothing raised.
+    // Nothing reported (a dump without the field): stored as NULL, overwriting, nothing raised.
     recordScoringSeen(db, ok, null, publish);
     expect(events).toHaveLength(1);
+    expect(db.prepare('SELECT scoring_seen FROM matches WHERE id = ?').get(ok)).toEqual({ scoring_seen: null });
     expect(scoringSeenFinding(1, 'hr2', 'mixed')!.text).toContain('some maps with health-run scoring and some with the stock scoring');
     for (const f of [scoringSeenFinding(1, 'std', 'hr2')!, scoringSeenFinding(1, 'hr2', 'mixed')!]) expect(f.text).not.toMatch(/\u2014|\u2013/);
+  });
+
+  it('scoring_seen comes only from the verified dump, never the UDP MATCH_END', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const server = readFileSync(join(here, '../src/server.ts'), 'utf8');
+    expect(server).not.toMatch(/recordScoringSeen/);
+    expect(readFileSync(join(here, '../src/matchResult.ts'), 'utf8')).toMatch(/recordScoringSeen\(db, matchId, rawDump\.scoring\)/);
   });
 
   it('SCORE_NOTE board_lost raises once per map and half', () => {
@@ -138,6 +159,18 @@ describe('alerts', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ kind: 'problem', matchId: id });
     expect((events[0] as { text: string }).text).toContain('the engine had 700, the health-run total was 1081, and pug-match recorded the health-run total');
+  });
+
+  it('SCORE_NOTE hr2_missing with engine 0 (a half that never went live) raises nothing', () => {
+    db.prepare("INSERT INTO matches (season_id, state, campaign, token, scoring_rule) VALUES (1, 'live', 'dead_air', ?, 'hr2')").run(T);
+    recordMapResult(db, T, 'l4d_vs_airport01_greenhouse', 0, 0);
+    const zero = parse('SCORE_NOTE kind=hr2_missing map=l4d_vs_airport01_greenhouse half=1 engine=0');
+    if (!zero || zero.kind !== 'score_note') throw new Error('not a score_note');
+    expect(recordScoreNote(db, zero, publish)).toEqual([]);
+    expect(events).toEqual([]);
+    const real = parse('SCORE_NOTE kind=hr2_missing map=l4d_vs_airport01_greenhouse half=1 engine=560');
+    if (!real || real.kind !== 'score_note') throw new Error('not a score_note');
+    expect(recordScoreNote(db, real, publish)).toHaveLength(1);
   });
 
   it('score_healthrun: a rule=hr2 half must equal its ALT walk + tank + door', () => {
@@ -189,18 +222,30 @@ describe('the setting and what the orchestrator sends', () => {
     expect(scoreModeLine('hr2')).toBe('l4d_score_mode 1');
   });
 
+  /** exec answers from `answers` (a value of 'TIMEOUT' rejects as a timeout);
+   *  send is logged as 'send <cmd>'. */
   const rconWith = (answers: Record<string, string>) => {
     const sent: string[] = [];
-    return { sent, exec: async (cmd: string) => { sent.push(cmd); return answers[cmd.split(' ')[0]!] ?? ''; } };
+    const timeouts: (number | undefined)[] = [];
+    return {
+      sent, timeouts,
+      exec: async (cmd: string, ms?: number) => {
+        sent.push(cmd); timeouts.push(ms);
+        const a = answers[cmd.split(' ')[0]!] ?? '';
+        if (a === 'TIMEOUT') throw new Error(`rcon exec timeout: ${cmd}`);
+        return a;
+      },
+      send: async (cmd: string) => { sent.push(`send ${cmd}`); },
+    };
   };
   const match = (rule: string) => Number(db.prepare("INSERT INTO matches (season_id, state, campaign, scoring_rule) VALUES (1, 'configuring', 'x', ?)").run(rule).lastInsertRowid);
   const ruleOf = (id: number) => (db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(id) as { scoring_rule: string }).scoring_rule;
 
-  it('a stock match: one line, l4d_score_mode 0, no probe, an unknown cvar is harmless', async () => {
+  it('a stock match: one fire-and-forget l4d_score_mode 0, no probe, nothing waited on', async () => {
     const id = match('std');
-    const rcon = rconWith({ l4d_score_mode: 'Unknown command "l4d_score_mode"' });
+    const rcon = rconWith({});
     expect(await pushScoreMode(db, rcon, id, publish)).toBe('std');
-    expect(rcon.sent).toEqual(['l4d_score_mode 0']);
+    expect(rcon.sent).toEqual(['send l4d_score_mode 0']);
     expect(events).toEqual([]);
   });
 
@@ -209,6 +254,7 @@ describe('the setting and what the orchestrator sends', () => {
     const rcon = rconWith({ sm_pug_version: '"sm_pug_version" = "0.3.53" ( def. "0.3.53" )' });
     expect(await pushScoreMode(db, rcon, id, publish)).toBe('hr2');
     expect(rcon.sent).toEqual(['sm_pug_version', 'l4d_score_mode 1']);
+    expect(rcon.timeouts).toEqual([3000, 3000]);
     expect(ruleOf(id)).toBe('hr2');
   });
 
@@ -216,7 +262,7 @@ describe('the setting and what the orchestrator sends', () => {
     const id = match('hr2');
     const rcon = rconWith({ sm_pug_version: 'Unknown command "sm_pug_version"' });
     expect(await pushScoreMode(db, rcon, id, publish)).toBe('std');
-    expect(rcon.sent).toEqual(['sm_pug_version', 'l4d_score_mode 0']);
+    expect(rcon.sent).toEqual(['sm_pug_version', 'send l4d_score_mode 0']);
     expect(ruleOf(id)).toBe('std');
     expect(events).toHaveLength(1);
     expect((events[0] as { text: string }).text).toContain('so it is played and scored with the stock scoring');
@@ -227,6 +273,28 @@ describe('the setting and what the orchestrator sends', () => {
     const rcon = rconWith({ sm_pug_version: '"sm_pug_version" = "0.3.53"', l4d_score_mode: 'Unknown command "l4d_score_mode"' });
     expect(await pushScoreMode(db, rcon, id, publish)).toBe('std');
     expect(ruleOf(id)).toBe('std');
+    expect(rcon.sent.at(-1)).toBe('send l4d_score_mode 0');
+  });
+
+  it('a probe that times out moves the match to std with an alert and never throws', async () => {
+    for (const answers of [{ sm_pug_version: 'TIMEOUT' } as Record<string, string>, { sm_pug_version: '"sm_pug_version" = "0.3.53"', l4d_score_mode: 'TIMEOUT' }]) {
+      events.length = 0;
+      const id = match('hr2');
+      const rcon = rconWith(answers);
+      await expect(pushScoreMode(db, rcon, id, publish)).resolves.toBe('std');
+      expect(ruleOf(id)).toBe('std');
+      expect(rcon.sent.at(-1)).toBe('send l4d_score_mode 0');
+      expect((events[0] as { text: string }).text).toMatch(/did not answer/);
+    }
+  });
+
+  it('a send that fails is logged, never thrown', async () => {
+    const id = match('std');
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const rcon = { ...rconWith({}), send: async () => { throw new Error('rcon not connected'); } };
+    await expect(pushScoreMode(db, rcon, id, publish)).resolves.toBe('std');
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
   });
 
   it('crash restore re-sends the mode; CLEAR_LINES resets it', () => {

@@ -38,7 +38,7 @@ describe('caster desk', () => {
 
   it('a map under health-run scoring: Walk, Tank, Saferoom, Banked and If they finish in place of !health', () => {
     const base = sampleFeed(defaultStudioState(), Date.now());
-    const healthRun = { walk: 581, tank: 186, door: 0, banked: 767, ifFinish: 1081, toBeat: 0 };
+    const healthRun = { walk: 581, tank: 186, door: 0, banked: 767, ifFinish: 1081, toBeat: -1 };
     const feed = { ...base, live: { ...base.live!, hud: { ...base.live!.hud!, scores: null, healthRun } } };
     const { container } = render(<DeskBody feed={feed} />);
     const now = container.querySelector('[data-testid="desk-healthrun"]')!;
@@ -46,6 +46,16 @@ describe('caster desk', () => {
     expect([...now.querySelectorAll('dd')].map((d) => d.textContent)).toEqual(['581', '186', '0', '767', '1,081']);
     expect(now.textContent).toContain('First round: no target yet');
     expect(now.textContent).not.toMatch(/Pills|Wipe now/);
+  });
+
+  it('health-run: a second-half target of 0 is a target, not the first round', () => {
+    const base = sampleFeed(defaultStudioState(), Date.now());
+    const healthRun = { walk: 0, tank: 0, door: 0, banked: 0, ifFinish: 900, toBeat: 0 };
+    const feed = { ...base, live: { ...base.live!, hud: { ...base.live!.hud!, scores: null, healthRun } } };
+    const { container } = render(<DeskBody feed={feed} />);
+    const need = container.querySelector('[data-testid="desk-healthrun"] .desk__need')!;
+    expect(need.textContent).toBe('To beat: 0');
+    expect(need.classList.contains('is-none')).toBe(false);
   });
 
   it('is the studio for a caster: number keys cut scenes and save, the match picker is there', async () => {
