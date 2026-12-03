@@ -44,8 +44,16 @@ native bool Score_GetAltHalf(int &walk, int &tank, int &door, float raw[9], int 
 // finished half is held. Newer than Score_GetAltHalf: optional, marked in
 // AskPluginLoad2 and feature-checked on its own, read only by pug-altscore.inc.
 native bool Score_GetAltCurve(int curve[21], int &tankOpen, int &tankClose);
+// The same held half under rule hr2 (l4dscores riverside11): walk, tank and
+// door are the hr2 integers (tank includes tankDmgPts), mapLength the map's
+// max flow distance (0 when the game gave no valid one), walkPool the walking
+// pool from it, damageShare (0..1) how much of the tanks' health was removed.
+// Score_GetAltHalf keeps returning the hr1 numbers. False when no finished half
+// is held. Optional, marked in AskPluginLoad2 and feature-checked on its own,
+// read only by pug-altscore.inc.
+native bool Score_GetAltHalf2(int &walk, int &tank, int &door, int &tankDmgPts, float &mapLength, float &walkPool, float &damageShare);
 
-#define PLUGIN_VERSION "0.3.51"
+#define PLUGIN_VERSION "0.3.52"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who

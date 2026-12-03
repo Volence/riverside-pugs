@@ -1,4 +1,4 @@
-// pug-altscore.inc: health-run scoring (rule hr1), shadow only.
+// pug-altscore.inc: health-run scoring (rules hr1 and hr2), shadow only.
 //
 // l4dscores computes each half under the alt rule and holds the result from its
 // round_end Pre hook until the next round_start (Score_GetAltHalf). This file
@@ -18,16 +18,27 @@
 //   tankat=<open>,<close>   (the covered figure 0..100 at the tank window, -1 none)
 // Without the native the two fields are absent, as an older site expects.
 //
+// Rule hr2 (0.3.52): when l4dscores also has Score_GetAltHalf2 (checked on its
+// own) and it returns true, the line goes out as rule=hr2 with walk=, tank= and
+// door= the hr2 integers, and four fields after in= and before curve=:
+//   len=<map length, %.1f> wp=<walking pool, %.2f> td=<tank damage share 0..1, %.3f> tdp=<tank damage points>
+// Everything else (the nine raw components, wm=, dm=, the tank fields, in=)
+// still comes from Score_GetAltHalf, which keeps returning hr1's numbers, so one
+// line carries what the site needs to work out both rules. Without the native,
+// or when it returns false, the line is exactly the rule=hr1 line above.
+//
 // The line format is pinned by src/logParse.ts parseAltFields (UDP ALT_ROUND)
 // and src/dumpParse.ts (dump ALT), which share the fields after the verb.
 
 #define ALT_SLOTS 64
-// The longest body is 504 characters: a 63 character map, every int at 11
+// The longest body is 575 characters: a 63 character map, every int at 11
 // characters (-2147483648), every raw float at 14 (-2147483648.00, far beyond
-// any real store), and curve and tankat at their widest (21 x "100", "100,100",
-// 105 characters with their spaces). 640 leaves room; the UDP line is "ALT_ROUND "
-// + body (at most 649 of EmitPug's 768) and the dump line "ALT " + body (at most
-// 643 of DumpLine's 1024).
+// any real store), curve and tankat at their widest (21 x "100", "100,100",
+// 105 characters with their spaces), and hr2's four fields at their widest
+// (" len=" + 13, " wp=" + 14, " td=" + 15, " tdp=" + 11: 71 more, the rule name
+// is the same length). 640 leaves room; the UDP line is "ALT_ROUND " + body (at
+// most 585 of EmitPug's 768) and the dump line "ALT " + body (at most 579 of
+// DumpLine's 1024).
 #define ALT_BODY_LEN 640
 #define ALT_CURVE_POINTS 21
 
@@ -84,6 +95,23 @@ void AltCurveFields(char[] out, int maxlen)
 	StrCat(out, maxlen, v);
 }
 
+/** " len=.. wp=.. td=.. tdp=.." for the held half under hr2, with the hr2
+ *  walk, tank and door written over the hr1 ones, or "" (and the three left
+ *  alone) when l4dscores has no Score_GetAltHalf2 or it returns false. The
+ *  rule name to send follows from whether out is empty. */
+void AltHr2Fields(int &walk, int &tank, int &door, char[] out, int maxlen)
+{
+	out[0] = '\0';
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetAltHalf2") != FeatureStatus_Available) return;
+	int walk2, tank2, door2, tankDmgPts;
+	float mapLength, walkPool, damageShare;
+	if (!Score_GetAltHalf2(walk2, tank2, door2, tankDmgPts, mapLength, walkPool, damageShare)) return;
+	walk = walk2;
+	tank = tank2;
+	door = door2;
+	FormatEx(out, maxlen, " len=%.1f wp=%.2f td=%.3f tdp=%d", mapLength, walkPool, damageShare, tankDmgPts);
+}
+
 /** A half has ended: read its alt numbers now, while l4dscores still holds
  *  them, and keep them as the pending record. Called from Event_RoundEnd only,
  *  once per half. `half` and `surv` are the values captured there, as
@@ -110,14 +138,19 @@ void AltScore_Capture(int half, const char[] surv)
 	char curveFields[128];
 	AltCurveFields(curveFields, sizeof(curveFields));
 
+	// hr2 replaces walk, tank and door only; the multipliers and raw components
+	// above stay hr1's, so the site can work out hr1 from the same line.
+	char hr2Fields[96];
+	AltHr2Fields(walk, tank, door, hr2Fields, sizeof(hr2Fields));
+
 	char body[ALT_BODY_LEN];
 	FormatEx(body, sizeof(body),
-		"map=%s half=%d surv=%s rule=hr1 walk=%d tank=%d door=%d wm=%d dm=%d "
+		"map=%s half=%d surv=%s rule=%s walk=%d tank=%d door=%d wm=%d dm=%d "
 		... "ws=%.2f wt=%.2f wr=%.2f ts=%.2f tt=%.2f tr=%.2f ds=%.2f dt=%.2f dr=%.2f "
-		... "tankpct=%d tankby=%s tanks=%d in=%d%s",
-		g_sCurrentMap, half, surv, walk, tank, door, wmX100, dmX100,
+		... "tankpct=%d tankby=%s tanks=%d in=%d%s%s",
+		g_sCurrentMap, half, surv, hr2Fields[0] != '\0' ? "hr2" : "hr1", walk, tank, door, wmX100, dmX100,
 		raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8],
-		tankPct, by, tanks, survivorsIn, curveFields);
+		tankPct, by, tanks, survivorsIn, hr2Fields, curveFields);
 
 	strcopy(g_sAltPending, sizeof(g_sAltPending), body);
 	g_bAltPending = true;
