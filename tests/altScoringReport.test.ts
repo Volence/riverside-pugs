@@ -312,18 +312,22 @@ describe('buildAltReportHr2', () => {
   it('an empty database gives zeros and empty arrays', () => {
     expect(buildAltReportHr2(db)).toEqual({
       rule: 'hr2',
-      summary: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
+      summary: {
+        matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0,
+        recalculated: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } },
+      },
       maps: [],
       matches: [],
     });
   });
 
-  it('reads only hr2 rows, and the hr1 report only hr1 rows', () => {
+  it('the hr1 report reads only hr1 rows; hr2 reads hr2 rows and recalculates hr1-only matches', () => {
     match(db, 1);
     alt(db, 1, { ordinal: 0, half: 1, surv: 'a', walk: 350, tank: 0, door: 0, ws: 255 });
     match(db, 2);
     hr2(db, 2, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
-    expect(buildAltReportHr2(db).matches.map((m) => m.id)).toEqual([2]);
+    const r = buildAltReportHr2(db);
+    expect(r.matches.map((m) => [m.id, m.recalculated])).toEqual([[2, false], [1, true]]);
     expect(buildAltReport(db).matches.map((m) => m.id)).toEqual([1]);
   });
 
@@ -336,7 +340,7 @@ describe('buildAltReportHr2', () => {
     db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (1, 0, 1, 'a', 512)").run();
     const h = buildAltReportHr2(db).matches[0].halves[0];
     expect(h).toEqual({
-      ordinal: 0, half: 1, map: 'l4d_vs_airport03_garage', survTeam: 'a', real: 512,
+      ordinal: 0, half: 1, map: 'l4d_vs_airport03_garage', survTeam: 'a', real: 512, recalculated: false,
       walk: 494, tank: 186, door: 131, total: 811,
       tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
       hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
@@ -467,8 +471,8 @@ describe('buildAltReportHr2', () => {
     const rows = buildAltReportHr2(db).maps;
     expect(rows).toEqual([
       // The half sent without a length was paid from the 700 fallback; the map's length is the one sent.
-      { map: 'l4d_vs_airport01_greenhouse', halves: 2, mapLen: 10362, walkPool: walkPoolHr2(10362), avgWalk: (394 + 700) / 2, avgTotal: (394 + 700) / 2, makeRate: 1 },
-      { map: 'l4d_vs_airport03_garage', halves: 2, mapLen: GARAGE, walkPool: walkPoolHr2(GARAGE), avgWalk: (494 + 247) / 2, avgTotal: (494 + 250 + 247) / 2, makeRate: 0.5 },
+      { map: 'l4d_vs_airport01_greenhouse', halves: 2, recalculatedHalves: 0, mapLen: 10362, walkPool: walkPoolHr2(10362), avgWalk: (394 + 700) / 2, avgTotal: (394 + 700) / 2, makeRate: 1 },
+      { map: 'l4d_vs_airport03_garage', halves: 2, recalculatedHalves: 0, mapLen: GARAGE, walkPool: walkPoolHr2(GARAGE), avgWalk: (494 + 247) / 2, avgTotal: (494 + 250 + 247) / 2, makeRate: 0.5 },
     ]);
     expect(rows[0]).not.toHaveProperty('suggestedWalkMult');
   });
@@ -478,7 +482,7 @@ describe('buildAltReportHr2', () => {
     maps(db, 1, 'match_maps', ['m1']);
     hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: null, walkPool: null, walk: 350 });
     realForAlt(db, 1);
-    expect(buildAltReportHr2(db).maps).toEqual([{ map: 'm1', halves: 1, mapLen: null, walkPool: null, avgWalk: 350, avgTotal: 350, makeRate: 0 }]);
+    expect(buildAltReportHr2(db).maps).toEqual([{ map: 'm1', halves: 1, recalculatedHalves: 0, mapLen: null, walkPool: null, avgWalk: 350, avgTotal: 350, makeRate: 0 }]);
   });
 
   it('honours the match limit, newest first, with the summary over every match', () => {
@@ -489,5 +493,97 @@ describe('buildAltReportHr2', () => {
     const r = buildAltReportHr2(db, { limit: 2 });
     expect(r.matches.map((m) => m.id)).toEqual([3, 2]);
     expect(r.summary.matchesWithData).toBe(3);
+  });
+});
+
+describe('buildAltReportHr2, halves recorded under hr1', () => {
+  let db: DB;
+  beforeEach(() => {
+    db = openDb(':memory:');
+    db.prepare("INSERT INTO seasons (name) VALUES ('t')").run();
+  });
+
+  /** An hr1 row with explicit raw and stored parts. */
+  function hr1Row(id: number, o: number, half: number, surv: 'a' | 'b', raw: Partial<AltRaw>, stored: { walk: number; tank: number; door: number }, tanks = 0, survivorsIn = 0): void {
+    const r = { ...ZERO, ...raw };
+    db.prepare(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
+        ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source)
+      VALUES (?, ?, ?, 'hr1', ?, ?, ?, ?, 1.15, 1.75, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'dump')`)
+      .run(id, o, half, surv, stored.walk, stored.tank, stored.door, r.ws, r.wt, r.wr, r.ts, r.tt, r.tr, r.ds, r.dt, r.dr, tanks, survivorsIn);
+  }
+
+  function tankDamage(id: number, o: number, half: number, perPlayer: number[]): void {
+    perPlayer.forEach((v, i) => db.prepare(`INSERT INTO match_round_stats (match_id, ordinal, half, player_id, stat, value)
+      VALUES (?, ?, ?, ?, 'tank_damage', ?)`).run(id, o, half, `7656119800000000${i}`, v));
+    // Another stat on the same half is not counted.
+    db.prepare(`INSERT INTO match_round_stats (match_id, ordinal, half, player_id, stat, value) VALUES (?, ?, ?, 'x', 'sidmg', 9999)`).run(id, o, half);
+  }
+
+  it('recalculates walk and door exactly, the tank from the snapshot or the damage stats', () => {
+    match(db, 1, { winner: 'b' });
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage']);
+    // Half 1: hr1 paid the tank (tank 129 > 0): damage 100, health exact.
+    hr1Row(1, 0, 1, 'a', { ws: 255, ts: 219.3 }, { walk: 704, tank: 129, door: 0 }, 1);
+    // Half 2: a wipe with the tank up; the survivors did 6000 of 8000.
+    hr1Row(1, 0, 2, 'b', { ws: 127.5 }, { walk: 352, tank: 0, door: 0 }, 1);
+    tankDamage(1, 0, 2, [2500, 2000, 1500]);
+    realForAlt(db, 1);
+    const m = buildAltReportHr2(db).matches[0];
+    expect(m).toMatchObject({ recalculated: true, complete: true, altA: 494 + 186, altB: 247 + 75, hr1A: 833, hr1B: 352 });
+    expect(m.halves[0]).toMatchObject({
+      recalculated: true, walk: 494, tank: 186, tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, door: 0, total: 680,
+      mapLen: 25983, walkPool: walkPoolHr2(25983), hr1Total: 833, mismatch: false,
+    });
+    expect(m.halves[1]).toMatchObject({ recalculated: true, walk: 247, tank: 75, tankDmgPts: 75, tankHealthPts: 0, damageShare: 0.75 });
+  });
+
+  it('a mirror takes its original map\'s length', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_mairport03_garage']);
+    hr1Row(1, 0, 1, 'a', { ws: 255 }, { walk: 1, tank: 0, door: 0 });
+    expect(buildAltReportHr2(db).matches[0].halves[0]).toMatchObject({ recalculated: true, mapLen: 25983, walk: 494 });
+  });
+
+  it('a map with no known length is unavailable, and its match incomplete and not counted', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage', 'l4d_custom_nowhere']);
+    hr1Row(1, 0, 1, 'a', { ws: 255 }, { walk: 1, tank: 0, door: 0 });
+    hr1Row(1, 1, 1, 'a', { ws: 255 }, { walk: 2, tank: 0, door: 3 });
+    realForAlt(db, 1);
+    const r = buildAltReportHr2(db);
+    expect(r.matches[0]).toMatchObject({ recalculated: true, complete: false, differs: null, rulesDiffer: null, counted: false, altA: 494 });
+    expect(r.matches[0].halves[1]).toMatchObject({
+      recalculated: null, walk: null, tank: null, door: null, total: null, mapLen: null, walkPool: null, hr1Total: 5,
+    });
+    expect(r.summary.recalculated).toMatchObject({ matchesWithData: 1, complete: 0 });
+    expect(r.maps).toEqual([]);
+  });
+
+  it('a server-computed hr2 row wins over a recalculation of the same half', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage']);
+    hr1Row(1, 0, 1, 'a', { ws: 255 }, { walk: 1, tank: 0, door: 0 });
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, walk: 500 });
+    hr1Row(1, 0, 2, 'b', { ws: 255 }, { walk: 1, tank: 0, door: 0 });
+    const m = buildAltReportHr2(db).matches[0];
+    expect(m.halves.map((h) => [h.half, h.recalculated, h.walk])).toEqual([[1, false, 500], [2, true, 494]]);
+    // A match with any recalculated half counts as recalculated.
+    expect(m.recalculated).toBe(true);
+  });
+
+  it('counts server-computed and recalculated matches apart', () => {
+    // Match 1: server-computed, hr2 winner a, real winner b.
+    match(db, 1, { winner: 'b' });
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
+    realForAlt(db, 1);
+    // Match 2: recalculated, hr2 winner a, real winner a.
+    match(db, 2, { winner: 'a' });
+    maps(db, 2, 'match_maps', ['l4d_vs_airport03_garage']);
+    hr1Row(2, 0, 1, 'a', { ws: 255 }, { walk: 350, tank: 0, door: 0 });
+    realForAlt(db, 2);
+    const { summary, maps: mapRows } = buildAltReportHr2(db);
+    expect(summary).toMatchObject({ matchesWithData: 1, complete: 1, differentWinner: 1 });
+    expect(summary.recalculated).toMatchObject({ matchesWithData: 1, complete: 1, differentWinner: 0, share: { walk: 1, tank: 0, door: 0 } });
+    expect(mapRows).toEqual([expect.objectContaining({ map: 'l4d_vs_airport03_garage', halves: 1, recalculatedHalves: 1, mapLen: 25983 })]);
   });
 });

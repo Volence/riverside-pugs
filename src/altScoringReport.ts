@@ -2,7 +2,10 @@
 // beside its real one, and per-map walking (to tune walk multipliers under
 // hr1, by map length under hr2). Read only; nothing here writes a table.
 import type { DB } from './db.js';
-import { ALT_RULE, compareMatch, halfParts, halfPartsHr2, HR1, HR2_RULE, walkPoolHr2, type AltRaw } from './altScore.js';
+import {
+  ALT_RULE, compareMatch, recalcHr2FromHr1, halfParts, halfPartsHr2, HR1, HR2_RULE, walkPoolHr2, type AltRaw,
+} from './altScore.js';
+import { altMapLength } from './altMapLengths.js';
 import { parseAltCurve } from './logParse.js';
 
 export interface AltReportHalf {
@@ -72,6 +75,7 @@ interface AltRow extends AltRaw {
   doorMult: number;
   tankPct: number | null;
   tankBy: string | null;
+  tanks: number;
   survivorsIn: number;
   map: string;
   real: number | null;
@@ -168,7 +172,7 @@ export function buildAltReport(db: DB, opts: { limit?: number } = {}): AltReport
 
 /** Every row of one rule with its map name and real half score, and every
  *  match that has one, newest first. */
-function loadRule(db: DB, rule: string): { rows: AltRow[]; matchRows: MatchRow[]; byMatch: Map<number, AltRow[]> } {
+function loadRule(db: DB, rule: string, matchId: number | null = null): { rows: AltRow[]; matchRows: MatchRow[]; byMatch: Map<number, AltRow[]> } {
   // A completed match keeps its maps in match_maps; a live one in
   // match_live_maps (deleted at archive). Both are keyed by the round ordinal.
   // The match_live_maps lookup assumes one map row per ordinal.
@@ -176,7 +180,7 @@ function loadRule(db: DB, rule: string): { rows: AltRow[]; matchRows: MatchRow[]
     `SELECT a.match_id AS matchId, a.ordinal, a.half, a.surv_team AS survTeam, a.walk, a.tank, a.door,
             a.walk_mult AS walkMult, a.door_mult AS doorMult,
             a.ws, a.wt, a.wr, a.ts, a.tt, a.tr, a.ds, a.dt, a.dr,
-            a.tank_pct AS tankPct, a.tank_by AS tankBy, a.survivors_in AS survivorsIn,
+            a.tank_pct AS tankPct, a.tank_by AS tankBy, a.tanks, a.survivors_in AS survivorsIn,
             a.curve, a.tank_open AS tankOpen, a.tank_close AS tankClose,
             a.map_len AS mapLen, a.walk_pool AS walkPool, a.tank_dmg AS tankDmg, a.tank_dmg_pts AS tankDmgPts,
             COALESCE(
@@ -186,20 +190,11 @@ function loadRule(db: DB, rule: string): { rows: AltRow[]; matchRows: MatchRow[]
             r.score AS real
      FROM match_round_alt a
      LEFT JOIN match_rounds r ON r.match_id = a.match_id AND r.ordinal = a.ordinal AND r.half = a.half
-     WHERE a.rule = ?
+     WHERE a.rule = ? AND (? IS NULL OR a.match_id = ?)
      ORDER BY a.match_id, a.ordinal, a.half`,
-  ).all(rule) as AltRow[];
+  ).all(rule, matchId, matchId) as AltRow[];
 
-  // Newest first is by match id, because ids grow over time.
-  const matchRows = db.prepare(
-    `SELECT m.id, m.state, m.kind, m.voided_at AS voidedAt, m.campaign, m.ended_at AS endedAt,
-            m.team_a_score AS realA, m.team_b_score AS realB, m.winner AS realWinner,
-            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves
-     FROM matches m
-     WHERE m.id IN (SELECT match_id FROM match_round_alt WHERE rule = ?)
-     ORDER BY m.id DESC`,
-  ).all(rule) as MatchRow[];
-
+  const matchRows = matchRowsFor(db, [rule], matchId);
   const byMatch = new Map<number, AltRow[]>();
   for (const r of rows) {
     const list = byMatch.get(r.matchId);
@@ -207,6 +202,21 @@ function loadRule(db: DB, rule: string): { rows: AltRow[]; matchRows: MatchRow[]
     else byMatch.set(r.matchId, [r]);
   }
   return { rows, matchRows, byMatch };
+}
+
+/** Every match with a row under any of `rules` (or just `matchId`), newest
+ *  first, with its real result. */
+function matchRowsFor(db: DB, rules: string[], matchId: number | null): MatchRow[] {
+  // Newest first is by match id, because ids grow over time.
+  return db.prepare(
+    `SELECT m.id, m.state, m.kind, m.voided_at AS voidedAt, m.campaign, m.ended_at AS endedAt,
+            m.team_a_score AS realA, m.team_b_score AS realB, m.winner AS realWinner,
+            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves
+     FROM matches m
+     WHERE m.id IN (SELECT match_id FROM match_round_alt WHERE rule IN (${rules.map(() => '?').join(', ')}))
+       AND (? IS NULL OR m.id = ?)
+     ORDER BY m.id DESC`,
+  ).all(...rules, matchId, matchId) as MatchRow[];
 }
 
 function rawOf(h: AltRow): AltRaw {
@@ -258,28 +268,36 @@ export interface AltReportHalfHr2 {
   map: string;
   survTeam: 'a' | 'b';
   real: number | null;
-  /** The stored hr2 parts; tank includes the damage points. */
-  walk: number;
-  tank: number;
-  door: number;
-  total: number;
+  /** false: a stored hr2 row. true: recalculated from the hr1 row of the same
+   *  half (recalcHr2FromHr1; the tank damage part comes from damage stats).
+   *  null: an hr1 row on a map with no known length, which cannot be
+   *  recalculated; its hr2 parts are null and the match is incomplete. */
+  recalculated: boolean | null;
+  /** The hr2 parts; tank includes the damage points. */
+  walk: number | null;
+  tank: number | null;
+  door: number | null;
+  total: number | null;
   /** The tank split: points for damage (0..100) and for team health (tank
-   *  minus the damage points); both null when the line did not carry `tdp=`. */
+   *  minus the damage points); both null when not known. */
   tankDmgPts: number | null;
   tankHealthPts: number | null;
-  /** Share of the tanks' health removed, 0..1; null when not sent. */
+  /** Share of the tanks' health removed, 0..1; null when not known. */
   damageShare: number | null;
-  /** Map length (0: the game gave none) and walking pool as sent; null when not sent. */
+  /** Map length (0: the game gave none) and walking pool; null when not known.
+   *  A recalculated half takes the length from src/altMapLengths.ts. */
   mapLen: number | null;
   walkPool: number | null;
-  /** The same half under hr1, recomputed from the row's raw components and hr1 multipliers. */
+  /** The same half under hr1: recomputed from a stored hr2 row's raw
+   *  components and hr1 multipliers, or the stored hr1 row's own total. */
   hr1Total: number;
   tankPct: number | null;
   tankBy: string | null;
   survivorsIn: number;
-  /** A stored part differs by more than 1 from halfPartsHr2, the stored
-   *  walking pool does not match the map length, or the map's two halves
-   *  carry different lengths. A part whose input was not sent is not checked. */
+  /** Stored hr2 rows only: a stored part differs by more than 1 from
+   *  halfPartsHr2, the stored walking pool does not match the map length, or
+   *  the map's two halves carry different lengths. A part whose input was not
+   *  sent is not checked. Always false for a recalculated half. */
   mismatch: boolean;
   curve: number[] | null;
   tankOpen: number | null;
@@ -293,14 +311,16 @@ export interface AltReportMatchHr2 {
   realA: number;
   realB: number;
   realWinner: string | null;
-  /** hr2 totals (the stored parts) and winner. */
+  /** hr2 totals (stored or recalculated parts) and winner. */
   altA: number;
   altB: number;
   altWinner: string;
-  /** hr1 totals recomputed from the same rows, and winner. */
+  /** hr1 totals over the same halves, and winner. */
   hr1A: number;
   hr1B: number;
   hr1Winner: string;
+  /** Some half is recalculated from hr1 data (or could not be). */
+  recalculated: boolean;
   complete: boolean;
   /** hr2's winner against the real one; null when incomplete or undecided. */
   differs: boolean | null;
@@ -313,7 +333,10 @@ export interface AltReportMatchHr2 {
 export interface AltMapRowHr2 {
   map: string;
   halves: number;
-  /** The length most halves of the map were sent with; null when none was sent. */
+  /** How many of those halves are recalculated from hr1 rows. */
+  recalculatedHalves: number;
+  /** The length most halves of the map carry (stored, or from the table for
+   *  a recalculated half); null when none is known. */
   mapLen: number | null;
   /** The walking pool for that length; null with no length. */
   walkPool: number | null;
@@ -323,18 +346,22 @@ export interface AltMapRowHr2 {
   makeRate: number;
 }
 
+export interface AltSummaryCounts {
+  matchesWithData: number;
+  complete: number;
+  differentWinner: number;
+  rulesDiffer: number;
+  share: { walk: number; tank: number; door: number };
+}
+
 export interface AltReportHr2 {
   rule: 'hr2';
-  /** Counts and shares are over complete counted matches, except
-   *  matchesWithData and mismatchedHalves (every match). */
-  summary: {
-    matchesWithData: number;
-    complete: number;
-    differentWinner: number;
-    rulesDiffer: number;
-    share: { walk: number; tank: number; door: number };
-    mismatchedHalves: number;
-  };
+  /** Matches whose every half is a stored hr2 row. Counts and shares are over
+   *  complete counted matches, except matchesWithData and mismatchedHalves
+   *  (every match). `recalculated` is the same counts over matches with any
+   *  recalculated half, kept apart so the two are never mixed into one number. */
+  summary: AltSummaryCounts & { mismatchedHalves: number; recalculated: AltSummaryCounts };
+  /** Counted halves, stored and recalculated, per map. */
   maps: AltMapRowHr2[];
   matches: AltReportMatchHr2[];
 }
@@ -343,91 +370,153 @@ export interface AltReportHr2 {
  *  stored pool further than this from the length's is a real disagreement. */
 const WALK_POOL_SLACK = 0.02;
 
+type Hr2Half = AltReportHalfHr2 & { row: AltRow };
+
+/** Each match's halves under hr2: a stored hr2 row where there is one (it
+ *  always wins), else one recalculated from the hr1 row of the same half. In play
+ *  order. */
+function hr2Halves(db: DB, matchId: number | null): { halves: Map<number, Hr2Half[]>; matchRows: MatchRow[] } {
+  const real = loadRule(db, HR2_RULE, matchId).rows;
+  const old = loadRule(db, ALT_RULE, matchId).rows;
+  const key = (r: { matchId: number; ordinal: number; half: number }) => `${r.matchId}:${r.ordinal}:${r.half}`;
+  const lenSplit = splitLengths(real);
+  const out = new Map<number, Hr2Half[]>();
+  const add = (h: Hr2Half) => {
+    const list = out.get(h.row.matchId);
+    if (list) list.push(h);
+    else out.set(h.row.matchId, [h]);
+  };
+  const have = new Set<string>();
+  for (const r of real) {
+    have.add(key(r));
+    add({
+      ...halfBase(r), row: r, recalculated: false,
+      walk: r.walk, tank: r.tank, door: r.door, total: r.walk + r.tank + r.door,
+      tankDmgPts: r.tankDmgPts, tankHealthPts: r.tankDmgPts === null ? null : r.tank - r.tankDmgPts,
+      damageShare: r.tankDmg, mapLen: r.mapLen, walkPool: r.walkPool,
+      hr1Total: halfParts(rawOf(r), r.walkMult, r.doorMult, HR1).total, mismatch: isMismatchHr2(r, lenSplit),
+    });
+  }
+  const toRecalc = old.filter((r) => !have.has(key(r)));
+  const dmg = tankDamageSums(db, matchId);
+  for (const r of toRecalc) {
+    const mapLen = r.map ? altMapLength(r.map) : null;
+    const e = recalcHr2FromHr1(rawOf(r), mapLen, r.tank, r.tanks, dmg.get(key(r)) ?? 0);
+    add({
+      ...halfBase(r), row: r, recalculated: e === null ? null : true,
+      walk: e?.walk ?? null, tank: e?.tank ?? null, door: e?.door ?? null, total: e?.total ?? null,
+      tankDmgPts: e?.tankDmg ?? null, tankHealthPts: e?.tankHealth ?? null, damageShare: e?.damageShare ?? null,
+      mapLen, walkPool: e?.walkPool ?? null, hr1Total: r.walk + r.tank + r.door, mismatch: false,
+    });
+  }
+  for (const list of out.values()) list.sort((x, y) => x.ordinal - y.ordinal || x.half - y.half);
+  const matchRows = matchRowsFor(db, [HR2_RULE, ALT_RULE], matchId);
+  return { halves: out, matchRows };
+}
+
+function halfBase(r: AltRow) {
+  return {
+    ordinal: r.ordinal, half: r.half, map: r.map, survTeam: r.survTeam, real: r.real,
+    tankPct: r.tankPct, tankBy: r.tankBy, survivorsIn: r.survivorsIn,
+    // Read back through the parser that admitted it, so a hand-edited row cannot reach the page malformed.
+    curve: r.curve === null ? null : parseAltCurve(r.curve), tankOpen: r.tankOpen, tankClose: r.tankClose,
+  };
+}
+
+/** The survivors' tank damage per half (`match:ordinal:half`), summed over
+ *  players, for the matches that have hr1 rows to recalculate. */
+function tankDamageSums(db: DB, matchId: number | null): Map<string, number> {
+  const rows = db.prepare(
+    `SELECT match_id AS matchId, ordinal, half, SUM(value) AS dmg FROM match_round_stats
+     WHERE stat = 'tank_damage' AND (? IS NULL OR match_id = ?)
+       AND match_id IN (SELECT match_id FROM match_round_alt WHERE rule = ?)
+     GROUP BY match_id, ordinal, half`,
+  ).all(matchId, matchId, ALT_RULE) as { matchId: number; ordinal: number; half: number; dmg: number }[];
+  return new Map(rows.map((r) => [`${r.matchId}:${r.ordinal}:${r.half}`, r.dmg]));
+}
+
+/** One match's hr2 totals, hr1 totals, completeness and comparisons. A half
+ *  that could not be recalculated adds nothing and leaves the match incomplete. */
+function scoreMatchHr2(m: MatchRow, halves: Hr2Half[]) {
+  let altA = 0;
+  let altB = 0;
+  let hr1A = 0;
+  let hr1B = 0;
+  let scored = 0;
+  for (const h of halves) {
+    if (h.total !== null) scored++;
+    if (h.survTeam === 'a') { altA += h.total ?? 0; hr1A += h.hr1Total; } else { altB += h.total ?? 0; hr1B += h.hr1Total; }
+  }
+  const winnerOf = (a: number, b: number) => (a > b ? 'a' : b > a ? 'b' : 'draw');
+  const altWinner = winnerOf(altA, altB);
+  const hr1Winner = winnerOf(hr1A, hr1B);
+  const complete = scored === halves.length && halves.length === m.realHalves && m.realHalves > 0;
+  const differs = complete && m.realWinner !== null ? altWinner !== m.realWinner : null;
+  const rulesDiffer = complete ? altWinner !== hr1Winner : null;
+  const recalculated = halves.some((h) => h.recalculated !== false);
+  const counted = m.state === 'completed' && m.voidedAt === null && m.kind === 'pug' && complete;
+  return { altA, altB, altWinner, hr1A, hr1B, hr1Winner, complete, differs, rulesDiffer, recalculated, counted };
+}
+
 /**
- * The same report over rule hr2 rows. Totals shown are the stored parts; the
- * raw components are used for the hr1 comparison and the mismatch check.
- * Summary and maps cover every match with data; the counted fields and maps
- * use counted matches only. No walk multiplier is suggested: hr2 has none.
+ * The same report over rule hr2: stored hr2 rows, and for halves recorded
+ * under hr1 one recalculated from the recorded data (flagged `recalculated`). Totals shown are the stored
+ * (or recalculated) parts; the raw components are used for the hr1 comparison
+ * and the mismatch check. Summary and maps cover every match with data; the
+ * counted fields and maps use counted matches only. No walk multiplier is
+ * suggested: hr2 has none.
  */
 export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltReportHr2 {
   const limit = opts.limit ?? 100;
-  const { rows, matchRows, byMatch } = loadRule(db, HR2_RULE);
-  const lenSplit = splitLengths(rows);
-  const mismatch = (h: AltRow) => isMismatchHr2(h, lenSplit);
-
-  let complete = 0;
-  let differentWinner = 0;
-  let rulesDiffer = 0;
-  const parts = { walk: 0, tank: 0, door: 0 };
-  const countedHalves: AltRow[] = [];
+  const { halves: byMatch, matchRows } = hr2Halves(db, null);
+  const zero = (): AltSummaryCounts & { parts: { walk: number; tank: number; door: number } } => ({
+    matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 },
+    parts: { walk: 0, tank: 0, door: 0 },
+  });
+  const realSum = zero();
+  const recalcSum = zero();
+  let mismatchedHalves = 0;
+  const countedHalves: Hr2Half[] = [];
   const matches: AltReportMatchHr2[] = [];
   for (const m of matchRows) {
     const halves = byMatch.get(m.id) ?? [];
-    let altA = 0;
-    let altB = 0;
-    let hr1A = 0;
-    let hr1B = 0;
-    const hr1Totals = halves.map((h) => halfParts(rawOf(h), h.walkMult, h.doorMult, HR1).total);
-    halves.forEach((h, i) => {
-      const total = h.walk + h.tank + h.door;
-      if (h.survTeam === 'a') { altA += total; hr1A += hr1Totals[i]; } else { altB += total; hr1B += hr1Totals[i]; }
-    });
-    const winnerOf = (a: number, b: number) => (a > b ? 'a' : b > a ? 'b' : 'draw');
-    const altWinner = winnerOf(altA, altB);
-    const hr1Winner = winnerOf(hr1A, hr1B);
-    const isComplete = compareMatch(
-      halves.map((h) => ({
-        ordinal: h.ordinal, half: h.half, survTeam: h.survTeam, raw: rawOf(h), walkMult: h.walkMult, doorMult: h.doorMult,
-        mapLen: h.mapLen, damageShare: h.tankDmg,
-      })),
-      m.realHalves, m.realWinner, HR1, HR2_RULE,
-    ).complete;
-    const differs = isComplete && m.realWinner !== null ? altWinner !== m.realWinner : null;
-    const rulesDifferHere = isComplete ? altWinner !== hr1Winner : null;
-    const counted = m.state === 'completed' && m.voidedAt === null && m.kind === 'pug' && isComplete;
-    if (counted) {
-      complete++;
-      if (differs) differentWinner++;
-      if (rulesDifferHere) rulesDiffer++;
+    const s = scoreMatchHr2(m, halves);
+    const sum = s.recalculated ? recalcSum : realSum;
+    sum.matchesWithData++;
+    mismatchedHalves += halves.filter((h) => h.mismatch).length;
+    if (s.counted) {
+      sum.complete++;
+      if (s.differs) sum.differentWinner++;
+      if (s.rulesDiffer) sum.rulesDiffer++;
       for (const h of halves) {
-        parts.walk += h.walk;
-        parts.tank += h.tank;
-        parts.door += h.door;
+        sum.parts.walk += h.walk ?? 0;
+        sum.parts.tank += h.tank ?? 0;
+        sum.parts.door += h.door ?? 0;
       }
       countedHalves.push(...halves);
     }
     if (matches.length < limit) {
       matches.push({
         id: m.id, endedAt: m.endedAt, campaign: m.campaign, realA: m.realA, realB: m.realB, realWinner: m.realWinner,
-        altA, altB, altWinner, hr1A, hr1B, hr1Winner, complete: isComplete, differs, rulesDiffer: rulesDifferHere, counted,
-        halves: halves.map((h, i) => ({
-          ordinal: h.ordinal, half: h.half, map: h.map, survTeam: h.survTeam, real: h.real,
-          walk: h.walk, tank: h.tank, door: h.door, total: h.walk + h.tank + h.door,
-          tankDmgPts: h.tankDmgPts, tankHealthPts: h.tankDmgPts === null ? null : h.tank - h.tankDmgPts,
-          damageShare: h.tankDmg, mapLen: h.mapLen, walkPool: h.walkPool, hr1Total: hr1Totals[i],
-          tankPct: h.tankPct, tankBy: h.tankBy, survivorsIn: h.survivorsIn, mismatch: mismatch(h),
-          curve: h.curve === null ? null : parseAltCurve(h.curve), tankOpen: h.tankOpen, tankClose: h.tankClose,
-        })),
+        ...s, halves: halves.map(({ row: _row, ...h }) => h),
       });
     }
   }
-  const sum = parts.walk + parts.tank + parts.door;
-  const share = sum > 0 ? { walk: parts.walk / sum, tank: parts.tank / sum, door: parts.door / sum } : { walk: 0, tank: 0, door: 0 };
-
+  const finish = ({ parts, ...c }: ReturnType<typeof zero>): AltSummaryCounts => {
+    const total = parts.walk + parts.tank + parts.door;
+    return { ...c, share: total > 0 ? { walk: parts.walk / total, tank: parts.tank / total, door: parts.door / total } : c.share };
+  };
   return {
     rule: 'hr2',
-    summary: {
-      matchesWithData: matchRows.length, complete, differentWinner, rulesDiffer, share,
-      mismatchedHalves: rows.filter(mismatch).length,
-    },
+    summary: { ...finish(realSum), mismatchedHalves, recalculated: finish(recalcSum) },
     maps: mapTableHr2(countedHalves),
     matches,
   };
 }
 
-/** The (match, ordinal) keys whose halves were sent with different map
- *  lengths. Both halves of a map must use one length; a half that did not
- *  send one is not compared. */
+/** The (match, ordinal) keys whose stored hr2 halves were sent with
+ *  different map lengths. Both halves of a map must use one length; a half
+ *  that did not send one is not compared. */
 function splitLengths(rows: AltRow[]): Set<string> {
   const lens = new Map<string, number>();
   const split = new Set<string>();
@@ -459,32 +548,90 @@ function isMismatchHr2(h: AltRow, lenSplit: Set<string>): boolean {
 }
 
 /** Per named map over counted halves: its length and walking pool, the
- *  average walk and half total as stored, and how often a survivor made it in. */
-function mapTableHr2(rows: AltRow[]): AltMapRowHr2[] {
-  const perMap = new Map<string, { halves: number; walk: number; total: number; made: number; lens: Map<number, number> }>();
+ *  average walk and half total, and how often a survivor made it in. */
+function mapTableHr2(rows: Hr2Half[]): AltMapRowHr2[] {
+  const perMap = new Map<string, { halves: number; est: number; walk: number; total: number; made: number; lens: Map<number, number> }>();
   for (const h of rows) {
-    if (!h.map) continue;
-    const m = perMap.get(h.map) ?? { halves: 0, walk: 0, total: 0, made: 0, lens: new Map<number, number>() };
+    if (!h.map || h.total === null) continue;
+    const m = perMap.get(h.map) ?? { halves: 0, est: 0, walk: 0, total: 0, made: 0, lens: new Map<number, number>() };
     m.halves++;
-    m.walk += h.walk;
-    m.total += h.walk + h.tank + h.door;
+    if (h.recalculated) m.est++;
+    m.walk += h.walk ?? 0;
+    m.total += h.total;
     if (h.survivorsIn > 0) m.made++;
     if (h.mapLen !== null) m.lens.set(h.mapLen, (m.lens.get(h.mapLen) ?? 0) + 1);
     perMap.set(h.map, m);
   }
   return [...perMap.entries()]
     .map(([map, m]) => {
-      // The length most halves were sent with (the larger on a tie), so one
-      // odd reading cannot move the row.
+      // The length most halves carry (the larger on a tie), so one odd
+      // reading cannot move the row.
       let mapLen: number | null = null;
       let best = 0;
       for (const [len, n] of m.lens) {
         if (n > best || (n === best && mapLen !== null && len > mapLen)) { mapLen = len; best = n; }
       }
       return {
-        map, halves: m.halves, mapLen, walkPool: mapLen === null ? null : walkPoolHr2(mapLen),
+        map, halves: m.halves, recalculatedHalves: m.est, mapLen, walkPool: mapLen === null ? null : walkPoolHr2(mapLen),
         avgWalk: m.walk / m.halves, avgTotal: m.total / m.halves, makeRate: m.made / m.halves,
       };
     })
     .sort((x, y) => y.halves - x.halves || x.map.localeCompare(y.map));
+}
+
+// ---------- public match view ----------
+
+export interface PublicHealthRunHalf {
+  half: number;
+  team: 'a' | 'b';
+  /** Null for a half that could not be worked out (a map with no known length). */
+  walk: number | null;
+  tank: number | null;
+  door: number | null;
+  total: number | null;
+  /** The tank split where known: points for damage and for team health. */
+  tankDamage: number | null;
+  tankHealth: number | null;
+  survivorsIn: number;
+  /** Worked out afterwards from the old data (tank damage from damage stats). */
+  recalculated: boolean;
+}
+
+export interface PublicHealthRun {
+  /** Some half is recalculated from the recorded match data. */
+  recalculated: boolean;
+  /** Every half the real score has is here and worked out. */
+  complete: boolean;
+  totalA: number;
+  totalB: number;
+  /** Complete, the real result has a winner, and the test totals favour the
+   *  other team (or tie). */
+  otherWinner: boolean;
+  maps: { ordinal: number; map: string; halves: PublicHealthRunHalf[] }[];
+}
+
+/**
+ * Health-run scoring for one finished match's public page: per map, each
+ * half's parts and the match totals. Null when the match has no alt data, or
+ * is voided or not completed. Carries nothing staff only (no mismatch flags,
+ * no raw components); the caller has already applied the match's visibility.
+ */
+export function publicHealthRun(db: DB, matchId: number): PublicHealthRun | null {
+  const { halves: byMatch, matchRows } = hr2Halves(db, matchId);
+  const m = matchRows[0];
+  const halves = byMatch.get(matchId) ?? [];
+  if (!m || halves.length === 0 || m.state !== 'completed' || m.voidedAt !== null) return null;
+  const s = scoreMatchHr2(m, halves);
+  const maps: PublicHealthRun['maps'] = [];
+  for (const h of halves) {
+    const half: PublicHealthRunHalf = {
+      half: h.half, team: h.survTeam, walk: h.walk, tank: h.tank, door: h.door, total: h.total,
+      tankDamage: h.tankDmgPts, tankHealth: h.tankHealthPts, survivorsIn: h.survivorsIn, recalculated: h.recalculated !== false,
+    };
+    const last = maps[maps.length - 1];
+    if (last && last.ordinal === h.ordinal) last.halves.push(half);
+    else maps.push({ ordinal: h.ordinal, map: h.map, halves: [half] });
+  }
+  const otherWinner = s.complete && (m.realWinner === 'a' || m.realWinner === 'b') && s.altWinner !== m.realWinner;
+  return { recalculated: s.recalculated, complete: s.complete, totalA: s.altA, totalB: s.altB, otherWinner, maps };
 }

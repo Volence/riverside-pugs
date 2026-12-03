@@ -1619,10 +1619,13 @@ export interface AltReportHalfHr2 {
   map: string;
   survTeam: 'a' | 'b';
   real: number | null;
-  walk: number;
-  tank: number;
-  door: number;
-  total: number;
+  /** false: computed by the server. true: recalculated from the hr1 row's
+   *  recorded data. null: on a map with no known length, so not available. */
+  recalculated: boolean | null;
+  walk: number | null;
+  tank: number | null;
+  door: number | null;
+  total: number | null;
   /** The tank split: damage (0..100) and team health; null when not sent. */
   tankDmgPts: number | null;
   tankHealthPts: number | null;
@@ -1654,6 +1657,8 @@ export interface AltReportMatchHr2 {
   hr1A: number;
   hr1B: number;
   hr1Winner: string;
+  /** Some half is recalculated from the recorded data (or not available). */
+  recalculated: boolean;
   complete: boolean;
   differs: boolean | null;
   /** hr1's winner against hr2's; null when incomplete. */
@@ -1661,14 +1666,15 @@ export interface AltReportMatchHr2 {
   counted: boolean;
   halves: AltReportHalfHr2[];
 }
+export interface AltSummaryCounts {
+  matchesWithData: number; complete: number; differentWinner: number; rulesDiffer: number;
+  share: { walk: number; tank: number; door: number };
+}
 export interface AltReportHr2 {
   rule: 'hr2';
-  summary: {
-    matchesWithData: number; complete: number; differentWinner: number; rulesDiffer: number;
-    share: { walk: number; tank: number; door: number };
-    mismatchedHalves: number;
-  };
-  maps: { map: string; halves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
+  /** Server-computed matches; `recalculated` the same counts over matches recalculated from hr1 data. */
+  summary: AltSummaryCounts & { mismatchedHalves: number; recalculated: AltSummaryCounts };
+  maps: { map: string; halves: number; recalculatedHalves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
   matches: AltReportMatchHr2[];
 }
 

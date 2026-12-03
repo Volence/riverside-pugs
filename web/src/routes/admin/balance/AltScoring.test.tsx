@@ -15,9 +15,10 @@ afterEach(() => {
   mockAdmin.altScoringHr2.mockReset();
 });
 
+const NO_COUNTS = { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } };
 const EMPTY_HR2: AltReportHr2 = {
   rule: 'hr2',
-  summary: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
+  summary: { ...NO_COUNTS, mismatchedHalves: 0, recalculated: NO_COUNTS },
   maps: [], matches: [],
 };
 
@@ -245,7 +246,7 @@ describe('AltScoring', () => {
 const half2 = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, tankDmgPts: number | null, tankHealthPts: number | null, door: number): AltReportHalfHr2 => {
   const tank = (tankDmgPts ?? 0) + (tankHealthPts ?? 0);
   return {
-    ordinal, half: h, map: 'l4d_vs_airport03_garage', survTeam, real: 300, walk, tank, door, total: walk + tank + door,
+    ordinal, half: h, map: 'l4d_vs_airport03_garage', survTeam, real: 300, recalculated: false, walk, tank, door, total: walk + tank + door,
     tankDmgPts, tankHealthPts, damageShare: tankDmgPts === null ? null : tankDmgPts / 100, mapLen: 25983, walkPool: 987.35,
     hr1Total: 777, tankPct: tankHealthPts ? 43 : null, tankBy: tankHealthPts ? 'surv' : null, survivorsIn: 3, mismatch: false,
     curve: null, tankOpen: null, tankClose: null,
@@ -254,22 +255,26 @@ const half2 = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, ta
 
 const hr2Report: AltReportHr2 = {
   rule: 'hr2',
-  summary: { matchesWithData: 3, complete: 2, differentWinner: 1, rulesDiffer: 1, share: { walk: 0.6, tank: 0.15, door: 0.25 }, mismatchedHalves: 0 },
+  summary: {
+    matchesWithData: 3, complete: 2, differentWinner: 1, rulesDiffer: 1, share: { walk: 0.6, tank: 0.15, door: 0.25 }, mismatchedHalves: 0,
+    recalculated: { matchesWithData: 91, complete: 74, differentWinner: 20, rulesDiffer: 9, share: { walk: 0.7, tank: 0.1, door: 0.2 } },
+  },
   maps: [
-    { map: 'l4d_vs_airport03_garage', halves: 40, mapLen: 25983, walkPool: 987.354, avgWalk: 512.4, avgTotal: 801.6, makeRate: 0.345 },
-    { map: 'l4d_vs_hospital01_apartment', halves: 2, mapLen: null, walkPool: null, avgWalk: 300, avgTotal: 300, makeRate: 0 },
+    { map: 'l4d_vs_airport03_garage', halves: 40, recalculatedHalves: 30, mapLen: 25983, walkPool: 987.354, avgWalk: 512.4, avgTotal: 801.6, makeRate: 0.345 },
+    { map: 'l4d_vs_hospital01_apartment', halves: 2, recalculatedHalves: 0, mapLen: null, walkPool: null, avgWalk: 300, avgTotal: 300, makeRate: 0 },
   ],
   matches: [
     {
       id: 950, endedAt: '2026-12-03 02:00:00', campaign: 'dead_air', realA: 500, realB: 640, realWinner: 'b',
       altA: 1300, altB: 1100, altWinner: 'a', hr1A: 1000, hr1B: 1200, hr1Winner: 'b',
-      complete: true, differs: true, rulesDiffer: true, counted: true,
+      recalculated: false, complete: true, differs: true, rulesDiffer: true, counted: true,
       halves: [half2(0, 1, 'a', 494, 100, 86, 131), { ...half2(0, 2, 'b', 247, 75, 0, 0), mapLen: null, walkPool: null }, half2(1, 1, 'a', 300, null, null, 0)],
     },
     {
       id: 949, endedAt: '2026-12-02 23:00:00', campaign: 'dead_air', realA: 10, realB: 0, realWinner: 'a',
       altA: 50, altB: 0, altWinner: 'a', hr1A: 60, hr1B: 0, hr1Winner: 'a',
-      complete: false, differs: null, rulesDiffer: null, counted: false, halves: [],
+      recalculated: true, complete: false, differs: null, rulesDiffer: null, counted: false,
+      halves: [{ ...half2(0, 1, 'a', 0, null, null, 0), map: 'l4d_custom_nowhere', recalculated: null, walk: null, tank: null, door: null, total: null, mapLen: null, walkPool: null }],
     },
   ],
 };
@@ -284,7 +289,13 @@ describe('AltScoring, rule hr2', () => {
     expect(mockAdmin.altScoring).not.toHaveBeenCalled();
 
     const summary = screen.getByTestId('alt-summary').textContent ?? '';
-    expect(summary).toMatch(/Matches with data\s*3/);
+    expect(summary).toMatch(/Matches computed by the servers\s*3/);
+    const recalc = screen.getByTestId('alt-summary-recalc').textContent ?? '';
+    expect(recalc).toMatch(/Matches with data\s*91/);
+    expect(recalc).toMatch(/Different winner from the real score\s*20 of 74/);
+    expect(recalc).toMatch(/hr1 and hr2 pick different winners\s*9 of 74/);
+    expect(screen.getByText(/These matches were played before the servers computed hr2/).textContent)
+      .toMatch(/^Recalculated from the recorded match data: tank damage is the survivors' recorded damage out of 8,000; damage from other sources is not counted/);
     expect(summary).toMatch(/Different winner from the real score\s*1 of 2/);
     expect(summary).toMatch(/hr1 and hr2 pick different winners\s*1 of 2/);
     expect(summary).toMatch(/Walking 60%, tank 15%, saferoom 25%/);
@@ -292,16 +303,17 @@ describe('AltScoring, rule hr2', () => {
     expect(screen.getByText(/38 points for every 1,000 units of map/).textContent).toMatch(/No part is scaled per map/);
 
     const maps = screen.getByTestId('alt-maps');
-    expect(maps.querySelector('thead')!.textContent).toBe('MapHalvesLengthWalk poolAvg walkingAvg half totalMade saferoom');
+    expect(maps.querySelector('thead')!.textContent).toBe('MapHalvesRecalculatedLengthWalk poolAvg walkingAvg half totalMade saferoom');
     expect(maps.textContent).not.toMatch(/multiplier/i);
     const [garage, apartment] = maps.querySelectorAll('tbody > tr');
-    expect([...garage.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['40', '25983', '987', '512', '802', '35%']);
-    expect([...apartment.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['2', '-', '-', '300', '300', '0%']);
+    expect([...garage.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['40', '30', '25983', '987', '512', '802', '35%']);
+    expect([...apartment.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['2', '0', '-', '-', '300', '300', '0%']);
 
     const rows = container.querySelectorAll('[data-testid="alt-matches"] tbody > tr');
     expect(rows).toHaveLength(2);
     expect([...rows[0].querySelectorAll('td')].slice(3).map((td) => td.textContent)).toEqual(['500 - 640', '1300 - 1100', 'different', '1000 - 1200', 'different']);
-    expect([...rows[1].querySelectorAll('td')].slice(5).map((td) => td.textContent)).toEqual(['incomplete', '60 - 0', '-']);
+    expect([...rows[1].querySelectorAll('td')].slice(5).map((td) => td.textContent)).toEqual(['incomplete (recalculated)', '60 - 0', '-']);
+    expect(rows[0].textContent).not.toMatch(/recalculated/);
 
     fireEvent.click(rows[0]);
     const halves = screen.getByTestId('alt-halves-950');
@@ -314,6 +326,14 @@ describe('AltScoring, rule hr2', () => {
     // A half with no tank split sent.
     expect(old.querySelectorAll('td')[8].textContent).toBe('-');
     expect(screen.getAllByTestId('alt-curve-none')).toHaveLength(2);
+    expect(screen.queryByTestId('alt-recalc-950')).toBeNull();
+    fireEvent.click(rows[0]);
+
+    // A recalculated match says so above its halves; a half with no known map length shows dashes.
+    fireEvent.click(rows[1]);
+    expect(screen.getByTestId('alt-recalc-949').textContent).toMatch(/^Recalculated from the recorded match data/);
+    const unknown = screen.getByTestId('alt-halves-949').querySelector('tbody > tr')!;
+    expect([...unknown.querySelectorAll('td')].slice(4, 11).map((td) => td.textContent)).toEqual(['-', '-', '-', '-', '-', '-', '- map length unknown']);
   });
 
   it('words the mismatch line for hr2', async () => {

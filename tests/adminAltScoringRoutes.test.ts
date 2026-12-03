@@ -62,17 +62,19 @@ describe('GET /api/admin/balance/alt-scoring', () => {
     expect(res.json().matches[0].halves[0]).toMatchObject({ curve, tankOpen: 30, tankClose: 35, total: 380 });
   });
 
-  it('defaults to hr2, which reads only hr2 rows', async () => {
+  it('defaults to hr2, where a server-computed row wins over recalculating the hr1 row', async () => {
     const a = await server();
     const cookies = await authedCookie(a, db, ADMIN);
     db.prepare('UPDATE players SET is_admin = 1 WHERE steamid = ?').run(ADMIN);
     const empty = await a.inject({ method: 'GET', url: URL, cookies });
     expect(empty.statusCode).toBe(200);
-    expect(empty.json()).toEqual({
+    // The fixture's only match has an hr1 row on a map with no known length: listed, recalculated, unavailable.
+    expect(empty.json()).toMatchObject({
       rule: 'hr2',
-      summary: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
-      maps: [], matches: [],
+      summary: { matchesWithData: 0, complete: 0, recalculated: { matchesWithData: 1, complete: 0 } },
+      maps: [],
     });
+    expect(empty.json().matches[0].halves[0]).toMatchObject({ recalculated: null, total: null });
     db.prepare(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
         ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source, map_len, walk_pool, tank_dmg, tank_dmg_pts)
       VALUES (1, 0, 1, 'hr2', 'a', 494, 0, 0, 1, 1, 255, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, 'dump', 25983, 987.35, 0, 0)`).run();
@@ -80,7 +82,7 @@ describe('GET /api/admin/balance/alt-scoring', () => {
       const res = await a.inject({ method: 'GET', url, cookies });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ rule: 'hr2', summary: { matchesWithData: 1, complete: 1, mismatchedHalves: 0 } });
-      expect(res.json().matches[0]).toMatchObject({ altA: 494, hr1A: 350, halves: [{ walk: 494, mapLen: 25983, walkPool: 987.35, hr1Total: 350, mismatch: false }] });
+      expect(res.json().matches[0]).toMatchObject({ altA: 494, hr1A: 350, recalculated: false, halves: [{ recalculated: false, walk: 494, mapLen: 25983, walkPool: 987.35, hr1Total: 350, mismatch: false }] });
     }
   });
 

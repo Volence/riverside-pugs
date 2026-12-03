@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { ALT_MAP_LENGTHS, altMapLength } from '../src/altMapLengths.js';
 import {
   ALT_RULE,
   HR1,
@@ -7,6 +8,8 @@ import {
   fullPoints,
   halfPartsHr2,
   walkPoolHr2,
+  recalcHr2FromHr1,
+  TANK_HEALTH_VS,
   survivorPoints,
   halfParts,
   compareMatch,
@@ -237,5 +240,53 @@ describe('hr2', () => {
     expect(compareMatch(hs, 2, 'b', HR1, HR2_RULE)).toEqual({ altA: 1194, altB: 1169, altWinner: 'a', complete: true, differs: true });
     // The default stays hr1, multipliers applied.
     expect(compareMatch(hs, 2, 'b')).toMatchObject({ altA: 1980, altB: 1500 });
+  });
+});
+
+describe('altMapLength', () => {
+  it('has the 44 stock lengths and reads a mirror as its original', () => {
+    expect(Object.keys(ALT_MAP_LENGTHS)).toHaveLength(44);
+    expect(altMapLength('l4d_vs_airport03_garage')).toBe(25983);
+    expect(altMapLength('L4D_VS_AIRPORT01_GREENHOUSE')).toBe(10362);
+    expect(altMapLength('l4d_vs_mairport03_garage')).toBe(25983);
+    expect(altMapLength('c2m3_coaster')).toBe(34412.1);
+    expect(altMapLength('l4d_vs_madeup01')).toBeNull();
+    expect(altMapLength('')).toBeNull();
+  });
+});
+
+describe('recalcHr2FromHr1', () => {
+  const GARAGE = 25983;
+
+  it('is null without a known length, never the 700 fallback', () => {
+    expect(recalcHr2FromHr1(PERFECT, null, 300, 1, 0)).toBeNull();
+    expect(recalcHr2FromHr1(PERFECT, 0, 300, 1, 0)).toBeNull();
+  });
+
+  it('a paid tank (hr1 tank above 0): damage 100, health exact from the snapshot', () => {
+    const raw: AltRaw = { ...ZERO, ws: 255, ts: 219.3 };
+    expect(recalcHr2FromHr1(raw, GARAGE, 129, 1, 0)).toEqual({
+      ...halfPartsHr2(raw, GARAGE, 1), damageShare: 1, recalculated: true,
+    });
+    expect(recalcHr2FromHr1(raw, GARAGE, 129, 1, 0)).toMatchObject({ walk: 494, tankDmg: 100, tankHealth: 86, tank: 186 });
+  });
+
+  it('an unpaid tank: the survivors\' tank damage over 8000 per tank, at most 1', () => {
+    expect(TANK_HEALTH_VS).toBe(8000);
+    const wipe: AltRaw = { ...ZERO, ws: 255 };
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, 6000)).toMatchObject({ damageShare: 0.75, tankDmg: 75, tankHealth: 0, tank: 75 });
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 2, 6000)).toMatchObject({ damageShare: 0.375, tankDmg: 38 });
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, 9500)).toMatchObject({ damageShare: 1, tankDmg: 100 });
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, 0)).toMatchObject({ damageShare: 0, tankDmg: 0 });
+  });
+
+  it('no tank: 0 for damage whatever the stats say', () => {
+    expect(recalcHr2FromHr1({ ...ZERO, ws: 255 }, GARAGE, 0, 0, 3000)).toMatchObject({ damageShare: 0, tank: 0, walk: 494 });
+  });
+
+  it('door and walking are the rule\'s own, no multiplier', () => {
+    const raw: AltRaw = { ...ZERO, ws: 510, ds: 510 };
+    const e = recalcHr2FromHr1(raw, 10362, 0, 0, 0)!;
+    expect(e).toMatchObject({ walk: 394, door: 500, total: 894, recalculated: true });
   });
 });

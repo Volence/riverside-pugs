@@ -1,6 +1,9 @@
 import { useState } from 'preact/hooks';
 import type { AltReportHalf } from '../../../api';
 
+/** What the chart reads from a half; any rule's report half carries it. */
+type CurveHalf = Pick<AltReportHalf, 'survTeam' | 'half' | 'curve' | 'tankOpen' | 'tankClose'>;
+
 /** Health-run scoring's health curve for one map: team health % (y) against
  *  % of the map covered (x), one line per half in the team's colour (team A
  *  in the win chart's team A colour, team B in its team B colour), gaps where the half
@@ -38,13 +41,13 @@ export function curveSegments(curve: number[]): [number, number][][] {
   return runs;
 }
 
-function teamLabel(h: AltReportHalf): string {
+function teamLabel(h: CurveHalf): string {
   return `Team ${h.survTeam.toUpperCase()} (half ${h.half})`;
 }
 
 /** What the tank band's title says, or null when the half had no tank fight
  *  (or none was recorded). */
-export function tankText(h: AltReportHalf): string | null {
+export function tankText(h: CurveHalf): string | null {
   const open = h.tankOpen ?? -1;
   const close = h.tankClose ?? -1;
   if (open < 0) return null;
@@ -52,7 +55,7 @@ export function tankText(h: AltReportHalf): string | null {
   return `${teamLabel(h)}: tank fight from ${open}% to ${close}% of the map`;
 }
 
-function HalfLine({ h }: { h: AltReportHalf }) {
+function HalfLine({ h }: { h: CurveHalf }) {
   const team = h.survTeam;
   const label = teamLabel(h);
   const curve = h.curve ?? [];
@@ -78,7 +81,7 @@ function HalfLine({ h }: { h: AltReportHalf }) {
   );
 }
 
-function TankMark({ h }: { h: AltReportHalf }) {
+function TankMark({ h }: { h: CurveHalf }) {
   const text = tankText(h);
   if (text === null) return null;
   const team = h.survTeam;
@@ -104,7 +107,7 @@ function TankMark({ h }: { h: AltReportHalf }) {
 }
 
 /** One map's chart. `halves` are that map's halves (one or two). */
-export function AltCurveChart({ map, halves }: { map: string; halves: AltReportHalf[] }) {
+export function AltCurveChart({ map, halves }: { map: string; halves: CurveHalf[] }) {
   const withCurve = halves.filter((h) => Array.isArray(h.curve) && h.curve.length > 0);
   if (withCurve.length === 0) {
     return <p class="muted" data-testid="alt-curve-none">No curve recorded for {map}.</p>;

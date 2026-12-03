@@ -24,7 +24,7 @@ function tankEnd(h: Pick<AltReportHalf, 'tankPct' | 'tankBy'>): string {
 }
 
 /** The match's halves grouped by map (round ordinal), in play order. */
-function byMap<H extends AltReportHalf>(halves: H[]): { ordinal: number; map: string; halves: H[] }[] {
+function byMap<H extends { ordinal: number; map: string }>(halves: H[]): { ordinal: number; map: string; halves: H[] }[] {
   const out: { ordinal: number; map: string; halves: H[] }[] = [];
   for (const h of halves) {
     const last = out[out.length - 1];
@@ -218,6 +218,8 @@ function Hr1Report() {
   );
 }
 
+const dash = (n: number | null): string | number => (n === null ? '-' : n);
+
 function tankSplit(h: AltReportHalfHr2): string {
   if (h.tankDmgPts === null || h.tankHealthPts === null) return '-';
   return `${h.tankDmgPts} damage + ${h.tankHealthPts} health`;
@@ -226,6 +228,7 @@ function tankSplit(h: AltReportHalfHr2): string {
 function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
   return (
     <div class="stack">
+      {m.recalculated && <p class="muted" data-testid={`alt-recalc-${m.id}`}>{RECALC_NOTE}</p>}
       <div class="table-wrap">
         <table class="admin-table admin-table--fit" data-testid={`alt-halves-${m.id}`}>
           <thead>
@@ -250,13 +253,15 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                 <td class="num">{h.real === null ? '-' : h.real}</td>
                 <td class="num">{h.mapLen === null ? '-' : Math.round(h.mapLen)}</td>
                 <td class="num">{h.walkPool === null ? '-' : Math.round(h.walkPool)}</td>
-                <td class="num">{h.walk}</td>
-                <td class="num">{h.tank}</td>
+                <td class="num">{dash(h.walk)}</td>
+                <td class="num">{dash(h.tank)}</td>
                 <td>{tankSplit(h)}</td>
-                <td class="num">{h.door}</td>
+                <td class="num">{dash(h.door)}</td>
                 <td class="num">
-                  {h.total}
+                  {dash(h.total)}
                   {h.mismatch && <span class="error"> mismatch</span>}
+                  {h.recalculated === true && <span class="muted"> recalculated</span>}
+                  {h.recalculated === null && <span class="muted"> map length unknown</span>}
                 </td>
                 <td class="num">{h.hr1Total}</td>
                 <td>{tankEnd(h)}</td>
@@ -270,6 +275,8 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
     </div>
   );
 }
+
+const RECALC_NOTE = 'Recalculated from the recorded match data: tank damage is the survivors\' recorded damage out of 8,000; damage from other sources is not counted. A half on a map with no known length cannot be recalculated.';
 
 /** hr1 against hr2 for one match: same or different winner, or a dash when incomplete. */
 function rulesMark(m: AltReportMatchHr2): string {
@@ -285,7 +292,8 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
   if (error) return <Empty>Could not load the alt scoring report.</Empty>;
   if (!data) return <p class="muted">Loading...</p>;
   const { summary, maps, matches } = data;
-  if (summary.matchesWithData === 0) {
+  const rc = summary.recalculated;
+  if (summary.matchesWithData === 0 && rc.matchesWithData === 0) {
     return (
       <div class="stack" data-testid="alt-hr2-empty">
         <Empty>No match has reported hr2 scores yet. They start once the servers run the hr2 scoring plugin.</Empty>
@@ -313,11 +321,22 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
       </p>
       <table class="admin-table admin-table--fit" data-testid="alt-summary">
         <tbody>
-          <tr><th>Matches with data</th><td class="num">{summary.matchesWithData}</td></tr>
+          <tr><th>Matches computed by the servers</th><td class="num">{summary.matchesWithData}</td></tr>
           <tr><th>Complete matches counted</th><td class="num">{summary.complete}</td></tr>
           <tr><th>Different winner from the real score</th><td class="num">{summary.differentWinner} of {summary.complete}</td></tr>
           <tr><th>hr1 and hr2 pick different winners</th><td class="num">{summary.rulesDiffer} of {summary.complete}</td></tr>
           <tr><th>Share of points</th><td>Walking {pct(share.walk)}, tank {pct(share.tank)}, saferoom {pct(share.door)}</td></tr>
+        </tbody>
+      </table>
+      <h3>Recalculated from the recorded match data</h3>
+      <p class="muted">{RECALC_NOTE} These matches were played before the servers computed hr2, and are counted here apart from the ones above.</p>
+      <table class="admin-table admin-table--fit" data-testid="alt-summary-recalc">
+        <tbody>
+          <tr><th>Matches with data</th><td class="num">{rc.matchesWithData}</td></tr>
+          <tr><th>Complete matches counted</th><td class="num">{rc.complete}</td></tr>
+          <tr><th>Different winner from the real score</th><td class="num">{rc.differentWinner} of {rc.complete}</td></tr>
+          <tr><th>hr1 and hr2 pick different winners</th><td class="num">{rc.rulesDiffer} of {rc.complete}</td></tr>
+          <tr><th>Share of points</th><td>Walking {pct(rc.share.walk)}, tank {pct(rc.share.tank)}, saferoom {pct(rc.share.door)}</td></tr>
         </tbody>
       </table>
       {summary.mismatchedHalves > 0 && (
@@ -332,14 +351,15 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
       <h3>Walking by map</h3>
       <p class="muted">
         Each map's length as the game reports it and the walking points it is worth, then, over halves in counted
-        matches, the average walking earned, the average half total and how often at least one survivor made the
+        matches (computed by the servers or recalculated), the average walking earned, the average half total and how often at least one survivor made the
         saferoom.
       </p>
       <div class="table-wrap">
         <table class="admin-table admin-table--fit" data-testid="alt-maps">
           <thead>
             <tr>
-              <th>Map</th><th class="num">Halves</th><th class="num">Length</th><th class="num">Walk pool</th>
+              <th>Map</th><th class="num">Halves</th><th class="num" title="Halves recalculated from the recorded match data">Recalculated</th>
+              <th class="num">Length</th><th class="num">Walk pool</th>
               <th class="num">Avg walking</th><th class="num">Avg half total</th><th class="num">Made saferoom</th>
             </tr>
           </thead>
@@ -348,6 +368,7 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
               <tr key={r.map}>
                 <td>{mapName(r.map)} <span class="muted">{r.map}</span></td>
                 <td class="num">{r.halves}</td>
+                <td class="num">{r.recalculatedHalves}</td>
                 <td class="num">{r.mapLen === null ? '-' : Math.round(r.mapLen)}</td>
                 <td class="num">{r.walkPool === null ? '-' : Math.round(r.walkPool)}</td>
                 <td class="num">{Math.round(r.avgWalk)}</td>
@@ -394,6 +415,7 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
                   <td>
                     {winnerMark(m)}
                     {m.complete && !m.counted && <span class="muted"> (not counted)</span>}
+                    {m.recalculated && <span class="muted"> (recalculated)</span>}
                   </td>
                   <td class="num">{m.hr1A} - {m.hr1B}</td>
                   <td>{rulesMark(m)}</td>
@@ -407,7 +429,8 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
         </table>
       </div>
       <p class="muted">
-        Winner compares hr2 with the real score; hr1 vs hr2 compares the two rules. Incomplete: some halves of the match
+        Winner compares hr2 with the real score; hr1 vs hr2 compares the two rules. Recalculated: played before the
+        servers computed hr2, worked out from the recorded match data. Incomplete: some halves of the match
         have a real score but no alt score (for example a forfeit, or a server that was not running the new scoring
         yet), so it is left out of the totals above. Not counted: not a ranked PUG, voided, or not finished yet.
       </p>

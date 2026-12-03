@@ -191,3 +191,38 @@ export function compareMatch(
   const differs = complete && realWinner !== null ? altWinner !== realWinner : null;
   return { altA, altB, altWinner, complete, differs };
 }
+
+/** A versus tank's health on our servers: `sm_cvar z_tank_health 8000` in the
+ *  deploy repo's overrides/left4dead/cfg/riverside/shared.cfg (line 477), and
+ *  the survivors' recorded damage on 430 killed tanks is 7995 to 8009
+ *  (quartiles), median 8001. Used only to work out hr2's tank damage share for
+ *  halves recorded under hr1, which never sent it. */
+export const TANK_HEALTH_VS = 8000;
+
+export interface AltPartsHr2Recalc extends AltPartsHr2 {
+  damageShare: number;
+  recalculated: true;
+}
+
+/**
+ * hr2 recalculated for a half recorded under hr1 (2026-11-18 until the hr2 plugins), which
+ * carried the raw components but no map length and no tank damage share.
+ * Walking and door are exact once the length is known; null without one
+ * (never the 700 fallback, which would pass a guess off as the rule). The
+ * tank health part is exact from the raw snapshot. The damage part is 100 when
+ * hr1 paid the tank (its stored tank above 0); otherwise the survivors' summed
+ * tank_damage over TANK_HEALTH_VS per tank, at most 1, and 0 with no tank.
+ */
+export function recalcHr2FromHr1(
+  raw: AltRaw,
+  mapLen: number | null,
+  hr1Tank: number,
+  tanks: number,
+  survivorTankDamage: number,
+): AltPartsHr2Recalc | null {
+  if (mapLen === null || !(mapLen > 0)) return null;
+  const damageShare = hr1Tank > 0
+    ? 1
+    : tanks <= 0 ? 0 : Math.min(1, Math.max(0, survivorTankDamage) / (TANK_HEALTH_VS * Math.max(1, tanks)));
+  return { ...halfPartsHr2(raw, mapLen, damageShare), damageShare, recalculated: true };
+}
