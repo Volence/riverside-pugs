@@ -3,7 +3,7 @@ import type { LiveHudLine, TankDone, WitchDone } from './cast/liveHud.js';
 import { steamId64Of } from './steamId.js';
 import { MAX_HOLDS, MAX_TICKRATE, MIN_TICKRATE, burstMaxTicks, decodeIntervals, rateOf, ticksAtMost } from './inputStats.js';
 import { eventExtrasOf, parseDataFeedLine, type DataFeedEvent } from './dataFeedParse.js';
-import type { AltRaw } from './altScore.js';
+import { HR2, hrConfigToken, parseHrConfig, type AltRaw } from './altScore.js';
 
 const TOKEN_RE = /^[0-9a-f]{32}$/;
 
@@ -159,6 +159,20 @@ export interface AltRoundFields {
   walkPool?: number | null;
   tankDmg?: number | null;
   tankDmgPts?: number | null;
+  /** Hold finales (pug-match 0.3.54 with an l4dscores that has
+   *  Score_GetAltHold): the horde ground in units inside `len=` (`hold=`, 0 off
+   *  a hold finale), so the map's own length is mapLen - holdUnits. Null when
+   *  malformed or larger than len=; absent (undefined) when the line has no
+   *  hold=. */
+  holdUnits?: number | null;
+  /** The hr2 rule numbers the half was scored with (pug-match 0.3.54 with an
+   *  l4dscores that has Score_GetHrConfig), normalized by hrConfigToken; null
+   *  when absent or malformed. cfgBad is true when a `cfg=` was sent but
+   *  failed validation (11 finite numbers, each inside its bound), so the half
+   *  is read with the defaults and the admin page flags it. Both absent
+   *  (undefined) when the line has no cfg=. */
+  cfg?: string | null;
+  cfgBad?: boolean;
 }
 
 export type LogEvent =
@@ -688,13 +702,23 @@ export function parseAltFields(kv: Record<string, string>): AltRoundFields | nul
   // Optional, newer fields: a bad one is dropped alone, never the line.
   const tankAt = parseAltTankAt(kv.tankat);
   const tdp = intOf(kv.tdp);
+  const mapLen = altRange(kv.len, 0, Infinity);
+  const holdUnits = altRange(kv.hold, 0, mapLen ?? Infinity);
+  const cfgParsed = parseHrConfig(kv.cfg);
+  const rules = cfgParsed ?? HR2;
   return {
     map: kv.map, half: half as 1 | 2, surv, rule: kv.rule!, walk, tank, door,
     walkMult: wm / 100, doorMult: dm / 100, raw, tankPct, tankBy, tanks, survivorsIn,
     curve: parseAltCurve(kv.curve), tankOpen: tankAt?.open ?? null, tankClose: tankAt?.close ?? null,
-    // The plugin caps the walking pool at 1100 and the tank damage at 100.
-    mapLen: altRange(kv.len, 0, Infinity), walkPool: altRange(kv.wp, 0, 1100), tankDmg: altRange(kv.td, 0, 1),
-    tankDmgPts: tdp !== null && tdp >= 0 && tdp <= 100 ? tdp : null,
+    // The plugin caps the walking pool at the walk cap (the fallback with no
+    // length) and the tank damage points at the damage part: 1100 and 100 by
+    // default, the half's own settings when it sent cfg= (0.3.54).
+    mapLen, walkPool: altRange(kv.wp, 0, Math.max(rules.walkCap, rules.walkFallback)), tankDmg: altRange(kv.td, 0, 1),
+    tankDmgPts: tdp !== null && tdp >= 0 && tdp <= Math.round(rules.tankDmgPool) ? tdp : null,
+    // 0.3.54's fields are set only when the line carries them, so a record
+    // from an older server is exactly what it was before.
+    ...(kv.hold !== undefined ? { holdUnits } : {}),
+    ...(kv.cfg !== undefined ? { cfg: cfgParsed === null ? null : hrConfigToken(cfgParsed), cfgBad: cfgParsed === null } : {}),
   };
 }
 

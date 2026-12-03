@@ -3369,6 +3369,15 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'match_round_alt', 'walk_pool', 'REAL');
   ensureColumn(db, 'match_round_alt', 'tank_dmg', 'REAL');
   ensureColumn(db, 'match_round_alt', 'tank_dmg_pts', 'INTEGER');
+  // Hold finales and settings (pug-match 0.3.54): the horde ground in units
+  // inside map_len (hold=, 0 off a hold finale; the map's own length is
+  // map_len - hold_units), the hr2 rule numbers the half was scored with as
+  // the normalized cfg= token (src/altScore.ts parseHrConfig), and 1 when a
+  // cfg= was sent but failed validation (the half is then read with the
+  // defaults). All NULL on rows from servers that do not send them.
+  ensureColumn(db, 'match_round_alt', 'hold_units', 'REAL');
+  ensureColumn(db, 'match_round_alt', 'cfg', 'TEXT');
+  ensureColumn(db, 'match_round_alt', 'cfg_bad', 'INTEGER');
   // The latest server-reported length per map (latestReportedLengths) walks
   // one rule's rows newest first.
   db.exec('CREATE INDEX IF NOT EXISTS idx_match_round_alt_rule ON match_round_alt (rule, match_id)');

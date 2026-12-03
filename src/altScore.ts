@@ -108,13 +108,118 @@ export const HR2 = {
   tankDmgPool: 100,
   tankHealthPool: 200,
   doorPool: 500,
+  /** Hold finales: walking points per horde section, and the seconds in the
+   *  horde stage that cover one. */
+  holdPoints: 250,
+  holdSecs: 75,
 } as const;
 
+/** hr2's eleven rule numbers, the l4dscores settings l4d_score_hr_*. A server
+ *  sends the set a half was scored with as ALT_ROUND `cfg=` (pug-match 0.3.54);
+ *  HR2 above is the built-in default set. Fixed and not settings: team size 4,
+ *  solid max 100, a revive store of 60. */
+export interface HrConfig {
+  walkRate: number;
+  walkCap: number;
+  walkFallback: number;
+  tankDmgPool: number;
+  tankHealthPool: number;
+  doorPool: number;
+  /** temp_weight: what a point of temp health (and held pills) is worth. */
+  pills: number;
+  /** revive_weight. */
+  revives: number;
+  /** pills_value: the temp health held pills count as. */
+  pillStore: number;
+  holdPoints: number;
+  holdSecs: number;
+}
+
+/** The wire order of `cfg=`, fixed forever (a new setting goes at the end),
+ *  with each value's bounds: the l4dscores cvar bounds. */
+export const HR_CONFIG_ORDER: readonly { key: keyof HrConfig; min: number; max: number }[] = [
+  { key: 'walkRate', min: 1, max: 200 },
+  { key: 'walkCap', min: 0, max: 5000 },
+  { key: 'walkFallback', min: 0, max: 5000 },
+  { key: 'tankDmgPool', min: 0, max: 1000 },
+  { key: 'tankHealthPool', min: 0, max: 1000 },
+  { key: 'doorPool', min: 0, max: 2000 },
+  { key: 'pills', min: 0, max: 1 },
+  { key: 'revives', min: 0, max: 1 },
+  { key: 'pillStore', min: 0, max: 200 },
+  { key: 'holdPoints', min: 0, max: 2000 },
+  { key: 'holdSecs', min: 1, max: 600 },
+];
+
+/** The built-in set as an HrConfig (no extra keys). */
+export const HR_CONFIG_DEFAULT: Readonly<HrConfig> = Object.freeze(
+  Object.fromEntries(HR_CONFIG_ORDER.map(({ key }) => [key, HR2[key]])) as unknown as HrConfig,
+);
+
+/** The longest `cfg=` value accepted (l4dscores sends at most 98). */
+export const HR_CONFIG_TOKEN_MAX = 120;
+
+/** A `cfg=` token as a rule set: exactly 11 comma separated finite numbers,
+ *  each inside its bound. Null for anything else (the caller then uses the
+ *  defaults and may flag it). */
+export function parseHrConfig(token: string | null | undefined): HrConfig | null {
+  if (typeof token !== 'string' || token.length === 0 || token.length > HR_CONFIG_TOKEN_MAX) return null;
+  const parts = token.split(',');
+  if (parts.length !== HR_CONFIG_ORDER.length) return null;
+  const out = {} as HrConfig;
+  for (let i = 0; i < parts.length; i++) {
+    if (!/^-?\d+(\.\d+)?$/.test(parts[i])) return null;
+    const v = Number(parts[i]);
+    const { key, min, max } = HR_CONFIG_ORDER[i];
+    if (!Number.isFinite(v) || v < min || v > max) return null;
+    out[key] = v;
+  }
+  return out;
+}
+
+/** A rule set as the plugin writes it: up to 3 decimals, trailing zeros
+ *  dropped, comma separated in wire order. Two sets are the same rules
+ *  exactly when their tokens are equal. */
+export function hrConfigToken(cfg: HrConfig): string {
+  return HR_CONFIG_ORDER.map(({ key }) => String(Number(cfg[key].toFixed(3)))).join(',');
+}
+
+/** The default token, "38,1100,700,100,200,500,0.25,0.25,50,250,75". */
+export const HR_CONFIG_DEFAULT_TOKEN = hrConfigToken(HR_CONFIG_DEFAULT);
+
+/** Just the eleven numbers of a set (drops HR2's fixed extras), for payloads. */
+export function hrConfigOf(cfg: HrConfig): HrConfig {
+  return Object.fromEntries(HR_CONFIG_ORDER.map(({ key }) => [key, cfg[key]])) as unknown as HrConfig;
+}
+
+/** A fresh survivor's points under a set: 127.5 by default. */
+export function fullPointsHr2(cfg: HrConfig = HR2): number {
+  return fullPoints({ pills: cfg.pills, revives: cfg.revives, pillStore: cfg.pillStore, reviveStore: HR2.reviveStore });
+}
+
 /** The walking pool for a map length, unrounded as the plugin keeps it.
- *  0, a negative or a missing length means no valid reading: the fallback. */
-export function walkPoolHr2(mapLen: number | null | undefined): number {
-  if (mapLen === null || mapLen === undefined || !(mapLen > 0)) return HR2.walkFallback;
-  return Math.min(HR2.walkCap, (HR2.walkRate * mapLen) / 1000);
+ *  0, a negative or a missing length means no valid reading: the fallback.
+ *  On a hold finale the length is the effective one (the map's own plus the
+ *  horde ground, ALT_ROUND len=). */
+export function walkPoolHr2(mapLen: number | null | undefined, cfg: HrConfig = HR2): number {
+  if (mapLen === null || mapLen === undefined || !(mapLen > 0)) return cfg.walkFallback;
+  return Math.min(cfg.walkCap, (cfg.walkRate * mapLen) / 1000);
+}
+
+/** The walking points a hold finale's horde ground is worth (before the cap):
+ *  holdUnits x rate / 1000, 250 per horde section by default. */
+export function holdPointsOf(holdUnits: number | null | undefined, cfg: HrConfig = HR2): number {
+  if (holdUnits === null || holdUnits === undefined || !(holdUnits > 0)) return 0;
+  return (cfg.walkRate * holdUnits) / 1000;
+}
+
+/** The most each part of a half can pay under a set: the walking pool
+ *  (rounded), the tank (damage + health) and the door. */
+export function halfMaximaHr2(mapLen: number | null | undefined, cfg: HrConfig = HR2): { walk: number; tank: number; door: number; total: number } {
+  const walk = Math.round(walkPoolHr2(mapLen, cfg));
+  const tank = Math.round(cfg.tankDmgPool + cfg.tankHealthPool);
+  const door = Math.round(cfg.doorPool);
+  return { walk, tank, door, total: walk + tank + door };
 }
 
 export interface AltPartsHr2 {
@@ -130,17 +235,22 @@ export interface AltPartsHr2 {
 /** A half's parts under hr2. Each of walk, tankDmg, tankHealth and door is
  *  rounded on its own (as the plugin prints them, so they add up), tank is
  *  tankDmg + tankHealth and total the sum of the three parts. damageShare is
- *  clamped to 0..1; a missing one counts 0. No map multiplier is taken. */
-export function halfPartsHr2(raw: AltRaw, mapLen: number | null | undefined, damageShare: number | null | undefined): AltPartsHr2 {
-  const full = fullPoints(HR2);
-  const walkPool = walkPoolHr2(mapLen);
-  const walk = Math.round(((walkPool / HR2.teamSize) * (raw.ws + HR2.pills * raw.wt + HR2.revives * raw.wr)) / full);
+ *  clamped to 0..1; a missing one counts 0. No map multiplier is taken.
+ *  `cfg` is the set the half was scored with (its ALT_ROUND cfg=), the
+ *  built-in defaults when it sent none. */
+export function halfPartsHr2(
+  raw: AltRaw, mapLen: number | null | undefined, damageShare: number | null | undefined, cfg: HrConfig = HR2,
+): AltPartsHr2 {
+  const full = fullPointsHr2(cfg);
+  const team = HR2.teamSize;
+  const walkPool = walkPoolHr2(mapLen, cfg);
+  const walk = Math.round(((walkPool / team) * (raw.ws + cfg.pills * raw.wt + cfg.revives * raw.wr)) / full);
   const share = damageShare === null || damageShare === undefined || !(damageShare > 0) ? 0 : Math.min(1, damageShare);
-  const tankDmg = Math.round(HR2.tankDmgPool * share);
+  const tankDmg = Math.round(cfg.tankDmgPool * share);
   const tankHealth = Math.round(
-    (HR2.tankHealthPool * (raw.ts + HR2.pills * raw.tt + HR2.revives * raw.tr)) / (HR2.teamSize * full),
+    (cfg.tankHealthPool * (raw.ts + cfg.pills * raw.tt + cfg.revives * raw.tr)) / (team * full),
   );
-  const door = Math.round(((HR2.doorPool / HR2.teamSize) * (raw.ds + HR2.pills * raw.dt + HR2.revives * raw.dr)) / full);
+  const door = Math.round(((cfg.doorPool / team) * (raw.ds + cfg.pills * raw.dt + cfg.revives * raw.dr)) / full);
   const tank = tankDmg + tankHealth;
   return { walk, tankDmg, tankHealth, tank, door, total: walk + tank + door, walkPool };
 }
