@@ -7,7 +7,9 @@ const part = (n: number | null): string => (n === null ? '-' : num(n));
 
 function tankCell(h: PublicHealthRunHalf): string {
   if (h.tank === null) return '-';
-  if (h.tankDamage === null || h.tankHealth === null) return num(h.tank);
+  if (!h.hadTank && h.tank === 0) return '0 (no tank)';
+  // A tank that came and paid nothing: a bare 0, not "0 damage + 0 health".
+  if (h.tank === 0 || h.tankDamage === null || h.tankHealth === null) return num(h.tank);
   return `${num(h.tank)} (${h.tankDamage} damage + ${h.tankHealth} health)`;
 }
 

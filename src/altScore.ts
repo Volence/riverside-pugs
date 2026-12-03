@@ -212,17 +212,24 @@ export interface AltPartsHr2Recalc extends AltPartsHr2 {
  * tank health part is exact from the raw snapshot. The damage part is 100 when
  * hr1 paid the tank (its stored tank above 0); otherwise the survivors' summed
  * tank_damage over TANK_HEALTH_VS per tank, at most 1, and 0 with no tank.
+ * `survivorTankDamage` is null when the half has no tank_damage rows at all
+ * (a lost ROUND_STAT datagram); with an unpaid tank that makes the half null.
  */
 export function recalcHr2FromHr1(
   raw: AltRaw,
   mapLen: number | null,
   hr1Tank: number,
   tanks: number,
-  survivorTankDamage: number,
+  survivorTankDamage: number | null,
 ): AltPartsHr2Recalc | null {
   if (mapLen === null || !(mapLen > 0)) return null;
-  const damageShare = hr1Tank > 0
+  // Paid means hr1's stored tank above 0. A tank paid at near-zero team health
+  // rounds to 0 and is read as unpaid, so it falls back to the damage stats.
+  const paid = hr1Tank > 0;
+  // An unpaid tank with no damage reading at all is unknown, not 0.
+  if (!paid && tanks > 0 && survivorTankDamage === null) return null;
+  const damageShare = paid
     ? 1
-    : tanks <= 0 ? 0 : Math.min(1, Math.max(0, survivorTankDamage) / (TANK_HEALTH_VS * Math.max(1, tanks)));
+    : tanks <= 0 ? 0 : Math.min(1, Math.max(0, survivorTankDamage ?? 0) / (TANK_HEALTH_VS * Math.max(1, tanks)));
   return { ...halfPartsHr2(raw, mapLen, damageShare), damageShare, recalculated: true };
 }

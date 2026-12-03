@@ -671,9 +671,11 @@ export interface PublicHealthRunHalf {
   tank: number | null;
   door: number | null;
   total: number | null;
-  /** The tank split where known: points for damage and for team health. */
+  /** The tank split where known: points for damage and for team health (never below 0). */
   tankDamage: number | null;
   tankHealth: number | null;
+  /** A tank spawned in this half. */
+  hadTank: boolean;
   survivorsIn: number;
   /** Recalculated from the recorded match data rather than computed by the server. */
   recalculated: boolean;
@@ -684,7 +686,7 @@ export interface PublicHealthRun {
   complete: boolean;
   totalA: number;
   totalB: number;
-  /** Complete, and the test totals do not favour the team that won. */
+  /** Complete, not forfeited, and the test totals strictly favour the team that did not win. */
   otherWinner: boolean;
   maps: { ordinal: number; map: string; halves: PublicHealthRunHalf[] }[];
 }

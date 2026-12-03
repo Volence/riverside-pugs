@@ -270,7 +270,10 @@ recorded data.
   recalculated matches in `summary.recalculated`, never mixed into one number. Mismatch checks apply to
   server-computed rows only. The per-map table counts both, with `recalculatedHalves` per map. The page says
   "Recalculated from the recorded match data: tank damage is the survivors' recorded damage out of 8,000; damage
-  from other sources is not counted."
+  from other sources is not counted." A half whose tank came and was not paid, with no `tank_damage` rows at all
+  (a lost ROUND_STAT datagram; the dump does not carry the stat), is unavailable like an unknown length, not 0; a
+  half with some rows uses them as they are. "Paid" stays hr1's stored tank above 0, so a tank paid at near-zero
+  health that rounded to 0 falls back to the damage stats.
 
 ### Public match view (as built)
 
@@ -283,23 +286,27 @@ unaffected). It carries no mismatch flag, raw component, rule name, length or cu
 
 ```
 healthRun: { recalculated, complete, totalA, totalB, otherWinner,
-  maps: [{ ordinal, map, halves: [{ half, team, walk, tank, door, total, tankDamage, tankHealth, survivorsIn,
-                                    recalculated }] }] }
+  maps: [{ ordinal, map, halves: [{ half, team, walk, tank, door, total, tankDamage, tankHealth, hadTank,
+                                    survivorsIn, recalculated }] }] }
 ```
 
 The panel says it is a test and the real score decided the match (linking `/scoring`), says "Recalculated from the
 recorded match data." when any half is, and gives the totals in one neutral line ("Under the test scoring the
-totals would be Team A 2,306 / Team B 2,335."), adding "That puts Team B ahead." only when the test scoring favours
-the team that did not win. Per half: walking, tank (with "100 damage + 86 health" where the split is known),
+totals would be Team A 2,306 / Team B 2,335."), adding "That puts Team B ahead." only when the test totals strictly favour
+the team that did not win (never on a tie, a real draw or a forfeit). Per half: walking, tank ("100 damage + 86
+health" where the split is known, "0 (no tank)" with no tank, a bare 0 for a tank that paid nothing; the health
+part is never shown below 0),
 saferoom, total and survivors in. A half with no length shows dashes and the totals are marked partial.
 
 ### Recent matches on /scoring (as built)
 
 `GET /api/scoring/recent` (`src/routes/scoringRecent.ts`, public) returns the 10 newest matches that are completed,
-unvoided ranked PUGs, visible to a signed-out viewer (`visibleMatchesSql` for an anonymous viewer, the public match
+unvoided, unforfeited ranked PUGs, visible to a signed-out viewer (`visibleMatchesSql` for an anonymous viewer, the public match
 list's predicate, so the list is the same for everyone), and whose every half has a test score:
 `{ matches: [{ id, endedAt, campaign, realA, realB, testA, testB, otherAhead }] }`. It looks at the 40 newest
-candidates at most and is cached for 60 seconds. The /scoring page shows them after "See it in game" as "Recent
+candidates at most, reading their rows in one keyed lookup per table, and is cached for 60 seconds (an empty or
+failed list for 10). The match page and this list read by match id only (primary key searches), so their cost does
+not grow with the number of matches stored. The /scoring page shows them after "See it in game" as "Recent
 matches under this scoring": date, campaign (linking the match page), real score, test score and a `*` when the test
 scoring had the other team ahead. Empty: "No matches yet." A failed load shows only in that section.
 

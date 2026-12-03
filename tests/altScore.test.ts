@@ -280,6 +280,14 @@ describe('recalcHr2FromHr1', () => {
     expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, 0)).toMatchObject({ damageShare: 0, tankDmg: 0 });
   });
 
+  it('an unpaid tank with no damage reading at all is unknown (null); a paid tank or no tank needs none', () => {
+    const wipe: AltRaw = { ...ZERO, ws: 255 };
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, null)).toBeNull();
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 1, 0)).toMatchObject({ tankDmg: 0, walk: 494 });
+    expect(recalcHr2FromHr1({ ...wipe, ts: 219.3 }, GARAGE, 129, 1, null)).toMatchObject({ tankDmg: 100, tankHealth: 86 });
+    expect(recalcHr2FromHr1(wipe, GARAGE, 0, 0, null)).toMatchObject({ tankDmg: 0, walk: 494 });
+  });
+
   it('no tank: 0 for damage whatever the stats say', () => {
     expect(recalcHr2FromHr1({ ...ZERO, ws: 255 }, GARAGE, 0, 0, 3000)).toMatchObject({ damageShare: 0, tank: 0, walk: 494 });
   });

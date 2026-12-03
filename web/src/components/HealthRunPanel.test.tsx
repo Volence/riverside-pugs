@@ -10,8 +10,8 @@ const hr: PublicHealthRun = {
   recalculated: false, complete: true, totalA: 2306, totalB: 1975, otherWinner: false,
   maps: [{
     ordinal: 0, map: 'l4d_vs_airport03_garage', halves: [
-      { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, survivorsIn: 3, recalculated: false },
-      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: null, tankHealth: null, survivorsIn: 0, recalculated: false },
+      { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: false },
+      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: null, tankHealth: null, hadTank: true, survivorsIn: 0, recalculated: false },
     ],
   }],
 };
@@ -45,12 +45,25 @@ describe('HealthRunPanel', () => {
     render(<HealthRunPanel hr={{
       ...hr, recalculated: true, complete: false,
       maps: [...hr.maps, { ordinal: 1, map: 'l4d_custom_nowhere', halves: [
-        { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, survivorsIn: 0, recalculated: true },
+        { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, hadTank: false, survivorsIn: 0, recalculated: true },
       ] }],
     }} names={names} />);
     expect(screen.getByTestId('healthrun-recalc').textContent).toBe('Recalculated from the recorded match data.');
     expect(screen.getByTestId('healthrun-totals').textContent).toMatch(/Some halves have no test score, so these totals are partial\./);
     const last = [...screen.getByTestId('healthrun-table').querySelectorAll('tbody > tr')].at(-1)!;
     expect([...last.querySelectorAll('td')].slice(2, 6).map((td) => td.textContent)).toEqual(['-', '-', '-', '-']);
+  });
+});
+
+describe('HealthRunPanel tank cell', () => {
+  it('no tank: 0 (no tank); a tank that paid nothing: 0; otherwise the split', () => {
+    const half = (o: Partial<PublicHealthRun['maps'][0]['halves'][0]>) => ({
+      half: 1, team: 'a' as const, walk: 0, tank: 0, door: 0, total: 0, tankDamage: 0, tankHealth: 0, hadTank: false, survivorsIn: 0, recalculated: false, ...o,
+    });
+    render(<HealthRunPanel hr={{ ...hr, maps: [{ ordinal: 0, map: 'm', halves: [
+      half({}), half({ half: 2, team: 'b', hadTank: true }), half({ half: 1, hadTank: true, tank: 75, tankDamage: 75, tankHealth: 0, total: 75 }),
+    ] }] }} names={names} />);
+    const cells = [...screen.getByTestId('healthrun-table').querySelectorAll('tbody > tr')].map((r) => r.querySelectorAll('td')[3].textContent);
+    expect(cells).toEqual(['0 (no tank)', '0', '75 (75 damage + 0 health)']);
   });
 });

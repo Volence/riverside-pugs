@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { DB } from '../db.js';
 import { completedPug } from '../matchKinds.js';
 import { viewerFor, visibleMatchesSql } from '../matchVisibility.js';
-import { publicHealthRun } from '../altScoringReport.js';
+import { publicHealthRuns } from '../altScoringReport.js';
 
 export interface ScoringRecentMatch {
   id: number;
@@ -22,28 +22,34 @@ export const SCORING_RECENT_LIMIT = 10;
 /** How many of the newest candidates are looked at to find them; a match
  *  whose test score is incomplete is skipped, and this bounds the work. */
 const CANDIDATES = 40;
-/** The list is the same for everyone, so it is kept this long. */
+/** The list is the same for everyone, so it is kept this long; an empty list
+ *  or a failed build only briefly, so a new or fixed one shows soon and a
+ *  failing build is not retried on every request. */
 const CACHE_MS = 60_000;
+const CACHE_EMPTY_MS = 10_000;
 
-const cache = new WeakMap<DB, { at: number; matches: ScoringRecentMatch[] }>();
+const cache = new WeakMap<DB, { until: number; matches: ScoringRecentMatch[] }>();
 
-/** The newest completed, unvoided ranked PUGs any visitor may see (the
- *  public match list's own predicate, for a signed-out viewer) whose every
- *  half has a test score, server computed or recalculated. Only numbers the
- *  match page already shows publicly. */
+/** The newest completed, unvoided, unforfeited ranked PUGs any visitor may
+ *  see (the public match list's own predicate, for a signed-out viewer) whose
+ *  every half has a test score, server computed or recalculated. Only numbers
+ *  the match page already shows publicly. The candidates are walked newest
+ *  first by id and their rows read in one keyed lookup per table, so the
+ *  cost does not grow with the number of matches stored. */
 export function scoringRecent(db: DB): ScoringRecentMatch[] {
   const vis = visibleMatchesSql(viewerFor(db, null), 'm');
   const rows = db.prepare(
     `SELECT m.id, m.ended_at AS endedAt, m.campaign, m.team_a_score AS realA, m.team_b_score AS realB
      FROM matches m
-     WHERE ${completedPug('m')} AND m.voided_at IS NULL AND ${vis.sql}
-       AND m.id IN (SELECT match_id FROM match_round_alt)
+     WHERE ${completedPug('m')} AND m.voided_at IS NULL AND m.forfeit_team IS NULL AND ${vis.sql}
+       AND EXISTS (SELECT 1 FROM match_round_alt a WHERE a.match_id = m.id)
      ORDER BY m.id DESC LIMIT ?`,
   ).all(...vis.params, CANDIDATES) as { id: number; endedAt: string | null; campaign: string; realA: number; realB: number }[];
+  const runs = publicHealthRuns(db, rows.map((r) => r.id));
   const out: ScoringRecentMatch[] = [];
   for (const r of rows) {
     if (out.length >= SCORING_RECENT_LIMIT) break;
-    const hr = publicHealthRun(db, r.id);
+    const hr = runs.get(r.id);
     if (!hr || !hr.complete) continue;
     out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead: hr.otherWinner });
   }
@@ -55,15 +61,15 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
   const { db } = opts;
   app.get('/api/scoring/recent', async (req) => {
     const hit = cache.get(db);
-    if (hit && Date.now() - hit.at < CACHE_MS) return { matches: hit.matches };
+    if (hit && Date.now() < hit.until) return { matches: hit.matches };
+    let matches: ScoringRecentMatch[] = [];
     try {
-      const matches = scoringRecent(db);
-      cache.set(db, { at: Date.now(), matches });
-      return { matches };
+      matches = scoringRecent(db);
     } catch (err) {
-      // A test feature: an empty list, never a broken page, and not kept.
+      // A test feature: an empty list, never a broken page.
       req.log.warn({ err }, 'scoring recent failed');
-      return { matches: [] };
     }
+    cache.set(db, { until: Date.now() + (matches.length > 0 ? CACHE_MS : CACHE_EMPTY_MS), matches });
+    return { matches };
   });
 }

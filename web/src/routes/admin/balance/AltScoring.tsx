@@ -276,7 +276,7 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
   );
 }
 
-const RECALC_NOTE = 'Recalculated from the recorded match data: tank damage is the survivors\' recorded damage out of 8,000; damage from other sources is not counted. A half on a map with no known length cannot be recalculated.';
+const RECALC_NOTE = 'Recalculated from the recorded match data: tank damage is the survivors\' recorded damage out of 8,000; damage from other sources is not counted. A half on a map with no known length, or with a tank but no recorded tank damage (a lost stats line), cannot be recalculated.';
 
 /** hr1 against hr2 for one match: same or different winner, or a dash when incomplete. */
 function rulesMark(m: AltReportMatchHr2): string {

@@ -327,7 +327,7 @@ describe('MatchDetail', () => {
       healthRun: {
         recalculated: true, complete: true, totalA: 811, totalB: 322, otherWinner: false,
         maps: [{ ordinal: 0, map: 'l4d_hospital01_apartment', halves: [
-          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, survivorsIn: 3, recalculated: true },
+          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: true },
         ] }],
       },
     }));

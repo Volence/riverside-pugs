@@ -537,6 +537,22 @@ describe('buildAltReportHr2, halves recorded under hr1', () => {
     expect(m.halves[1]).toMatchObject({ recalculated: true, walk: 247, tank: 75, tankDmgPts: 75, tankHealthPts: 0, damageShare: 0.75 });
   });
 
+  it('a half with an unpaid tank and no tank_damage rows is unavailable; one with rows is used as is', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage']);
+    hr1Row(1, 0, 1, 'a', { ws: 255 }, { walk: 1, tank: 0, door: 0 }, 1);
+    hr1Row(1, 0, 2, 'b', { ws: 255 }, { walk: 1, tank: 0, door: 0 }, 1);
+    tankDamage(1, 0, 2, [800]);
+    // tank_damage rows for the same ordinal and half in another match do not count for this one.
+    match(db, 2);
+    tankDamage(2, 0, 1, [5000]);
+    realForAlt(db, 1);
+    const m = buildAltReportHr2(db).matches.find((x) => x.id === 1)!;
+    expect(m).toMatchObject({ complete: false, counted: false });
+    expect(m.halves[0]).toMatchObject({ recalculated: null, walk: null, tank: null, total: null });
+    expect(m.halves[1]).toMatchObject({ recalculated: true, walk: 494, tankDmgPts: 10 });
+  });
+
   it('a mirror takes its original map\'s length', () => {
     match(db, 1);
     maps(db, 1, 'match_maps', ['l4d_vs_mairport03_garage']);

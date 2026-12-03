@@ -1,7 +1,7 @@
 // Health-run scoring (test) on the public match page: GET /api/matches/:id
 // carries `healthRun` for a completed, unvoided match with alt data, behind
 // the match's own visibility, and nothing staff only.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { openDb, type DB } from '../src/db.js';
 import { loadConfig } from '../src/config.js';
@@ -9,6 +9,7 @@ import { buildServer } from '../src/server.js';
 import { authedCookie, stubOrchestrator } from './helpers.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
 import { halfPartsHr2 } from '../src/altScore.js';
+import { publicHealthRun } from '../src/altScoringReport.js';
 
 let db: DB;
 let app: FastifyInstance;
@@ -76,8 +77,8 @@ describe('GET /api/matches/:id healthRun', () => {
       recalculated: false, complete: true, totalA: 811, totalB: 975, otherWinner: true,
       maps: [{
         ordinal: 0, map: GARAGE, halves: [
-          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, survivorsIn: 3, recalculated: false },
-          { half: 2, team: 'b', walk: 900, tank: 75, door: 0, total: 975, tankDamage: 75, tankHealth: 0, survivorsIn: 0, recalculated: false },
+          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: false },
+          { half: 2, team: 'b', walk: 900, tank: 75, door: 0, total: 975, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: false },
         ],
       }],
     });
@@ -96,8 +97,8 @@ describe('GET /api/matches/:id healthRun', () => {
     const hr = (await get(id)).json().healthRun;
     expect(hr).toMatchObject({ recalculated: true, complete: true, totalA: 494 + 186, totalB: 247 + 75, otherWinner: false });
     expect(hr.maps[0].halves).toEqual([
-      { half: 1, team: 'a', walk: 494, tank: 186, door: 0, total: 680, tankDamage: 100, tankHealth: 86, survivorsIn: 0, recalculated: true },
-      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: 75, tankHealth: 0, survivorsIn: 0, recalculated: true },
+      { half: 1, team: 'a', walk: 494, tank: 186, door: 0, total: 680, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 0, recalculated: true },
+      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: true },
     ]);
     expect(halfPartsHr2({ ws: 127.5, wt: 0, wr: 0, ts: 0, tt: 0, tr: 0, ds: 0, dt: 0, dr: 0 }, 25983, 0.75).total).toBe(322);
   });
@@ -111,7 +112,7 @@ describe('GET /api/matches/:id healthRun', () => {
     const hr = (await get(id)).json().healthRun;
     expect(hr).toMatchObject({ recalculated: true, complete: false, totalA: 494, totalB: 247, otherWinner: false });
     expect(hr.maps[1]).toEqual({ ordinal: 1, map: 'l4d_custom_nowhere', halves: [
-      { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, survivorsIn: 0, recalculated: true },
+      { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, hadTank: false, survivorsIn: 0, recalculated: true },
     ] });
   });
 
@@ -140,5 +141,81 @@ describe('GET /api/matches/:id healthRun', () => {
     }
     expect((await get(priv, ids[0])).json().healthRun).toMatchObject({ totalA: 494 });
     expect((await get(staff, ids[0])).statusCode).toBe(404);
+  });
+});
+
+describe('publicHealthRun review fixes', () => {
+  function oneMap(o: Record<string, unknown> = {}): number {
+    const id = matchWith(o as never);
+    mapsAndRounds(id, [GARAGE]);
+    return id;
+  }
+
+  it('a tie in the test totals is not the other team ahead, nor is a real draw', async () => {
+    const tie = oneMap({ winner: 'a' });
+    altRow(tie, 0, 1, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    altRow(tie, 0, 2, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    expect((await get(tie)).json().healthRun).toMatchObject({ totalA: 494, totalB: 494, otherWinner: false });
+    const draw = oneMap({ winner: 'draw' });
+    altRow(draw, 0, 1, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    altRow(draw, 0, 2, 'hr2', { ws: 127.5 }, { walk: 247, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    expect((await get(draw)).json().healthRun).toMatchObject({ complete: true, otherWinner: false });
+  });
+
+  it('a forfeited match shows its totals but never the other team ahead', async () => {
+    const id = oneMap({ winner: 'a' });
+    db.prepare("UPDATE matches SET forfeit_team = 'b' WHERE id = ?").run(id);
+    altRow(id, 0, 1, 'hr2', { ws: 127.5 }, { walk: 247, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    altRow(id, 0, 2, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    expect((await get(id)).json().healthRun).toMatchObject({ complete: true, totalA: 247, totalB: 494, otherWinner: false });
+  });
+
+  it('clamps the tank health part at 0 and says whether a tank came', async () => {
+    const id = oneMap();
+    // A stored tdp above the stored tank (a server bug): health would be -20.
+    altRow(id, 0, 1, 'hr2', {}, { walk: 0, tank: 80, door: 0 }, { mapLen: 25983, tankDmg: 1, tankDmgPts: 100, tanks: 1 });
+    altRow(id, 0, 2, 'hr2', {}, { walk: 0, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0, tanks: 0 });
+    const [paid, none] = (await get(id)).json().healthRun.maps[0].halves;
+    expect(paid).toMatchObject({ tank: 80, tankDamage: 100, tankHealth: 0, hadTank: true });
+    expect(none).toMatchObject({ tank: 0, tankDamage: 0, tankHealth: 0, hadTank: false });
+  });
+
+  it('a recalculated half with an unpaid tank and no tank_damage rows at all is unavailable, not 0', async () => {
+    const id = oneMap();
+    altRow(id, 0, 1, 'hr1', { ws: 255 }, { walk: 1, tank: 0, door: 0 }, { tanks: 1 });
+    altRow(id, 0, 2, 'hr1', { ws: 255 }, { walk: 1, tank: 0, door: 0 }, { tanks: 1 });
+    // Half 2 has a tank_damage row (0 damage done): used as it is.
+    db.prepare("INSERT INTO match_round_stats (match_id, ordinal, half, player_id, stat, value) VALUES (?, 0, 2, ?, 'tank_damage', 0)").run(id, ids[4]);
+    const hr = (await get(id)).json().healthRun;
+    expect(hr).toMatchObject({ complete: false, totalA: 0, totalB: 494 });
+    expect(hr.maps[0].halves[0]).toMatchObject({ walk: null, tank: null, total: null });
+    expect(hr.maps[0].halves[1]).toMatchObject({ walk: 494, tank: 0, tankDamage: 0 });
+  });
+
+  it('reads one match by key: other matches\' rows change nothing, and no statement scans a whole table', async () => {
+    const id = oneMap({ winner: 'b' });
+    altRow(id, 0, 1, 'hr1', { ws: 255 }, { walk: 1, tank: 0, door: 0 }, { tanks: 1 });
+    altRow(id, 0, 2, 'hr2', { ws: 127.5 }, { walk: 247, tank: 0, door: 0 }, { mapLen: 25983, tankDmg: 0, tankDmgPts: 0 });
+    db.prepare("INSERT INTO match_round_stats (match_id, ordinal, half, player_id, stat, value) VALUES (?, 0, 1, ?, 'tank_damage', 4000)").run(id, ids[0]);
+    const before = publicHealthRun(db, id);
+    expect(before).toMatchObject({ totalA: 494 + 50, totalB: 247 });
+    // Another match with rows at the same ordinal and half, under both rules, with tank damage of its own.
+    const other = oneMap();
+    altRow(other, 0, 1, 'hr2', { ws: 510 }, { walk: 987, tank: 300, door: 500 }, { mapLen: 25983, tankDmg: 1, tankDmgPts: 100, tanks: 1 });
+    altRow(other, 0, 2, 'hr1', { ws: 510 }, { walk: 700, tank: 0, door: 0 }, { tanks: 1 });
+    db.prepare("INSERT INTO match_round_stats (match_id, ordinal, half, player_id, stat, value) VALUES (?, 0, 1, ?, 'tank_damage', 8000)").run(other, ids[0]);
+    expect(publicHealthRun(db, id)).toEqual(before);
+
+    const seen: string[] = [];
+    const prepare = db.prepare.bind(db);
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => { seen.push(sql); return prepare(sql); }) as typeof db.prepare);
+    publicHealthRun(db, id);
+    spy.mockRestore();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const sql of seen) {
+      const n = (sql.match(/\?/g) ?? []).length;
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(n).fill(id)) as { detail: string }[]).map((p) => p.detail);
+      expect(plan.filter((d) => /^SCAN|LIST SUBQUERY/.test(d)), sql).toEqual([]);
+    }
   });
 });

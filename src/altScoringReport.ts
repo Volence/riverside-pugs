@@ -65,6 +65,7 @@ const SUGGEST_MIN_HALVES = 100;
 
 interface AltRow extends AltRaw {
   matchId: number;
+  rule: string;
   ordinal: number;
   half: number;
   survTeam: 'a' | 'b';
@@ -99,6 +100,7 @@ interface MatchRow {
   realA: number;
   realB: number;
   realWinner: 'a' | 'b' | 'draw' | null;
+  forfeitTeam: 'a' | 'b' | null;
   realHalves: number;
 }
 
@@ -170,14 +172,10 @@ export function buildAltReport(db: DB, opts: { limit?: number } = {}): AltReport
   };
 }
 
-/** Every row of one rule with its map name and real half score, and every
- *  match that has one, newest first. */
-function loadRule(db: DB, rule: string, matchId: number | null = null): { rows: AltRow[]; matchRows: MatchRow[]; byMatch: Map<number, AltRow[]> } {
-  // A completed match keeps its maps in match_maps; a live one in
-  // match_live_maps (deleted at archive). Both are keyed by the round ordinal.
-  // The match_live_maps lookup assumes one map row per ordinal.
-  const rows = db.prepare(
-    `SELECT a.match_id AS matchId, a.ordinal, a.half, a.surv_team AS survTeam, a.walk, a.tank, a.door,
+// A completed match keeps its maps in match_maps; a live one in
+// match_live_maps (deleted at archive). Both are keyed by the round ordinal.
+// The match_live_maps lookup assumes one map row per ordinal.
+const ALT_ROW_SELECT = `SELECT a.match_id AS matchId, a.ordinal, a.half, a.rule, a.surv_team AS survTeam, a.walk, a.tank, a.door,
             a.walk_mult AS walkMult, a.door_mult AS doorMult,
             a.ws, a.wt, a.wr, a.ts, a.tt, a.tr, a.ds, a.dt, a.dr,
             a.tank_pct AS tankPct, a.tank_by AS tankBy, a.tanks, a.survivors_in AS survivorsIn,
@@ -189,34 +187,58 @@ function loadRule(db: DB, rule: string, matchId: number | null = null): { rows: 
               '') AS map,
             r.score AS real
      FROM match_round_alt a
-     LEFT JOIN match_rounds r ON r.match_id = a.match_id AND r.ordinal = a.ordinal AND r.half = a.half
-     WHERE a.rule = ? AND (? IS NULL OR a.match_id = ?)
-     ORDER BY a.match_id, a.ordinal, a.half`,
-  ).all(rule, matchId, matchId) as AltRow[];
+     LEFT JOIN match_rounds r ON r.match_id = a.match_id AND r.ordinal = a.ordinal AND r.half = a.half`;
 
-  const matchRows = matchRowsFor(db, [rule], matchId);
-  const byMatch = new Map<number, AltRow[]>();
+const MATCH_ROW_SELECT = `SELECT m.id, m.state, m.kind, m.voided_at AS voidedAt, m.campaign, m.ended_at AS endedAt,
+            m.team_a_score AS realA, m.team_b_score AS realB, m.winner AS realWinner, m.forfeit_team AS forfeitTeam,
+            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves
+     FROM matches m`;
+
+/** Every row of one rule, for the admin report (a whole-table read). */
+function rowsOfRule(db: DB, rule: string): AltRow[] {
+  return db.prepare(`${ALT_ROW_SELECT} WHERE a.rule = ? ORDER BY a.match_id, a.ordinal, a.half`).all(rule) as AltRow[];
+}
+
+/** Every row of one rule and every match that has one, newest first. */
+function loadRule(db: DB, rule: string): { rows: AltRow[]; matchRows: MatchRow[]; byMatch: Map<number, AltRow[]> } {
+  const rows = rowsOfRule(db, rule);
+  return { rows, matchRows: matchRowsFor(db, [rule]), byMatch: groupByMatch(rows) };
+}
+
+function groupByMatch<R extends { matchId: number }>(rows: R[]): Map<number, R[]> {
+  const byMatch = new Map<number, R[]>();
   for (const r of rows) {
     const list = byMatch.get(r.matchId);
     if (list) list.push(r);
     else byMatch.set(r.matchId, [r]);
   }
-  return { rows, matchRows, byMatch };
+  return byMatch;
 }
 
-/** Every match with a row under any of `rules` (or just `matchId`), newest
- *  first, with its real result. */
-function matchRowsFor(db: DB, rules: string[], matchId: number | null): MatchRow[] {
+/** Every match with a row under any of `rules`, newest first, with its real result. */
+function matchRowsFor(db: DB, rules: string[]): MatchRow[] {
   // Newest first is by match id, because ids grow over time.
   return db.prepare(
-    `SELECT m.id, m.state, m.kind, m.voided_at AS voidedAt, m.campaign, m.ended_at AS endedAt,
-            m.team_a_score AS realA, m.team_b_score AS realB, m.winner AS realWinner,
-            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves
-     FROM matches m
+    `${MATCH_ROW_SELECT}
      WHERE m.id IN (SELECT match_id FROM match_round_alt WHERE rule IN (${rules.map(() => '?').join(', ')}))
-       AND (? IS NULL OR m.id = ?)
      ORDER BY m.id DESC`,
-  ).all(...rules, matchId, matchId) as MatchRow[];
+  ).all(...rules) as MatchRow[];
+}
+
+/** The public paths read by match id only, so every lookup below is a
+ *  primary key search and costs the same however many matches exist. */
+const placeholders = (n: number) => Array(n).fill('?').join(', ');
+
+function matchRowsByIds(db: DB, ids: number[]): MatchRow[] {
+  if (ids.length === 0) return [];
+  return db.prepare(`${MATCH_ROW_SELECT} WHERE m.id IN (${placeholders(ids.length)}) ORDER BY m.id DESC`).all(...ids) as MatchRow[];
+}
+
+/** hr1 and hr2 rows of these matches. */
+function altRowsByIds(db: DB, ids: number[]): AltRow[] {
+  if (ids.length === 0) return [];
+  return db.prepare(`${ALT_ROW_SELECT} WHERE a.match_id IN (${placeholders(ids.length)}) ORDER BY a.match_id, a.ordinal, a.half`)
+    .all(...ids) as AltRow[];
 }
 
 function rawOf(h: AltRow): AltRaw {
@@ -372,12 +394,11 @@ const WALK_POOL_SLACK = 0.02;
 
 type Hr2Half = AltReportHalfHr2 & { row: AltRow };
 
-/** Each match's halves under hr2: a stored hr2 row where there is one (it
- *  always wins), else one recalculated from the hr1 row of the same half. In play
- *  order. */
-function hr2Halves(db: DB, matchId: number | null): { halves: Map<number, Hr2Half[]>; matchRows: MatchRow[] } {
-  const real = loadRule(db, HR2_RULE, matchId).rows;
-  const old = loadRule(db, ALT_RULE, matchId).rows;
+/** Each match's halves under hr2 from its rows: a stored hr2 row where there
+ *  is one (it always wins), else one recalculated from the hr1 row of the
+ *  same half. `dmg` is the survivors' tank damage per `match:ordinal:half`;
+ *  a half with no entry has no tank_damage rows at all. In play order. */
+function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>): Map<number, Hr2Half[]> {
   const key = (r: { matchId: number; ordinal: number; half: number }) => `${r.matchId}:${r.ordinal}:${r.half}`;
   const lenSplit = splitLengths(real);
   const out = new Map<number, Hr2Half[]>();
@@ -397,11 +418,12 @@ function hr2Halves(db: DB, matchId: number | null): { halves: Map<number, Hr2Hal
       hr1Total: halfParts(rawOf(r), r.walkMult, r.doorMult, HR1).total, mismatch: isMismatchHr2(r, lenSplit),
     });
   }
-  const toRecalc = old.filter((r) => !have.has(key(r)));
-  const dmg = tankDamageSums(db, matchId);
-  for (const r of toRecalc) {
+  for (const r of old) {
+    if (have.has(key(r))) continue;
     const mapLen = r.map ? altMapLength(r.map) : null;
-    const e = recalcHr2FromHr1(rawOf(r), mapLen, r.tank, r.tanks, dmg.get(key(r)) ?? 0);
+    // No tank_damage rows at all is a lost ROUND_STAT datagram (the stat is never filled from the dump),
+    // so null: unknown, never 0.
+    const e = recalcHr2FromHr1(rawOf(r), mapLen, r.tank, r.tanks, dmg.get(key(r)) ?? null);
     add({
       ...halfBase(r), row: r, recalculated: e === null ? null : true,
       walk: e?.walk ?? null, tank: e?.tank ?? null, door: e?.door ?? null, total: e?.total ?? null,
@@ -410,8 +432,19 @@ function hr2Halves(db: DB, matchId: number | null): { halves: Map<number, Hr2Hal
     });
   }
   for (const list of out.values()) list.sort((x, y) => x.ordinal - y.ordinal || x.half - y.half);
-  const matchRows = matchRowsFor(db, [HR2_RULE, ALT_RULE], matchId);
-  return { halves: out, matchRows };
+  return out;
+}
+
+/** Every match's hr2 halves, for the admin report (whole-table reads). */
+function hr2HalvesAll(db: DB): { halves: Map<number, Hr2Half[]>; matchRows: MatchRow[] } {
+  const halves = hr2HalvesFrom(rowsOfRule(db, HR2_RULE), rowsOfRule(db, ALT_RULE), tankDamageAll(db));
+  return { halves, matchRows: matchRowsFor(db, [HR2_RULE, ALT_RULE]) };
+}
+
+/** The same for a few matches, by id: primary key searches only. */
+function hr2HalvesByIds(db: DB, ids: number[]): Map<number, Hr2Half[]> {
+  const rows = altRowsByIds(db, ids);
+  return hr2HalvesFrom(rows.filter((r) => r.rule === HR2_RULE), rows.filter((r) => r.rule === ALT_RULE), tankDamageByIds(db, ids));
 }
 
 function halfBase(r: AltRow) {
@@ -423,16 +456,26 @@ function halfBase(r: AltRow) {
   };
 }
 
+type DamageRow = { matchId: number; ordinal: number; half: number; dmg: number };
+const damageMap = (rows: DamageRow[]) => new Map(rows.map((r) => [`${r.matchId}:${r.ordinal}:${r.half}`, r.dmg]));
+
 /** The survivors' tank damage per half (`match:ordinal:half`), summed over
- *  players, for the matches that have hr1 rows to recalculate. */
-function tankDamageSums(db: DB, matchId: number | null): Map<string, number> {
-  const rows = db.prepare(
+ *  players, for every match that has hr1 rows to recalculate. */
+function tankDamageAll(db: DB): Map<string, number> {
+  return damageMap(db.prepare(
     `SELECT match_id AS matchId, ordinal, half, SUM(value) AS dmg FROM match_round_stats
-     WHERE stat = 'tank_damage' AND (? IS NULL OR match_id = ?)
-       AND match_id IN (SELECT match_id FROM match_round_alt WHERE rule = ?)
+     WHERE stat = 'tank_damage' AND match_id IN (SELECT match_id FROM match_round_alt WHERE rule = ?)
      GROUP BY match_id, ordinal, half`,
-  ).all(matchId, matchId, ALT_RULE) as { matchId: number; ordinal: number; half: number; dmg: number }[];
-  return new Map(rows.map((r) => [`${r.matchId}:${r.ordinal}:${r.half}`, r.dmg]));
+  ).all(ALT_RULE) as DamageRow[]);
+}
+
+function tankDamageByIds(db: DB, ids: number[]): Map<string, number> {
+  if (ids.length === 0) return new Map();
+  return damageMap(db.prepare(
+    `SELECT match_id AS matchId, ordinal, half, SUM(value) AS dmg FROM match_round_stats
+     WHERE match_id IN (${placeholders(ids.length)}) AND stat = 'tank_damage'
+     GROUP BY match_id, ordinal, half`,
+  ).all(...ids) as DamageRow[]);
 }
 
 /** One match's hr2 totals, hr1 totals, completeness and comparisons. A half
@@ -468,7 +511,7 @@ function scoreMatchHr2(m: MatchRow, halves: Hr2Half[]) {
  */
 export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltReportHr2 {
   const limit = opts.limit ?? 100;
-  const { halves: byMatch, matchRows } = hr2Halves(db, null);
+  const { halves: byMatch, matchRows } = hr2HalvesAll(db);
   const zero = (): AltSummaryCounts & { parts: { walk: number; tank: number; door: number } } => ({
     matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 },
     parts: { walk: 0, tank: 0, door: 0 },
@@ -589,9 +632,12 @@ export interface PublicHealthRunHalf {
   tank: number | null;
   door: number | null;
   total: number | null;
-  /** The tank split where known: points for damage and for team health. */
+  /** The tank split where known: points for damage and for team health
+   *  (never below 0). */
   tankDamage: number | null;
   tankHealth: number | null;
+  /** A tank spawned in this half. */
+  hadTank: boolean;
   survivorsIn: number;
   /** Worked out afterwards from the old data (tank damage from damage stats). */
   recalculated: boolean;
@@ -604,8 +650,8 @@ export interface PublicHealthRun {
   complete: boolean;
   totalA: number;
   totalB: number;
-  /** Complete, the real result has a winner, and the test totals favour the
-   *  other team (or tie). */
+  /** Complete, not forfeited, the real result has a winner, and the test
+   *  totals strictly favour the other team (a tie is not). */
   otherWinner: boolean;
   maps: { ordinal: number; map: string; halves: PublicHealthRunHalf[] }[];
 }
@@ -617,21 +663,39 @@ export interface PublicHealthRun {
  * no raw components); the caller has already applied the match's visibility.
  */
 export function publicHealthRun(db: DB, matchId: number): PublicHealthRun | null {
-  const { halves: byMatch, matchRows } = hr2Halves(db, matchId);
-  const m = matchRows[0];
-  const halves = byMatch.get(matchId) ?? [];
-  if (!m || halves.length === 0 || m.state !== 'completed' || m.voidedAt !== null) return null;
+  return publicHealthRuns(db, [matchId]).get(matchId) ?? null;
+}
+
+/** publicHealthRun for several matches with one keyed read of each table.
+ *  A match is only in the result when it has something to show. */
+export function publicHealthRuns(db: DB, ids: number[]): Map<number, PublicHealthRun> {
+  // State first, so a voided, aborted or live match costs no row reads.
+  const eligible = matchRowsByIds(db, ids).filter((m) => m.state === 'completed' && m.voidedAt === null);
+  const byMatch = hr2HalvesByIds(db, eligible.map((m) => m.id));
+  const out = new Map<number, PublicHealthRun>();
+  for (const m of eligible) {
+    const halves = byMatch.get(m.id) ?? [];
+    if (halves.length > 0) out.set(m.id, publicOf(m, halves));
+  }
+  return out;
+}
+
+function publicOf(m: MatchRow, halves: Hr2Half[]): PublicHealthRun {
   const s = scoreMatchHr2(m, halves);
   const maps: PublicHealthRun['maps'] = [];
   for (const h of halves) {
     const half: PublicHealthRunHalf = {
       half: h.half, team: h.survTeam, walk: h.walk, tank: h.tank, door: h.door, total: h.total,
-      tankDamage: h.tankDmgPts, tankHealth: h.tankHealthPts, survivorsIn: h.survivorsIn, recalculated: h.recalculated !== false,
+      // A stored tdp above the stored tank (a server bug the admin page flags) must not show as negative here.
+      tankDamage: h.tankDmgPts, tankHealth: h.tankHealthPts === null ? null : Math.max(0, h.tankHealthPts),
+      hadTank: h.row.tanks > 0, survivorsIn: h.survivorsIn, recalculated: h.recalculated !== false,
     };
     const last = maps[maps.length - 1];
     if (last && last.ordinal === h.ordinal) last.halves.push(half);
     else maps.push({ ordinal: h.ordinal, map: h.map, halves: [half] });
   }
-  const otherWinner = s.complete && (m.realWinner === 'a' || m.realWinner === 'b') && s.altWinner !== m.realWinner;
+  // A forfeit's score is not a played result, and a tie favours nobody.
+  const otherWinner = s.complete && m.forfeitTeam === null && (m.realWinner === 'a' || m.realWinner === 'b')
+    && s.altWinner !== 'draw' && s.altWinner !== m.realWinner;
   return { recalculated: s.recalculated, complete: s.complete, totalA: s.altA, totalB: s.altB, otherWinner, maps };
 }

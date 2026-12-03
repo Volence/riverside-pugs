@@ -1,6 +1,6 @@
 // GET /api/scoring/recent: the public /scoring page's recent matches under
 // health-run scoring (test).
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { openDb, type DB } from '../src/db.js';
 import { loadConfig } from '../src/config.js';
@@ -75,6 +75,37 @@ describe('GET /api/scoring/recent', () => {
     expect((await get()).matches.map((m) => m.id)).toEqual([good]);
     // Signed in, even as staff or a player of the hidden ones: still only public matches.
     expect((await get(mod)).matches.map((m) => m.id)).toEqual([good]);
+  });
+
+  it('leaves out forfeits, and does not flag a tie or a real draw as the other team ahead', async () => {
+    const tie = scored({}, 2, 247);
+    const draw = scored({ winner: 'draw' });
+    const forfeit = scored({ winner: 'a' });
+    db.prepare("UPDATE matches SET forfeit_team = 'b' WHERE id = ?").run(forfeit);
+    expect((await get()).matches.map((m) => [m.id, m.testA, m.testB, m.otherAhead])).toEqual([
+      [draw, 494, 247, false],
+      [tie, 247, 247, false],
+    ]);
+  });
+
+  it('keeps a list 60 s, but an empty one only 10 s', async () => {
+    const t = vi.spyOn(Date, 'now');
+    try {
+      t.mockReturnValue(1_000_000);
+      expect((await get()).matches).toEqual([]);
+      const id = scored();
+      t.mockReturnValue(1_009_000);
+      expect((await get()).matches).toEqual([]);
+      t.mockReturnValue(1_010_001);
+      expect((await get()).matches.map((m) => m.id)).toEqual([id]);
+      scored();
+      t.mockReturnValue(1_069_000);
+      expect((await get()).matches).toHaveLength(1);
+      t.mockReturnValue(1_070_002);
+      expect((await get()).matches).toHaveLength(2);
+    } finally {
+      t.mockRestore();
+    }
   });
 
   it('includes matches recalculated from hr1 rows, and skips one on a map with no known length', async () => {
