@@ -7,6 +7,7 @@ import {
 import { recordMapResult, recordRoundEnd } from '../src/liveView.js';
 import { recordDataFeed } from '../src/dataFeeds.js';
 import { completeMatch } from '../src/matchResult.js';
+import { healthRunScored, stockScored } from '../src/matchKinds.js';
 import { subscribeAdminEvents, type AdminEvent } from '../src/adminFeed.js';
 import type { Dump } from '../src/dumpParse.js';
 
@@ -262,10 +263,10 @@ describe('score check at the call sites', () => {
   });
 
   it('completeMatch stores the dump END scoring= and alerts when it is not the rule; none sent leaves it null', () => {
-    const run = (scoring: Dump['scoring'], rule: string) => {
+    const run = (scoring: Dump['scoring'], rule: string, before: string | null = null, origin: string | null = null) => {
       db = openDb(':memory:');
       const id = seedLive();
-      db.prepare('UPDATE matches SET scoring_rule = ? WHERE id = ?').run(rule, id);
+      db.prepare('UPDATE matches SET scoring_rule = ?, scoring_seen = ?, origin = COALESCE(?, origin) WHERE id = ?').run(rule, before, origin, id);
       playHalf(M1, 1, 'a', 100, A);
       playHalf(M1, 2, 'b', 150, B);
       recordMapResult(db, TOKEN, M1, 100, 150);
@@ -277,11 +278,23 @@ describe('score check at the call sites', () => {
       const { events, stop } = collect();
       try {
         expect(completeMatch(db, id, dump)).toBe(true);
-        return { seen: (db.prepare('SELECT scoring_seen FROM matches WHERE id = ?').get(id) as { scoring_seen: string | null }).scoring_seen, events };
+        const on = (sql: string) => db.prepare(`SELECT COUNT(*) AS n FROM matches m WHERE m.id = ? AND ${sql}`).get(id) as { n: number };
+        return {
+          seen: (db.prepare('SELECT scoring_seen FROM matches WHERE id = ?').get(id) as { scoring_seen: string | null }).scoring_seen, events,
+          scales: [on(stockScored('m')).n, on(healthRunScored('m')).n],
+        };
       } finally { stop(); }
     };
-    expect(run(undefined, 'std')).toEqual({ seen: null, events: [] });
-    expect(run('std', 'std')).toEqual({ seen: 'std', events: [] });
+    expect(run(undefined, 'std')).toEqual({ seen: null, events: [], scales: [1, 0] });
+    expect(run('std', 'std')).toEqual({ seen: 'std', events: [], scales: [1, 0] });
+    // Completion overwrites: a dump without the field leaves NULL whatever was there.
+    expect(run(undefined, 'std', 'hr2').seen).toBeNull();
+    // A self-started match is stored as stock; a box still at l4d_score_mode 1
+    // reports hr2: alerted once and on neither scale.
+    const self = run('hr2', 'std', null, 'in_game');
+    expect(self.seen).toBe('hr2');
+    expect(self.scales).toEqual([0, 0]);
+    expect(self.events.filter((e) => (e as { text: string }).text.includes('set up for the stock scoring, but the server reports it was scored with health-run scoring'))).toHaveLength(1);
     const bad = run('mixed', 'hr2');
     expect(bad.seen).toBe('mixed');
     expect(bad.events.map((e) => (e as { text: string }).text).filter((t) => t.includes('some maps with health-run scoring'))).toHaveLength(1);

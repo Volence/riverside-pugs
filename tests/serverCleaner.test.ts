@@ -34,7 +34,7 @@ describe('makeServerCleaner', () => {
     await clean(SERVER, 'tok', { teardown: false, restart: false, force: false } as any);
     expect(first.log).toEqual([
       'connect',
-      'exec sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock',
+      'exec sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock; l4d_score_mode 0',
       'exec sm_pug_abort tok',
       'send exec secrets.cfg',
       'waitClosed 1500',
@@ -51,7 +51,7 @@ describe('makeServerCleaner', () => {
     await clean(SERVER, null, { teardown: false, restart: false, force: false } as any);
     expect(first.log).toEqual([
       'connect',
-      'exec sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock',
+      'exec sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock; l4d_score_mode 0',
       'send exec secrets.cfg',
       'waitClosed 2000',
       'close',

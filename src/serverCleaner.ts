@@ -40,8 +40,12 @@ export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
       // A stale or unknown token just draws a PUGERR, which is a no-op.
       // pug_match.cfg unloads l4d2_spec_stays_spec for the match; casual play
       // wants it back. Loading an already-loaded plugin is a no-op.
+      // Health-run scoring real mode back to stock on the same line: a box
+      // without restart_after_match keeps cvars, and a self-started match on
+      // it later would be stored as stock but scored health-run. An
+      // l4dscores without the cvar answers "Unknown command", harmless.
       try {
-        await rcon.exec('sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock');
+        await rcon.exec('sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock; l4d_score_mode 0');
       } catch (err) {
         console.error(`[serverRelease] spec_stays_spec reload failed on ${server.name} (non-fatal):`, err);
       }

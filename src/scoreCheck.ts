@@ -639,6 +639,9 @@ export function recordScoreNote(
   db: DB, ev: ScoreNoteEvent,
   publish: (e: AdminEvent) => void = publishAdminEvent,
 ): Finding[] {
+  // A half that never went live scores 0 and l4dscores holds no half for it:
+  // a zero engine score with no hr2 half is no fault, so no alert.
+  if (ev.note === 'hr2_missing' && ev.engine === 0) return [];
   try {
     const matchId = matchForToken(db, ev.token);
     if (matchId === null) return [];
@@ -663,16 +666,17 @@ export function scoringSeenFinding(matchId: number, rule: string, seen: string):
   return { kind: 'scoring_seen', ordinal: -1, text };
 }
 
-/** Store the server's report of the rule it scored by (dump END or
- *  MATCH_END scoring=) and alert once when it is not the match's rule. Never
- *  throws: a report, never part of the result. */
+/** Store the server's report of the rule it scored by, from the verified
+ *  dump's END scoring= only (the UDP MATCH_END may be forged), overwriting:
+ *  a dump without the field stores NULL. Alert once when it is not the match's
+ *  rule. Never throws: a report, never part of the result. */
 export function recordScoringSeen(
   db: DB, matchId: number, seen: string | null | undefined,
   publish: (e: AdminEvent) => void = publishAdminEvent,
 ): Finding[] {
-  if (!seen) return [];
   try {
-    db.prepare('UPDATE matches SET scoring_seen = ? WHERE id = ?').run(seen, matchId);
+    db.prepare('UPDATE matches SET scoring_seen = ? WHERE id = ?').run(seen ?? null, matchId);
+    if (!seen) return [];
     const row = db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(matchId) as { scoring_rule: string } | undefined;
     if (!row) return [];
     const f = scoringSeenFinding(matchId, row.scoring_rule, seen);
