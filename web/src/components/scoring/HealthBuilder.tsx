@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import { Choice } from './Choice';
+import { CountsBar, HaveBar } from './HealthBars';
 import {
   FULL, GREEN_MAX, PRESETS, REVIVE_HEALTH, WORTH, hasTemp, healthParts, healthSentence, normalise, pct, samePreset, tempMax,
   type HealthState, type Pills,
@@ -10,11 +11,7 @@ import { HR2 } from '../../../../src/altScore';
  *  The top bar is what you have at real size (green health, temp health,
  *  pills in hand, revives left); everything but green is drawn faded with
  *  the quarter that counts filled in. The bar under it is what that adds up
- *  to, on the same scale, ending at 127.5 = 100%. */
-
-/** The top bar's scale in health: a green track of 100, pills 50, revives 60. */
-const TOP = GREEN_MAX + HR2.pillStore + HR2.reviveStore;
-const w = (health: number) => `${(health / TOP) * 100}%`;
+ *  to, on the same scale, ending at 127.5 = 100% (both in HealthBars.tsx). */
 
 const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 
@@ -59,30 +56,7 @@ export function HealthBuilder({ initial = PRESETS[1].state }: { initial?: Health
 
       <div class="hb__bars">
         <p class="hb__barlabel">What you have <span class="hb__barhint">solid parts count, striped parts do not</span></p>
-        <div class="hb__bar" data-testid="hb-have" aria-hidden="true">
-          <span class="hb__track hb__track--green" style={{ width: w(GREEN_MAX) }}>
-            <span class="hb__seg hb__seg--green" style={{ width: `${p.green}%` }} />
-            {p.temp > 0 && (
-              <span class="hb__seg hb__seg--quarter hb__seg--temp" style={{ width: `${p.temp}%` }}>
-                <span class="hb__counted" />
-              </span>
-            )}
-          </span>
-          <span class="hb__track hb__track--pills" style={{ width: w(HR2.pillStore) }}>
-            {p.held > 0 && (
-              <span class="hb__seg hb__seg--quarter hb__seg--pills" style={{ width: '100%' }}>
-                <span class="hb__counted" />
-              </span>
-            )}
-          </span>
-          <span class="hb__track hb__track--revive" style={{ width: w(HR2.reviveStore) }}>
-            {[0, 1].map((i) => (
-              <span key={i} class={`hb__cell${i < revivesLeft ? ' is-left' : ''}`}>
-                {i < revivesLeft && <span class="hb__counted" />}
-              </span>
-            ))}
-          </span>
-        </div>
+        <HaveBar p={p} revivesLeft={revivesLeft} />
         <ul class="hb__legend" data-testid="hb-legend">
           <li class="hb__key hb__key--green">
             <span class="hb__keyname"><span class="hb__swatch hb__swatch--green" aria-hidden="true" />Green health {p.green}</span>
@@ -104,15 +78,7 @@ export function HealthBuilder({ initial = PRESETS[1].state }: { initial?: Health
         </ul>
 
         <p class="hb__barlabel">What it counts for</p>
-        <div class="hb__bar hb__bar--counts" data-testid="hb-counts" aria-hidden="true">
-          <span class="hb__full" style={{ width: w(FULL) }}>
-            <span class="hb__seg hb__seg--green" style={{ width: `${(p.greenCounts / FULL) * 100}%` }} />
-            <span class="hb__seg hb__seg--temp" style={{ width: `${(p.tempCounts / FULL) * 100}%` }} />
-            <span class="hb__seg hb__seg--pills" style={{ width: `${(p.heldCounts / FULL) * 100}%` }} />
-            <span class="hb__seg hb__seg--revive" style={{ width: `${(p.revivesCounts / FULL) * 100}%` }} />
-            <span class="hb__fullmark">100%</span>
-          </span>
-        </div>
+        <CountsBar p={p} />
         <p class="hb__sum" data-testid="hb-sum">
           {fmt(p.greenCounts)}
           {p.tempCounts > 0 && <> + {fmt(p.tempCounts)}</>}
