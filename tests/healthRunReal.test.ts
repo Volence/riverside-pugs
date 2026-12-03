@@ -89,9 +89,12 @@ describe('wire lines (pug-match 0.3.53)', () => {
     const gg = readFileSync(join(here, '../plugin/pug-gg.inc'), 'utf8');
     expect(gg).toMatch(/bool healthRun = RealScore_MatchMayBeHealthRun\(\);/);
     expect(gg).toMatch(/float hr = float\(RealScore_CurrentMapHalfCeiling\(\)\);\s*total \+= \(healthRun && hr > stockMax\) \? hr : stockMax;/);
-    expect(gg).toMatch(/total \+= \(healthRun && float\(REAL_HR2_HALF_MAX\) > stockMax\) \? float\(REAL_HR2_HALF_MAX\) : stockMax;/);
+    expect(gg).toMatch(/float hrLater = float\(RealScore_LaterMapHalfCeiling\(\)\);/);
+    expect(gg).toMatch(/total \+= \(healthRun && hrLater > stockMax\) \? hrLater : stockMax;/);
+    // 0.3.54: later maps take the settings' ceiling when larger, never below 1900.
+    expect(inc).toMatch(/return c > REAL_HR2_HALF_MAX \? c : REAL_HR2_HALF_MAX;/);
     expect(gg).toContain('1100 + 1900 = 3000 is reachable');
-    expect(sp).toMatch(/#define PLUGIN_VERSION "0\.3\.53"/);
+    expect(sp).toMatch(/#define PLUGIN_VERSION "0\.3\.54"/);
   });
 });
 

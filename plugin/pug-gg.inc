@@ -364,11 +364,14 @@ bool Gg_TeamCeiling(int team, int &best, char[] why, int whyLen)
 	}
 
 	// Later maps: under health-run scoring each could score up to the rule's
-	// maximum (1900), or more under the stock rule; take the larger.
+	// maximum (1900 by default; 0.3.54: the walk cap + tank + door of the
+	// settings in force when larger), or more under the stock rule; take the
+	// larger.
+	float hrLater = float(RealScore_LaterMapHalfCeiling());
 	for (int i = g_iGgCurIdx + 1; i <= last; i++)
 	{
 		float stockMax = ceiling * g_fGgMod[i];
-		total += (healthRun && float(REAL_HR2_HALF_MAX) > stockMax) ? float(REAL_HR2_HALF_MAX) : stockMax;
+		total += (healthRun && hrLater > stockMax) ? hrLater : stockMax;
 	}
 
 	best = RoundToCeil(total);

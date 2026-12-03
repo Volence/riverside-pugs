@@ -163,6 +163,22 @@ int RealScore_CurrentMapHalfCeiling()
 	return REAL_HR2_HALF_MAX;
 }
 
+/** !gg / abandon (0.3.54): the health-run ceiling for a survivor half on a
+ *  later map: the most a half can score under the hr2 settings in force
+ *  (Score_GetHrConfig: walk cap + tank damage + tank health + door), never
+ *  below the default rule's 1900, so the ceiling only grows; 1900 when
+ *  l4dscores lacks the native. Later maps read the cvars again, so a set
+ *  below the default is not trusted to stay. */
+int RealScore_LaterMapHalfCeiling()
+{
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetHrConfig") != FeatureStatus_Available) return REAL_HR2_HALF_MAX;
+	float v[11];
+	char token[8];
+	Score_GetHrConfig(v, token, sizeof(token));
+	int c = RoundToNearest(v[1]) + RoundToNearest(v[3] + v[4]) + RoundToNearest(v[5]);
+	return c > REAL_HR2_HALF_MAX ? c : REAL_HR2_HALF_MAX;
+}
+
 /** LIVEHUD's sc= in mode 1: " sc=hr2:<walk>,<tank>,<door>,<banked>,<ifFinish>,<toBeat>",
  *  or "" (the caller then sends the stock sc= as before). */
 void RealScore_LiveHud(char[] out, int maxlen)
