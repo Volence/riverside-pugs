@@ -54,6 +54,8 @@ function isCurrent(href: string, path: string): boolean {
   if (href === '/matches') return sectionTabFor(STATS_SECTION, path) !== null;
   if (href === '/news') return sectionTabFor(NEWS_SECTION, path) !== null;
   if (href === '/events' || href === '/scrims') return competeTabFor(path) !== null;
+  // How to play stands for the player guides it links to, the scoring test page included.
+  if (href === '/how-to-play') return path === href || path === '/scoring';
   return path === href;
 }
 
