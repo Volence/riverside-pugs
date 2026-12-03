@@ -2,7 +2,11 @@ import { describe, it, expect } from 'vitest';
 import {
   ALT_RULE,
   HR1,
+  HR2,
+  HR2_RULE,
   fullPoints,
+  halfPartsHr2,
+  walkPoolHr2,
   survivorPoints,
   halfParts,
   compareMatch,
@@ -140,5 +144,98 @@ describe('compareMatch', () => {
     ];
     const m = compareMatch(hs, 2, 'b');
     expect(m).toMatchObject({ altA: 1980, altB: 1500, altWinner: 'a', complete: true, differs: true });
+  });
+});
+
+describe('hr2', () => {
+  // Stock lengths (deploy tools/boss-realflow-test/maxflow-final.txt): Greenhouse and Garage.
+  const GREENHOUSE = 10362;
+  const GARAGE = 25983;
+
+  it('has the rule id and the fixed numbers', () => {
+    expect(HR2_RULE).toBe('hr2');
+    expect(HR2).toMatchObject({
+      pills: 0.25, revives: 0.25, pillStore: 50, reviveStore: 60, teamSize: 4,
+      walkRate: 38, walkCap: 1100, walkFallback: 700, tankDmgPool: 100, tankHealthPool: 200, doorPool: 500,
+    });
+    expect(fullPoints(HR2)).toBe(127.5);
+  });
+
+  it('pays 38 walking points per 1000 units, capped at 1100, 700 with no length', () => {
+    expect(walkPoolHr2(GARAGE)).toBeCloseTo(987.354, 9);
+    expect(walkPoolHr2(GREENHOUSE)).toBeCloseTo(393.756, 9);
+    expect(walkPoolHr2(28947)).toBeLessThan(1100);
+    expect(walkPoolHr2(28948)).toBe(1100);
+    expect(walkPoolHr2(40000)).toBe(1100);
+    for (const none of [0, -5, null, undefined, Number.NaN]) expect(walkPoolHr2(none)).toBe(700);
+  });
+
+  it('a perfect half is exactly round(walkPool) + 300 + 500', () => {
+    for (const len of [GARAGE, GREENHOUSE, 18408, 0, 40000, 12345.6]) {
+      const p = halfPartsHr2(PERFECT, len, 1);
+      expect(p).toMatchObject({ tankDmg: 100, tankHealth: 200, tank: 300, door: 500 });
+      expect(p.walk).toBe(Math.round(walkPoolHr2(len)));
+      expect(p.total).toBe(Math.round(walkPoolHr2(len)) + 800);
+    }
+    expect(halfPartsHr2(PERFECT, GARAGE, 1)).toEqual({
+      walk: 987, tankDmg: 100, tankHealth: 200, tank: 300, door: 500, total: 1787, walkPool: walkPoolHr2(GARAGE),
+    });
+  });
+
+  it('is all zeros for an all-zero raw and no tank', () => {
+    expect(halfPartsHr2(ZERO, GARAGE, 0)).toMatchObject({ walk: 0, tankDmg: 0, tankHealth: 0, tank: 0, door: 0, total: 0 });
+  });
+
+  it('pays tank damage on its own: untouched 0, a quarter left 75, a paid tank 100', () => {
+    const wipe: AltRaw = { ...ZERO, ws: 255 };
+    expect(halfPartsHr2(wipe, GARAGE, 0)).toMatchObject({ tankDmg: 0, tankHealth: 0, tank: 0 });
+    expect(halfPartsHr2(wipe, GARAGE, 0.75)).toMatchObject({ tankDmg: 75, tankHealth: 0, tank: 75 });
+    // A paid tank: share 1, the health part from the team health when it went.
+    const paid: AltRaw = { ...ZERO, ts: 219.3 };
+    expect(halfPartsHr2(paid, GARAGE, 1)).toMatchObject({ tankDmg: 100, tankHealth: 86, tank: 186 });
+  });
+
+  it('rounds tank damage and tank health on their own, so the printed parts add up', () => {
+    // 200 x 1.25 / 510 = 0.49 -> 0 and 100 x 0.005 = 0.5 -> 1: tank is 1, not round(1.49 + ...) of a sum.
+    const p = halfPartsHr2({ ...ZERO, ts: 1.25 }, GARAGE, 0.005);
+    expect(p).toMatchObject({ tankDmg: 1, tankHealth: 0, tank: 1 });
+    expect(p.total).toBe(p.walk + p.tank + p.door);
+  });
+
+  it('clamps the damage share to 0..1', () => {
+    expect(halfPartsHr2(ZERO, GARAGE, 1.7).tankDmg).toBe(100);
+    expect(halfPartsHr2(ZERO, GARAGE, -0.3).tankDmg).toBe(0);
+    expect(halfPartsHr2(ZERO, GARAGE, null).tankDmg).toBe(0);
+  });
+
+  it('walks half of Garage at full health for 494, at half health for 247', () => {
+    expect(halfPartsHr2({ ...ZERO, ws: 255 }, GARAGE, 0).walk).toBe(494);
+    expect(halfPartsHr2({ ...ZERO, ws: 127.5 }, GARAGE, 0).walk).toBe(247);
+  });
+
+  it('the same ground pays by length: Greenhouse less than Garage for the same raw', () => {
+    const raw: AltRaw = { ...ZERO, ws: 255 };
+    expect(halfPartsHr2(raw, GREENHOUSE, 0).walk).toBe(197);
+    expect(halfPartsHr2(raw, GARAGE, 0).walk).toBe(494);
+  });
+
+  it('takes no map multiplier: the door is 500 x health on every map', () => {
+    // Four inside at 30% health is 150.
+    const door: AltRaw = { ...ZERO, ds: 4 * 0.3 * 127.5 };
+    expect(halfPartsHr2(door, GARAGE, 0).door).toBe(150);
+    expect(halfPartsHr2(door, GREENHOUSE, 0).door).toBe(150);
+    // Under hr1 the same raw moves with the door multiplier.
+    expect(halfParts(door, 1, 1.75).door).not.toBe(halfParts(door, 1, 0.8).door);
+  });
+
+  it('compareMatch totals the halves under hr2 when asked', () => {
+    const hs: AltHalf[] = [
+      { ordinal: 1, half: 1, survTeam: 'a', raw: PERFECT, walkMult: 1.15, doorMult: 1.75, mapLen: GREENHOUSE, damageShare: 1 },
+      { ordinal: 1, half: 2, survTeam: 'b', raw: PERFECT, walkMult: 1, doorMult: 1, mapLen: GREENHOUSE, damageShare: 0.75 },
+    ];
+    // hr2 ignores the multipliers: 394 + 800 against 394 + 775.
+    expect(compareMatch(hs, 2, 'b', HR1, HR2_RULE)).toEqual({ altA: 1194, altB: 1169, altWinner: 'a', complete: true, differs: true });
+    // The default stays hr1, multipliers applied.
+    expect(compareMatch(hs, 2, 'b')).toMatchObject({ altA: 1980, altB: 1500 });
   });
 });

@@ -191,6 +191,8 @@ describe('parseDump ALT lines (health-run scoring, shadow)', () => {
         tankPct: 41, tankBy: 'surv', tanks: 1, survivorsIn: 0,
         // No curve= or tankat=: an older pug-match or l4dscores.
         curve: null, tankOpen: null, tankClose: null,
+        // An hr1 line: no hr2 fields.
+        mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null,
       },
       {
         map: 'l4d_hospital02_subway', half: 2, surv: 'b', rule: 'hr1', walk: 700, tank: 0, door: 500,
@@ -198,6 +200,7 @@ describe('parseDump ALT lines (health-run scoring, shadow)', () => {
         raw: { ws: 300, wt: 200, wr: 200, ts: 0, tt: 0, tr: 0, ds: 250, dt: 100, dr: 150 },
         tankPct: null, tankBy: null, tanks: 0, survivorsIn: 4,
         curve: null, tankOpen: null, tankClose: null,
+        mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null,
       },
     ]);
   });
@@ -207,6 +210,13 @@ describe('parseDump ALT lines (health-run scoring, shadow)', () => {
     const d = parseDump(withAlt(`${ALT1} curve=${curve.join(',')} tankat=37,54`, ALT2))!;
     expect(d.alt?.[0]).toMatchObject({ walk: 463, curve, tankOpen: 37, tankClose: 54 });
     expect(d.alt?.[1]).toMatchObject({ walk: 700, curve: null, tankOpen: null, tankClose: null });
+  });
+
+  it('reads an hr2 ALT line with its four fields, and one without them (pug-match 0.3.52)', () => {
+    const hr2 = ALT1.replace('rule=hr1', 'rule=hr2').replace('in=0', 'in=0 len=12266.0 wp=466.11 td=0.750 tdp=75');
+    const d = parseDump(withAlt(hr2, ALT2.replace('rule=hr1', 'rule=hr2')))!;
+    expect(d.alt?.[0]).toMatchObject({ rule: 'hr2', walk: 463, mapLen: 12266, walkPool: 466.11, tankDmg: 0.75, tankDmgPts: 75 });
+    expect(d.alt?.[1]).toMatchObject({ rule: 'hr2', walk: 700, mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null });
   });
 
   it('a dump with no ALT lines has alt [] and parses exactly as before', () => {

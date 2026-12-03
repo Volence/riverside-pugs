@@ -1,5 +1,6 @@
-// Health-run scoring, rule hr1 (shadow mode). Pure functions only; see
-// docs/superpowers/specs/2026-11-18-health-run-scoring-design.md.
+// Health-run scoring, rules hr1 and hr2 (shadow mode). Pure functions only; see
+// docs/superpowers/specs/2026-11-18-health-run-scoring-design.md (hr1) and
+// docs/superpowers/specs/2026-12-02-health-run-scoring-hr2-design.md (hr2).
 //
 // A survivor's points are solid health plus a weighted temp term:
 //   solid + pills x (temp + pillStore if holding pills) + revives x (unused revive health)
@@ -56,7 +57,7 @@ export interface SurvivorState {
 }
 
 /** Points of a fresh survivor: full solid, a held bottle, and a full revive store. */
-export function fullPoints(w: AltWeights = HR1): number {
+export function fullPoints(w: Pick<AltWeights, 'pills' | 'revives' | 'pillStore' | 'reviveStore'> = HR1): number {
   return SOLID_MAX + w.pillStore * w.pills + w.reviveStore * w.revives;
 }
 
@@ -88,6 +89,62 @@ export function halfParts(raw: AltRaw, walkMult: number, doorMult: number, w: Al
   return { walk, tank, door, total: walk + tank + door };
 }
 
+/** Rule hr2: walking by map length instead of a per-map multiplier, a tank
+ *  pool split into damage and health, and no door multiplier. The health
+ *  stores and weights are hr1's, so a fresh survivor is still 127.5. */
+export const HR2_RULE = 'hr2';
+
+export const HR2 = {
+  pills: 0.25,
+  revives: 0.25,
+  pillStore: 50,
+  reviveStore: 60,
+  teamSize: 4,
+  /** Walking points per 1000 units of map length, the same on every map. */
+  walkRate: 38,
+  walkCap: 1100,
+  /** The walking pool when the map length is unknown (reported as 0). */
+  walkFallback: 700,
+  tankDmgPool: 100,
+  tankHealthPool: 200,
+  doorPool: 500,
+} as const;
+
+/** The walking pool for a map length, unrounded as the plugin keeps it.
+ *  0, a negative or a missing length means no valid reading: the fallback. */
+export function walkPoolHr2(mapLen: number | null | undefined): number {
+  if (mapLen === null || mapLen === undefined || !(mapLen > 0)) return HR2.walkFallback;
+  return Math.min(HR2.walkCap, (HR2.walkRate * mapLen) / 1000);
+}
+
+export interface AltPartsHr2 {
+  walk: number;
+  tankDmg: number;
+  tankHealth: number;
+  tank: number;
+  door: number;
+  total: number;
+  walkPool: number;
+}
+
+/** A half's parts under hr2. Each of walk, tankDmg, tankHealth and door is
+ *  rounded on its own (as the plugin prints them, so they add up), tank is
+ *  tankDmg + tankHealth and total the sum of the three parts. damageShare is
+ *  clamped to 0..1; a missing one counts 0. No map multiplier is taken. */
+export function halfPartsHr2(raw: AltRaw, mapLen: number | null | undefined, damageShare: number | null | undefined): AltPartsHr2 {
+  const full = fullPoints(HR2);
+  const walkPool = walkPoolHr2(mapLen);
+  const walk = Math.round(((walkPool / HR2.teamSize) * (raw.ws + HR2.pills * raw.wt + HR2.revives * raw.wr)) / full);
+  const share = damageShare === null || damageShare === undefined || !(damageShare > 0) ? 0 : Math.min(1, damageShare);
+  const tankDmg = Math.round(HR2.tankDmgPool * share);
+  const tankHealth = Math.round(
+    (HR2.tankHealthPool * (raw.ts + HR2.pills * raw.tt + HR2.revives * raw.tr)) / (HR2.teamSize * full),
+  );
+  const door = Math.round(((HR2.doorPool / HR2.teamSize) * (raw.ds + HR2.pills * raw.dt + HR2.revives * raw.dr)) / full);
+  const tank = tankDmg + tankHealth;
+  return { walk, tankDmg, tankHealth, tank, door, total: walk + tank + door, walkPool };
+}
+
 export interface AltHalf {
   ordinal: number;
   half: number;
@@ -95,6 +152,9 @@ export interface AltHalf {
   raw: AltRaw;
   walkMult: number;
   doorMult: number;
+  /** hr2 only: the map length and the tank damage share the half was sent with. */
+  mapLen?: number | null;
+  damageShare?: number | null;
 }
 
 export interface AltMatch {
@@ -108,17 +168,21 @@ export interface AltMatch {
 /**
  * Totals each team's halves under the rule and compares the alt winner with the real one.
  * `differs` is null unless every real half has an alt half and the real winner is known.
+ * Under hr2 the weights `w` are not used (hr2 has its own fixed numbers).
  */
 export function compareMatch(
   halves: AltHalf[],
   realHalfCount: number,
   realWinner: 'a' | 'b' | 'draw' | null,
   w: AltWeights = HR1,
+  rule: typeof ALT_RULE | typeof HR2_RULE = ALT_RULE,
 ): AltMatch {
   let altA = 0;
   let altB = 0;
   for (const h of halves) {
-    const { total } = halfParts(h.raw, h.walkMult, h.doorMult, w);
+    const { total } = rule === HR2_RULE
+      ? halfPartsHr2(h.raw, h.mapLen, h.damageShare)
+      : halfParts(h.raw, h.walkMult, h.doorMult, w);
     if (h.survTeam === 'a') altA += total;
     else altB += total;
   }

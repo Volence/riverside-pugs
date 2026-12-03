@@ -801,7 +801,8 @@ CREATE TABLE IF NOT EXISTS match_rounds (
 -- Health-run scoring in shadow mode (src/altScore.ts, src/altRoundStore.ts):
 -- one half under a candidate rule, beside the real score in match_rounds and
 -- never read by a result, SR or win chance. walk/tank/door are the plugin's
--- rounded points after multipliers; ws..dr the raw unweighted team sums.
+-- rounded points under the row's rule (after multipliers under hr1; hr2 has
+-- none); ws..dr the raw unweighted team sums.
 -- tank_pct and tank_by are NULL when no tank window closed. source 'dump'
 -- (the completion rcon dump) is authoritative over 'udp'.
 CREATE TABLE IF NOT EXISTS match_round_alt (
@@ -3349,6 +3350,14 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'match_round_alt', 'curve', 'TEXT');
   ensureColumn(db, 'match_round_alt', 'tank_open', 'INTEGER');
   ensureColumn(db, 'match_round_alt', 'tank_close', 'INTEGER');
+  // Rule hr2 (pug-match 0.3.52): the map length the walking pool came from
+  // (0 when the game gave no valid length), the walking pool, the share of the
+  // tanks' health removed (0..1) and its points (0..100). NULL on hr1 rows and
+  // on an hr2 line that left one out.
+  ensureColumn(db, 'match_round_alt', 'map_len', 'REAL');
+  ensureColumn(db, 'match_round_alt', 'walk_pool', 'REAL');
+  ensureColumn(db, 'match_round_alt', 'tank_dmg', 'REAL');
+  ensureColumn(db, 'match_round_alt', 'tank_dmg_pts', 'INTEGER');
   // When this player was last seen live on Twitch while in a public Riverside
   // PUG (src/twitchPoll.ts). Drives the 14-day visibility window on /streams.
   // One-time seed on existing databases: players who both played a match and

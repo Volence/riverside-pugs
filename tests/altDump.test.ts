@@ -133,6 +133,21 @@ describe('ALT lines in the match dump', () => {
     ]);
   });
 
+  it('stores an hr2 dump line with its four fields beside the hr1 line, over the udp row', () => {
+    const m = seedLiveMatch();
+    const hr2 = (walk: number, extra: string) => altLine(MAP0, 1, walk).replace('rule=hr1', 'rule=hr2').replace(' in=0', ` in=0${extra}`);
+    const kv = Object.fromEntries(hr2(100, ' len=1.0 wp=0.04 td=0.100 tdp=10').split(' ').slice(1).map((p) => p.split('=') as [string, string]));
+    upsertAltRound(db, m, 0, parseAltFields(kv)!, 'udp');
+    expect(completeMatch(db, m, dumpOf(m, [altLine(MAP0, 1, 400), hr2(494, ' len=25983.0 wp=987.35 td=0.750 tdp=75'), hr2(300, '').replace(MAP0, MAP1)]))).toBe(true);
+    expect(db.prepare(`SELECT ordinal, half, rule, walk, map_len, walk_pool, tank_dmg, tank_dmg_pts, source FROM match_round_alt
+      WHERE match_id = ? ORDER BY ordinal, rule`).all(m)).toEqual([
+      { ordinal: 0, half: 1, rule: 'hr1', walk: 400, map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null, source: 'dump' },
+      { ordinal: 0, half: 1, rule: 'hr2', walk: 494, map_len: 25983, walk_pool: 987.35, tank_dmg: 0.75, tank_dmg_pts: 75, source: 'dump' },
+      // An hr2 line that carried none of the four fields still stores.
+      { ordinal: 1, half: 1, rule: 'hr2', walk: 300, map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null, source: 'dump' },
+    ]);
+  });
+
   it('a dump with no alt field (hand-built, or an older plugin) writes nothing', () => {
     const m = seedLiveMatch();
     const { alt: _alt, ...dump } = dumpOf(m, []);

@@ -502,6 +502,8 @@ describe('round lines', () => {
         tankPct: 41, tankBy: 'surv', tanks: 1, survivorsIn: 0,
         // No curve= or tankat= on the line (pug-match before 0.3.47, or an l4dscores without Score_GetAltCurve).
         curve: null, tankOpen: null, tankClose: null,
+        // An hr1 line has none of hr2's fields.
+        mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null,
       });
     });
 
@@ -552,6 +554,67 @@ describe('round lines', () => {
       }
     });
 
+    // The hr2 line as pug-match 0.3.52 builds it (plugin/pug-altscore.inc) for hospital01's first half:
+    // RIG_LINE's raw components, hr1 multipliers and health curve, with walk/tank/door the hr2 integers
+    // for that raw (src/altScore.ts halfPartsHr2: Apartment is 12,266 units, a pool of 466.108; the tank
+    // was paid, so td 1 and tdp 100) and the four hr2 fields between in= and curve=. Built from the rule,
+    // not captured: no l4dscores with Score_GetAltHalf2 existed when it was written.
+    const HR2_LINE = 'ALT_ROUND map=l4d_vs_hospital01_apartment half=1 surv=a rule=hr2 walk=225 tank=145 door=97 wm=95 dm=100 '
+      + 'ws=171.85 wt=112.81 wr=184.09 ts=54.00 tt=63.55 tr=180.00 ds=55.00 dt=23.75 dr=150.00 tankpct=23 tankby=other tanks=1 in=4 '
+      + 'len=12266.0 wp=466.11 td=1.000 tdp=100 '
+      + 'curve=100,100,100,100,88,88,88,88,23,23,23,22,23,20,20,20,20,19,19,19,19 tankat=37,54';
+
+    it('parses an hr2 line: hr2 parts, hr1 multipliers and raw, and the four hr2 fields', () => {
+      expect(alt(HR2_LINE)).toEqual({
+        kind: 'alt_round', token: TOKEN, map: 'l4d_vs_hospital01_apartment', half: 1, surv: 'a', rule: 'hr2',
+        walk: 225, tank: 145, door: 97, walkMult: 0.95, doorMult: 1,
+        raw: { ws: 171.85, wt: 112.81, wr: 184.09, ts: 54, tt: 63.55, tr: 180, ds: 55, dt: 23.75, dr: 150 },
+        tankPct: 23, tankBy: 'other', tanks: 1, survivorsIn: 4,
+        curve: [100, 100, 100, 100, 88, 88, 88, 88, 23, 23, 23, 22, 23, 20, 20, 20, 20, 19, 19, 19, 19],
+        tankOpen: 37, tankClose: 54,
+        mapLen: 12266, walkPool: 466.11, tankDmg: 1, tankDmgPts: 100,
+      });
+      // No valid length: 0 is a reading, not a malformed field.
+      expect(alt(HR2_LINE.replace('len=12266.0 wp=466.11', 'len=0.0 wp=700.00'))).toMatchObject({ mapLen: 0, walkPool: 700 });
+      // A wipe with the tank at a quarter health, no curve fields (an l4dscores without Score_GetAltCurve).
+      expect(alt(HR2_LINE.replace('td=1.000 tdp=100', 'td=0.750 tdp=75').replace(/ curve=\S+ tankat=\S+/, '')))
+        .toMatchObject({ rule: 'hr2', tankDmg: 0.75, tankDmgPts: 75, curve: null, tankOpen: null });
+    });
+
+    it('stores an hr2 line whose four hr2 fields are all absent', () => {
+      expect(alt(HR2_LINE.replace('len=12266.0 wp=466.11 td=1.000 tdp=100 ', ''))).toMatchObject({
+        kind: 'alt_round', rule: 'hr2', walk: 225, tank: 145, door: 97, curve: expect.any(Array),
+        mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null,
+      });
+    });
+
+    it('drops a malformed hr2 field on its own and keeps the rest of the line', () => {
+      const keep = { kind: 'alt_round', rule: 'hr2', walk: 225, tank: 145, door: 97, tankOpen: 37, tankClose: 54 };
+      const cases: [string, string, Record<string, unknown>][] = [
+        ['len=12266.0', 'len=abc', { mapLen: null, walkPool: 466.11 }],
+        ['len=12266.0', 'len=-5.0', { mapLen: null }],
+        ['len=12266.0', 'len=', { mapLen: null }],
+        ['len=12266.0', 'len=1e5', { mapLen: null }],
+        ['wp=466.11', 'wp=1100.01', { walkPool: null, mapLen: 12266 }],
+        ['wp=466.11', 'wp=-1.00', { walkPool: null }],
+        ['wp=466.11', 'wp=x', { walkPool: null }],
+        ['td=1.000', 'td=1.001', { tankDmg: null, tankDmgPts: 100 }],
+        ['td=1.000', 'td=-0.100', { tankDmg: null }],
+        ['td=1.000', 'td=nan', { tankDmg: null }],
+        ['tdp=100', 'tdp=101', { tankDmgPts: null, tankDmg: 1 }],
+        ['tdp=100', 'tdp=-1', { tankDmgPts: null }],
+        ['tdp=100', 'tdp=99.5', { tankDmgPts: null }],
+        ['tdp=100', 'tdp=', { tankDmgPts: null }],
+      ];
+      for (const [from, to, want] of cases) expect(alt(HR2_LINE.replace(from, to)), to).toMatchObject({ ...keep, ...want });
+    });
+
+    it('stores any rule name of the right shape, and refuses one that is not', () => {
+      expect(alt(ALT.replace('rule=hr1', 'rule=hr3'))).toMatchObject({ kind: 'alt_round', rule: 'hr3' });
+      expect(alt(ALT.replace('rule=hr1', 'rule=HR2'))).toBeNull();
+      expect(alt(ALT.replace('rule=hr1', 'rule=hr-2'))).toBeNull();
+    });
+
     it('reads tankpct=-1 tankby=none as no tank window', () => {
       expect(alt(ALT.replace('tankpct=41 tankby=surv', 'tankpct=-1 tankby=none')))
         .toMatchObject({ kind: 'alt_round', tankPct: null, tankBy: null });
@@ -585,6 +648,31 @@ describe('round lines', () => {
       expect(datagram.length).toBeLessThan(700);
       expect(alt(body)).toMatchObject({ kind: 'alt_round', map, walk: 99999, tankBy: 'other', survivorsIn: 99999, tankOpen: 100, tankClose: 100 });
       expect((alt(body) as { curve: number[] }).curve).toEqual(Array(21).fill(100));
+    });
+
+    it('the longest hr2 line pug-match can send fits its buffers, and a real one parses', () => {
+      // As above, plus the four hr2 fields at their widest as %.1f/%.2f/%.3f/%d
+      // print a float or int (pug-altscore.inc's ALT_BODY_LEN comment).
+      const map = 'm'.repeat(63);
+      const f14 = '-2147483648.00';
+      const raw = ['ws', 'wt', 'wr', 'ts', 'tt', 'tr', 'ds', 'dt', 'dr'].map((k) => `${k}=${f14}`).join(' ');
+      const body = `ALT_ROUND map=${map} half=2 surv=b rule=hr2 walk=-2147483648 tank=-2147483648 door=-2147483648 wm=-2147483648 dm=-2147483648 `
+        + `${raw} tankpct=-2147483648 tankby=other tanks=-2147483648 in=-2147483648`
+        + ' len=-2147483648.0 wp=-2147483648.00 td=-2147483648.000 tdp=-2147483648'
+        + ` curve=${Array(21).fill(100).join(',')} tankat=100,100`;
+      // 575 characters of body: under ALT_BODY_LEN (640, with its terminator), EmitPug's 768 with
+      // "ALT_ROUND " in front, and DumpLine's 1024 with "ALT " in front.
+      const sent = body.slice('ALT_ROUND '.length);
+      expect(sent.length).toBe(575);
+      expect(sent.length).toBeLessThan(640);
+      expect(body.length).toBeLessThan(768);
+      expect(`ALT ${sent}`.length).toBeLessThan(1024);
+      // A real one, widest values a game can give: parses with every hr2 field.
+      const real = `ALT_ROUND map=${map} half=2 surv=b rule=hr2 walk=99999 tank=99999 door=99999 wm=99999 dm=99999 `
+        + `${['ws', 'wt', 'wr', 'ts', 'tt', 'tr', 'ds', 'dt', 'dr'].map((k) => `${k}=99999.99`).join(' ')} tankpct=100 tankby=other tanks=99999 in=99999`
+        + ' len=99999.9 wp=1100.00 td=1.000 tdp=100'
+        + ` curve=${Array(21).fill(100).join(',')} tankat=100,100`;
+      expect(alt(real)).toMatchObject({ rule: 'hr2', mapLen: 99999.9, walkPool: 1100, tankDmg: 1, tankDmgPts: 100, tankClose: 100 });
     });
   });
 

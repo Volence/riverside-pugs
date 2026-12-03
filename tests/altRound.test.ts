@@ -123,6 +123,63 @@ describe('match_round_alt', () => {
     }
   });
 
+  it('stores the hr2 fields beside an hr1 row of the same half', () => {
+    const id = seedLive();
+    recordAltRound(db, TOKEN, event());
+    recordAltRound(db, TOKEN, event({ rule: 'hr2', walk: 494, tank: 75, door: 0, mapLen: 25983, walkPool: 987.35, tankDmg: 0.75, tankDmgPts: 75 }));
+    const r = rows(id);
+    expect(r).toHaveLength(2);
+    const byRule = new Map(r.map((x) => [x.rule, x]));
+    expect(byRule.get('hr1')).toMatchObject({ walk: 463, map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null });
+    expect(byRule.get('hr2')).toMatchObject({ walk: 494, tank: 75, map_len: 25983, walk_pool: 987.35, tank_dmg: 0.75, tank_dmg_pts: 75, source: 'udp' });
+  });
+
+  it('an hr2 line without the four fields stores NULLs, as does a record built before them', () => {
+    const id = seedLive();
+    recordAltRound(db, TOKEN, event({ rule: 'hr2', mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null }));
+    recordAltRound(db, TOKEN, event({ rule: 'hr2', half: 1 }));
+    expect(rows(id)).toEqual([
+      expect.objectContaining({ half: 1, rule: 'hr2', map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null }),
+      expect.objectContaining({ half: 2, rule: 'hr2', walk: 463, map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null }),
+    ]);
+  });
+
+  it('a dump row replaces the hr2 fields too; a later UDP line cannot change them', () => {
+    const id = seedLive();
+    const hr2 = { rule: 'hr2', mapLen: 100, walkPool: 3.8, tankDmg: 0.1, tankDmgPts: 10 };
+    recordAltRound(db, TOKEN, event(hr2));
+    const { kind: _k, token: _t, ...fields } = event({ ...hr2, mapLen: 200, walkPool: 7.6, tankDmg: 0.2, tankDmgPts: 20 });
+    upsertAltRound(db, id, 0, fields, 'dump');
+    recordAltRound(db, TOKEN, event({ ...hr2, mapLen: 300, walkPool: 11.4, tankDmg: 0.3, tankDmgPts: 30 }));
+    expect(rows(id)).toEqual([expect.objectContaining({ map_len: 200, walk_pool: 7.6, tank_dmg: 0.2, tank_dmg_pts: 20, source: 'dump' })]);
+    // A dump line that lost the fields clears them: the dump is the record.
+    upsertAltRound(db, id, 0, { ...fields, mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null }, 'dump');
+    expect(rows(id)[0]).toMatchObject({ map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null, source: 'dump' });
+  });
+
+  it('adds the hr2 columns to a match_round_alt made before them, keeping its rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'althr2-'));
+    try {
+      const path = join(dir, 'pug.db');
+      const before = openDb(path);
+      for (const c of ['map_len', 'walk_pool', 'tank_dmg', 'tank_dmg_pts']) before.exec(`ALTER TABLE match_round_alt DROP COLUMN ${c}`);
+      const id = Number(before.prepare("INSERT INTO matches (season_id, state, campaign, token) VALUES (1, 'live', 'airport', ?)").run(TOKEN).lastInsertRowid);
+      before.exec(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
+        ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source)
+        VALUES (${id}, 0, 1, 'hr1', 'a', 1, 2, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 4, 'dump')`);
+      before.close();
+      const after = openDb(path);
+      const cols = (after.prepare('PRAGMA table_info(match_round_alt)').all() as { name: string }[]).map((c) => c.name);
+      expect(cols).toEqual(expect.arrayContaining(['map_len', 'walk_pool', 'tank_dmg', 'tank_dmg_pts']));
+      expect(after.prepare('SELECT walk, map_len, walk_pool, tank_dmg, tank_dmg_pts FROM match_round_alt').all()).toEqual([
+        { walk: 1, map_len: null, walk_pool: null, tank_dmg: null, tank_dmg_pts: null },
+      ]);
+      after.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('an unknown token writes nothing and does not throw', () => {
     const id = seedLive();
     expect(() => recordAltRound(db, 'f'.repeat(32), event({ token: 'f'.repeat(32) }))).not.toThrow();

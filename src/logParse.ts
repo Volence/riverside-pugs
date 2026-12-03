@@ -111,8 +111,10 @@ export type TechEventKind = 'start' | 'end' | 'over' | 'flag';
 
 /** One half under a shadow scoring rule (src/altScore.ts), as l4dscores sends
  *  it in ALT_ROUND and in the match dump. walk/tank/door are the plugin's
- *  rounded points after multipliers; raw is the unweighted, unmultiplied
- *  team sums. tankPct and tankBy are null when no tank window closed. */
+ *  rounded points under `rule` (after multipliers under hr1; hr2 has none,
+ *  and its tank includes the damage points); walkMult/doorMult are always the
+ *  hr1 multipliers; raw is the unweighted, unmultiplied team sums. tankPct
+ *  and tankBy are null when no tank window closed. */
 export interface AltRoundFields {
   map: string;
   half: 1 | 2;
@@ -141,6 +143,16 @@ export interface AltRoundFields {
    *  Null when the line has no `tankat=` or it is malformed. */
   tankOpen?: number | null;
   tankClose?: number | null;
+  /** Rule hr2 (pug-match 0.3.52 with an l4dscores that has Score_GetAltHalf2):
+   *  the map length the walking pool came from (`len=`, 0 when the game gave no
+   *  valid length), the walking pool (`wp=`), how much of the tanks' health was
+   *  removed, 0..1 (`td=`), and the tank damage points (`tdp=`, 0..100). Each is
+   *  null when absent or malformed, alone; optional for the same reason as the
+   *  curve, and the parser always sets them. */
+  mapLen?: number | null;
+  walkPool?: number | null;
+  tankDmg?: number | null;
+  tankDmgPts?: number | null;
 }
 
 export type LogEvent =
@@ -608,13 +620,21 @@ export function parseAltTankAt(s: string | undefined): { open: number; close: nu
   return { open, close };
 }
 
+/** A float in lo..hi, or null when absent, malformed or out of range. */
+function altRange(s: string | undefined, lo: number, hi: number): number | null {
+  const v = floatOf(s);
+  return v !== null && v >= lo && v <= hi ? v : null;
+}
+
 /** The fields of one ALT_ROUND, from the UDP line or the match dump (both
  *  carry the same `key=val` set). Null unless every field is present and well
  *  formed: this is a shadow record, so a doubtful line is dropped whole rather
  *  than stored in part. `wm`/`dm` are multipliers x100; `tankpct=-1
  *  tankby=none` is the only way to say no tank window closed. The exception is
- *  the optional pair added later (`curve=`, `tankat=`, the health curve): each
- *  is null when absent or malformed and never decides whether the line counts. */
+ *  the optional fields added later (`curve=`, `tankat=`, the health curve, and
+ *  hr2's `len=`, `wp=`, `td=`, `tdp=`): each is null when absent or malformed
+ *  and never decides whether the line counts. Any rule name of the right shape
+ *  is stored (hr1 and hr2 today); the report reads only the rules it knows. */
 export function parseAltFields(kv: Record<string, string>): AltRoundFields | null {
   const half = halfOf(kv.half);
   const surv = teamOf(kv.surv);
@@ -652,10 +672,14 @@ export function parseAltFields(kv: Record<string, string>): AltRoundFields | nul
   } else return null;
   // Optional, newer fields: a bad one is dropped alone, never the line.
   const tankAt = parseAltTankAt(kv.tankat);
+  const tdp = intOf(kv.tdp);
   return {
     map: kv.map, half: half as 1 | 2, surv, rule: kv.rule!, walk, tank, door,
     walkMult: wm / 100, doorMult: dm / 100, raw, tankPct, tankBy, tanks, survivorsIn,
     curve: parseAltCurve(kv.curve), tankOpen: tankAt?.open ?? null, tankClose: tankAt?.close ?? null,
+    // The plugin caps the walking pool at 1100 and the tank damage at 100.
+    mapLen: altRange(kv.len, 0, Infinity), walkPool: altRange(kv.wp, 0, 1100), tankDmg: altRange(kv.td, 0, 1),
+    tankDmgPts: tdp !== null && tdp >= 0 && tdp <= 100 ? tdp : null,
   };
 }
 
