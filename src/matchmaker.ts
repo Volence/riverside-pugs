@@ -10,7 +10,7 @@ import { getRatings, getPlayer, currentSeasonId } from './players.js';
 import { getSetting, getJsonSetting } from './settings.js';
 import { getServer } from './serverPool.js';
 import { campaignRegistry, downloadMarks } from './campaignRegistry.js';
-import { ballotMode, createBallot, finishBallot, hasBallot } from './ballot.js';
+import { ballotMode, createBallot, finishBallot, hasBallot, rollMirror } from './ballot.js';
 import { spectateFor, type SpectateInfo } from './spectate.js';
 import { activeTimeout, recordPenalty, timeoutCause, type PenaltyKind } from './penalties.js';
 import { QUEUE_BLOCK_MESSAGE, type QueueBlock } from './queueGate.js';
@@ -759,7 +759,7 @@ export class Matchmaker {
       }
       const id = `${this.idPrefix}${++this.lobbySeq}`;
       const opts = this.lobbyOpts();
-      // The four-slot ballot (src/ballot.ts) narrows the options for this
+      // The slot ballot (src/ballot.ts) narrows the options for this
       // lobby; persist() keeps them across a restart. A failed draw falls
       // back to the whole pool rather than stop a pop.
       if (ballotMode(this.db) === 'slots') {
@@ -815,6 +815,14 @@ export class Matchmaker {
       // Read before dissolving: the tally the ballot record keeps.
       const votes = this.lobbyMap.get(id)?.snapshot().votes ?? {};
       this.dissolveLobby(id);
+      // A slot ballot's winner plays its mirror mirror_roll_pct of the time
+      // (src/ballot.ts rollMirror); the ballot still records what was voted.
+      let campaign = result.campaign;
+      try {
+        if (hasBallot(this.db, id)) campaign = rollMirror(this.db, result.campaign, this.deps.rng ?? Math.random);
+      } catch (err) {
+        console.error(`[matchmaker] mirror roll failed for ${id}, playing the vote winner:`, err);
+      }
       for (const p of result.players) this.sideOptIn.delete(p);
       const ratings = getRatings(this.db, result.players);
       // A first-time player is balanced as weaker than their starting rating
@@ -853,7 +861,7 @@ export class Matchmaker {
         const insertMatch = this.db.prepare(
           "INSERT INTO matches (season_id, state, campaign, origin) VALUES (?, 'configuring', ?, 'queue')",
         );
-        const id = Number(insertMatch.run(season, result.campaign).lastInsertRowid);
+        const id = Number(insertMatch.run(season, campaign).lastInsertRowid);
         let teamA: string[];
         let teamB: string[];
         try {

@@ -495,7 +495,7 @@ const MAPS_NOTICE_KEY = 'maps-notice-dismissed';
 const MIRROR_NOTICE_KEY = 'mirror-notice-dismissed';
 
 /**
- * The Wrong Way season puts a mirrored campaign on every match vote, and the
+ * In the Wrong Way season any L4D1 or L4D2 vote winner may play mirrored, and the
  * players who already have the other maps dismissed MapsNotice long ago. Shown
  * once the Wrong Way season is live, until they download a mirror piece here or
  * say they have them. New players get MapsNotice instead, which covers both.
@@ -513,7 +513,7 @@ function MirrorNotice() {
   return (
     <div class="maps-notice" role="note">
       <p>
-        <strong>Get the mirrored maps.</strong> Every match vote now has a mirrored campaign on it,
+        <strong>Get the mirrored maps.</strong> Any match can now be played on a mirrored campaign,
         and without its files you can't join the server and the match is cancelled.
       </p>
       <div class="maps-notice__actions">

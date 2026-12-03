@@ -514,8 +514,9 @@ viewmodel_fov_override 70`}</code></pre>
             currently in the match vote.
           </p>
           <p>
-            Every match vote also includes a mirrored campaign, with every chapter flipped left to
-            right. Install the mirrored pack once from the{' '}
+            When an L4D1 or L4D2 campaign wins the match vote, the match sometimes plays its
+            mirrored version instead, with every chapter flipped left to right. Install the
+            mirrored pack once from the{' '}
             <a href="/custom-campaigns#mirror-pack">same page</a>: thirteen add-on files for the
             same folder.
           </p>

@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type DB } from '../src/db.js';
 import {
   rankPoints, ignoredKeep, drawBallot, nextBumps, loadHistories, createBallot, finishBallot,
-  loadBumps, recentBallots, MAX_STICKIES, RECENT_WINDOW, SLOT_TOP, type BallotCandidate, type PlayerHistory,
+  loadBumps, recentBallots, MAX_STICKIES, RECENT_WINDOW, SLOT_TOP, familyOf, pickMirror, rollMirror, mirrorRollPct,
+  MIRROR_OF, type BallotCandidate, type PlayerHistory,
 } from '../src/ballot.js';
 import { Matchmaker } from '../src/matchmaker.js';
 import { upsertPlayer, currentSeasonId } from '../src/players.js';
@@ -70,16 +71,28 @@ describe('ignoredKeep', () => {
 });
 
 describe('drawBallot', () => {
-  it('draws one campaign per slot in L4D1, L4D2, custom, mirror order', () => {
+  it('draws one campaign per slot in L4D1, L4D2, custom order, and no mirror', () => {
     const b = draw();
     expect(b.map((o) => [o.slot, o.slug])).toEqual([
-      ['l4d1', 'no_mercy'], ['l4d2', 'the_parish'], ['custom', 'dbd'], ['mirror', 'no_mercy_mirror'],
+      ['l4d1', 'no_mercy'], ['l4d2', 'the_parish'], ['custom', 'dbd'],
     ]);
   });
 
   it('skips a slot with nothing in the pool', () => {
     const b = draw({ candidates: POOL.filter((c) => c.category !== 'custom') });
-    expect(b.map((o) => o.slot)).toEqual(['l4d1', 'l4d2', 'mirror']);
+    expect(b.map((o) => o.slot)).toEqual(['l4d1', 'l4d2']);
+  });
+
+  it('counts a mirror played as its original', () => {
+    // dead_air_mirror last match: dead_air is recent, so no_mercy is offered.
+    const b = draw({ histories: [hist(['dead_air_mirror'])] });
+    expect(b[0]).toMatchObject({ slug: 'no_mercy', recentBy: 0 });
+    // Both L4D1 recent; no_mercy_mirror is the fresher play, so dead_air wins.
+    const c = draw({ histories: [hist(['no_mercy_mirror', 'x', 'dead_air'])] });
+    expect(c[0]).toMatchObject({ slug: 'dead_air', recentBy: 1 });
+    // A sticky mirror is left out when its original is recent.
+    expect(draw({ histories: [hist(['no_mercy'])], stickies: ['no_mercy_mirror'] }).map((o) => o.slug))
+      .not.toContain('no_mercy_mirror');
   });
 
   it('offers the L4D1 campaign the fewest just played when every one is someone\'s last', () => {
@@ -105,7 +118,7 @@ describe('drawBallot', () => {
       candidates: slugs.map((s) => C(s, category)), histories, bumps: new Map(), stickies: [], rng: () => r,
     })[0].slug;
     expect(SLOT_TOP).toEqual({ l4d1: 1, l4d2: 3, custom: 3, mirror: 3 });
-    for (const category of ['l4d2', 'custom', 'mirror'] as const) {
+    for (const category of ['l4d2', 'custom'] as const) {
       expect([0.44, 0.45, 0.77, 0.78, 0.99].map((r) => pick(category, r))).toEqual(['e5', 'e4', 'e4', 'e3', 'e3']);
     }
     expect([0, 0.5, 0.99].map((r) => pick('l4d1', r))).toEqual(['e5', 'e5', 'e5']);
@@ -133,7 +146,7 @@ describe('drawBallot', () => {
     const b = draw({ histories: [hist(['x', 'y', 'no_mercy']), hist(['the_parish', 'hard_rain'])] });
     // Both L4D2 campaigns are recent for player two, so both are scored:
     // hard_rain is the older one for them (3.75 against 3.25).
-    expect(b.map((o) => o.slug)).toEqual(['dead_air', 'hard_rain', 'dbd', 'no_mercy_mirror']);
+    expect(b.map((o) => o.slug)).toEqual(['dead_air', 'hard_rain', 'dbd']);
     expect(b[0]).toMatchObject({ recentBy: 0 });
     expect(b[1]).toMatchObject({ recentBy: 1, base: 3.75 });
   });
@@ -167,14 +180,14 @@ describe('drawBallot', () => {
 
   it('adds stickies after the slots, deduped against them, at most three', () => {
     const b = draw({ stickies: ['no_mercy', 'city17', 'c2', 'c3', 'c4'] });
-    expect(b.map((o) => o.slug)).toEqual(['no_mercy', 'the_parish', 'dbd', 'no_mercy_mirror', 'city17', 'c2']);
+    expect(b.map((o) => o.slug)).toEqual(['no_mercy', 'the_parish', 'dbd', 'city17', 'c2']);
     expect(b.filter((o) => o.slot === 'sticky').map((o) => o.weight)).toEqual([null, null]);
     expect(MAX_STICKIES).toBe(3);
   });
 
   it('drops a sticky in a lobby player\'s last three matches', () => {
     const b = draw({ histories: [hist([]), hist(['x', 'y', 'city17'])], stickies: ['city17', 'c2'] });
-    expect(b.map((o) => o.slug)).toEqual(['no_mercy', 'the_parish', 'dbd', 'no_mercy_mirror', 'c2']);
+    expect(b.map((o) => o.slug)).toEqual(['no_mercy', 'the_parish', 'dbd', 'c2']);
   });
 });
 
@@ -262,12 +275,41 @@ describe('loadHistories', () => {
   });
 });
 
+describe('mirror roll', () => {
+  const all = new Set(MIRROR_OF.values());
+  it('maps every mirror to its original, and Dead Center to Crash Center\'s mirror', () => {
+    expect(familyOf('dead_air_mirror')).toBe('dead_air');
+    expect(familyOf('dead_air')).toBe('dead_air');
+    expect(MIRROR_OF.get('dead_air')).toBe('dead_air_mirror');
+    expect(MIRROR_OF.get('dead_center')).toBe('crash_center_mirror');
+    expect(MIRROR_OF.get('crash_center')).toBe('crash_center_mirror');
+  });
+  it('rolls under the chance, and never for a campaign with no runnable mirror', () => {
+    expect(pickMirror('dead_air', 25, all, () => 0.2499)).toBe('dead_air_mirror');
+    expect(pickMirror('dead_air', 25, all, () => 0.25)).toBe('dead_air');
+    expect(pickMirror('dead_air', 0, all, () => 0)).toBe('dead_air');
+    expect(pickMirror('dead_air', 100, all, () => 0.999)).toBe('dead_air_mirror');
+    expect(pickMirror('dead_air', 100, new Set(), () => 0)).toBe('dead_air');
+    expect(pickMirror('dbd', 100, all, () => 0)).toBe('dbd');
+    expect(pickMirror('dead_air_mirror', 100, all, () => 0)).toBe('dead_air_mirror');
+  });
+  it('reads mirror_roll_pct, 25 by default', () => {
+    expect(mirrorRollPct(db)).toBe(25);
+    setSetting(db, 'mirror_roll_pct', '40');
+    expect(mirrorRollPct(db)).toBe(40);
+    expect(rollMirror(db, 'no_mercy', () => 0.39)).toBe('no_mercy_mirror');
+    expect(rollMirror(db, 'no_mercy', () => 0.41)).toBe('no_mercy');
+    expect(validateSetting('mirror_roll_pct', '101').ok).toBe(false);
+  });
+});
+
 describe('createBallot and finishBallot', () => {
   it('records the ballot and lobby, leaves out the lobby\'s last campaigns, and keeps the tally and bumps', () => {
     withPlayers(addMatch('no_mercy'), [P1]);
-    const pool = ['no_mercy', 'dead_air', 'the_parish', 'no_mercy_mirror'];
+    publish('fresh');
+    const pool = ['no_mercy', 'dead_air', 'the_parish', 'fresh', 'no_mercy_mirror'];
     const options = createBallot(db, 'lob_1', pool, [P1, P2], () => 0);
-    expect(options).toEqual(['dead_air', 'the_parish', 'no_mercy_mirror']);
+    expect(options).toEqual(['dead_air', 'the_parish', 'fresh']);
     expect(db.prepare("SELECT players_json FROM ballots WHERE lobby_id = 'lob_1'").get())
       .toEqual({ players_json: JSON.stringify([P1, P2]) });
 
@@ -275,7 +317,7 @@ describe('createBallot and finishBallot', () => {
     finishBallot(db, 'lob_1', { the_parish: 5, dead_air: 3 }, 'the_parish', matchId);
     const [rec] = recentBallots(db);
     expect(rec).toMatchObject({ lobbyId: 'lob_1', winner: 'the_parish', matchId, votes: { the_parish: 5, dead_air: 3 } });
-    expect(rec.options.map((o) => o.slot)).toEqual(['l4d1', 'l4d2', 'mirror']);
+    expect(rec.options.map((o) => o.slot)).toEqual(['l4d1', 'l4d2', 'custom']);
     expect(rec.options[0]).toMatchObject({ slug: 'dead_air', weight: 4, recentBy: 0, freshest: null, ignoredBy: 0 });
     expect([...loadBumps(db)]).toEqual([['dead_air', 1]]);
 
@@ -283,9 +325,9 @@ describe('createBallot and finishBallot', () => {
     finishBallot(db, 'lob_1', { dead_air: 8 }, 'dead_air', matchId);
     expect([...loadBumps(db)]).toEqual([['dead_air', 1]]);
 
-    // Both saw no_mercy_mirror get no votes: half its points for each.
-    const next = createBallot(db, 'lob_2', ['no_mercy_mirror'], [P1, P2], () => 0);
-    expect(next).toEqual(['no_mercy_mirror']);
+    // Both saw fresh get no votes: half its points for each.
+    const next = createBallot(db, 'lob_2', ['fresh'], [P1, P2], () => 0);
+    expect(next).toEqual(['fresh']);
     expect(recentBallots(db)[0].options[0]).toMatchObject({ base: 2, ignoredBy: 2 });
   });
 
@@ -356,14 +398,27 @@ describe('matchmaker with ballot_mode = slots', () => {
     for (const id of IDS) mm.join(id);
     for (const id of IDS) mm.ready(id);
     const lobby = mm.stateFor(IDS[0]).lobby!;
-    expect(lobby.options).toEqual(['no_mercy', 'the_parish', 'dead_air_mirror']);
-    expect(lobby.downloads).toEqual(['the_parish', 'dead_air_mirror']);
+    expect(lobby.options).toEqual(['no_mercy', 'the_parish']);
+    expect(lobby.downloads).toEqual(['the_parish']);
     // Not on the ballot: refused, as any non-option always was.
     expect(mm.vote(IDS[0], 'dead_air')).toBe(false);
     for (const id of IDS.slice(0, 5)) mm.vote(id, 'the_parish');
     const [rec] = recentBallots(db);
     expect(rec).toMatchObject({ winner: 'the_parish', votes: { the_parish: 5 } });
     expect(rec.matchId).toBe((db.prepare('SELECT id FROM matches ORDER BY id DESC LIMIT 1').get() as { id: number }).id);
+    // rng 0 is under the 25% roll: the match plays the winner's mirror.
+    expect(db.prepare('SELECT campaign FROM matches WHERE id = ?').get(rec.matchId)).toEqual({ campaign: 'the_parish_mirror' });
+  });
+
+  it('plays the vote winner when the roll is off', () => {
+    setSetting(db, 'map_pool', JSON.stringify(['no_mercy', 'the_parish']));
+    setSetting(db, 'ballot_mode', 'slots');
+    setSetting(db, 'mirror_roll_pct', '0');
+    const mm = make();
+    for (const id of IDS) mm.join(id);
+    for (const id of IDS) mm.ready(id);
+    for (const id of IDS.slice(0, 5)) mm.vote(id, 'the_parish');
+    expect(db.prepare('SELECT campaign FROM matches ORDER BY id DESC LIMIT 1').get()).toEqual({ campaign: 'the_parish' });
   });
 
   it('leaves the all-mode lobby without ballot fields or records', () => {

@@ -44,7 +44,8 @@ export function MirrorPack() {
       <p>
         Season 1's Wrong Way maps: every chapter flipped left to right, so the route you know turns
         the other way. Finales are the original maps. Signs and text read backwards on purpose.
-        Every match vote includes a mirrored campaign, so install these before queueing. One
+        When an L4D1 or L4D2 campaign wins the vote, the match sometimes plays it mirrored, so
+        install these before queueing. One
         download has all twelve: the stock four, and the eight L4D2 campaigns, which also need
         the <a href="#l4d2-pack">L4D2 campaigns</a> above.
       </p>
