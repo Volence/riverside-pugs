@@ -662,6 +662,33 @@ export interface WinLine {
   halvesLeft?: number;
 }
 
+/** One half under health-run scoring (test), from src/altScoringReport.ts publicHealthRun. */
+export interface PublicHealthRunHalf {
+  half: number;
+  team: 'a' | 'b';
+  /** Null for a half that could not be worked out (a map with no known length). */
+  walk: number | null;
+  tank: number | null;
+  door: number | null;
+  total: number | null;
+  /** The tank split where known: points for damage and for team health. */
+  tankDamage: number | null;
+  tankHealth: number | null;
+  survivorsIn: number;
+  /** Recalculated from the recorded match data rather than computed by the server. */
+  recalculated: boolean;
+}
+export interface PublicHealthRun {
+  recalculated: boolean;
+  /** Every half has a test score. */
+  complete: boolean;
+  totalA: number;
+  totalB: number;
+  /** Complete, and the test totals do not favour the team that won. */
+  otherWinner: boolean;
+  maps: { ordinal: number; map: string; halves: PublicHealthRunHalf[] }[];
+}
+
 export interface MatchDetail {
   ongoing: false;
   /** `winner` is null on an aborted match: it never reached a result. The
@@ -707,6 +734,9 @@ export interface MatchDetail {
   /** Win chance after every half from the scoreboard alone (src/winProb.ts).
    *  Null when the score cannot carry one; absent from an older server. */
   winLine?: WinLine | null;
+  /** Health-run scoring (a test rule, never the result): absent when the
+   *  match has no test scoring, is voided or did not complete. */
+  healthRun?: PublicHealthRun;
   /** Every SourceTV spectator on the match, admin only, absent entirely for
    *  anyone else. A session is evidence of a connection watching, never proof
    *  of who was behind it. */

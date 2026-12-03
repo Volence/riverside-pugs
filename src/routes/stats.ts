@@ -40,6 +40,7 @@ import { matchWinLine } from '../winProb.js';
 import { formOption } from '../winForm.js';
 import { winLiveOption } from '../winLive/liveState.js';
 import { bookedSidesFor } from '../matchSides.js';
+import { publicHealthRun, type PublicHealthRun } from '../altScoringReport.js';
 import { widgetData } from '../widgets.js';
 import { QUEUE_SIZE } from '../queue.js';
 
@@ -518,9 +519,22 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
       req.log.warn({ err, matchId: id }, 'win line failed');
     }
 
+    // Health-run scoring (a test rule, never the result): each half under the
+    // test rule and the totals, for a completed, unvoided match with alt data.
+    // Behind the same visibility check as everything above, and nothing staff
+    // only in it. Guarded: a failure here must never cost the page.
+    let healthRun: PublicHealthRun | null = null;
+    try {
+      healthRun = publicHealthRun(db, id);
+    } catch (err) {
+      req.log.warn({ err, matchId: id }, 'health-run scoring failed');
+    }
+
     const booked = bookedSidesFor(db, id);
     return {
       ongoing: false, match, maps, players, rounds, demos, events, statDefs: STAT_DEFS, winLine,
+      // Absent when the match has no test scoring to show.
+      ...(healthRun ? { healthRun } : {}),
       // Team names and the event for a scrim or tournament game; absent for a PUG.
       ...(booked ? { booked } : {}),
       ...(forecast ? { forecast } : {}),

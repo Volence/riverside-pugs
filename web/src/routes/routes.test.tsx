@@ -317,6 +317,26 @@ describe('MatchDetail', () => {
     expect(versus.textContent).toContain('carol');
   });
 
+  it('shows the health-run scoring (test) panel only when the match has one', async () => {
+    mockApi.match.mockResolvedValue(matchWith({}));
+    const { unmount } = render(<MatchDetail id="7" me="1" />);
+    expect(await screen.findByText('Match totals')).toBeTruthy();
+    expect(screen.queryByText('Health-run scoring (test)')).toBeNull();
+    unmount();
+    mockApi.match.mockResolvedValue(matchWith({
+      healthRun: {
+        recalculated: true, complete: true, totalA: 811, totalB: 322, otherWinner: false,
+        maps: [{ ordinal: 0, map: 'l4d_hospital01_apartment', halves: [
+          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, survivorsIn: 3, recalculated: true },
+        ] }],
+      },
+    }));
+    render(<MatchDetail id="7" me={null} />);
+    expect(await screen.findByText('Health-run scoring (test)')).toBeTruthy();
+    expect(screen.getByTestId('healthrun-recalc')).toBeTruthy();
+    expect(screen.getByTestId('healthrun-totals').textContent).toMatch(/Team A 811 \/ Team B 322/);
+  });
+
   it('offers the chat log to staff on a finished match, and to nobody else', async () => {
     mockChat.mockResolvedValue({ lines: [] });
     mockApi.match.mockResolvedValue(matchWith({}));

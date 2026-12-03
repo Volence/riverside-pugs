@@ -21,6 +21,7 @@ import { DrillThis } from '../replay/DrillThis';
 import { Theatre3D, useTheatreManifest } from '../replay/Theatre3D';
 import { deviceView, hashView, storeView, storedView, theatreGap, type TheatreView } from '../theatre';
 import { WinChart } from '../components/WinChart';
+import { HealthRunPanel } from '../components/HealthRunPanel';
 
 /**
  * One map's round switch and replay viewer.
@@ -710,6 +711,7 @@ export function MatchDetail({ id, me, staff = false }: { id: string; me: string 
             <WinChart line={data.winLine} names={teamName} short={teamShort} />
           </Panel>
         )}
+        {data.healthRun && <HealthRunPanel hr={data.healthRun} names={teamShort} />}
         {data.forecast && <ForecastPanel f={data.forecast} winner={match.winner} />}
         {data.sourcetv && <SourceTvPanel sessions={data.sourcetv} />}
 
