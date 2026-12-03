@@ -59,7 +59,7 @@ export function WalkingVisual({ variant = 'page' }: { variant?: Variant }) {
           <span class="pv-walk__lab pv-walk__lab--missed">Points missed</span>
           <span class="pv-walk__lab pv-walk__lab--earned">Points earned</span>
           <span class="pv-walk__lab pv-walk__lab--line" style={{ top: `${Y(end[1])}%` }}>Team health</span>
-          <span class="pv-walk__lab pv-walk__lab--tank" style={{ left: `${X((tank[0] + tank[1]) / 2)}%` }}>Tank fight</span>
+          <span class="pv-walk__lab pv-walk__lab--tank" style={{ left: `${X((tank[0] + tank[1]) / 2)}%` }}>Tank fight on this stretch</span>
         </div>
         <div class="pv-walk__x" aria-hidden="true"><span>Start</span><span>Saferoom</span></div>
       </div>
