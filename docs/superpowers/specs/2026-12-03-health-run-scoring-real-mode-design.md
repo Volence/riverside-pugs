@@ -339,6 +339,78 @@ bookingRestore, bookingRunner, carry. Full suite, memory-capped: 13280 passed, 6
 master's known failures (db "creates all tables", matchKindGuard on src/db.ts only, three in
 streamsApi). The sixth, web Hud.import, is a load flake that passes alone (35/35).
 
+### pug-match 0.3.54 and the site: hold finales, settings, stock parts (2026-12-03)
+
+l4dscores (deploy branch `feature/hr2-real`, b437ad0) added three natives. pug-match 0.3.54 marks all
+three optional in `AskPluginLoad2` and feature-checks each before every call, as `Score_GetAltHalf2`
+is. Against the live riverside11, which has none of them, every line is the same as 0.3.53's.
+
+- `Score_GetStockParts(completion, distance, healthBonus, survivors)`. In mode 1, ROUND_PARTS'
+  `comp=`, `dist=`, `hb=` and `mult=` come from it (`RealScore_StockParts`). With
+  `l4d_score_board_health 1` the health bonus netprop shows the team health %. l4dscores keeps the
+  engine's own stock bonus, and this native returns it. Stock mode, or no native: the netprops, as before.
+- `Score_GetAltHold(sections, holdUnits, covered)` and `Score_GetHrConfig(values[11], token, maxlen)`.
+  On a `rule=hr2` ALT_ROUND, two fields go after `tdp=` and before `curve=`, each only when its native is
+  there. `hold=` is `%.1f` and is 0.0 off a hold finale. `cfg=` is the native's token as is. A token
+  holding anything but digits, `.`, `-` and `,` is not sent.
+  ```
+  ALT_ROUND map=l4d2_diescraper4_top_361 half=1 surv=a rule=hr2 walk=578 tank=300 door=500 wm=100 dm=100 ws=400.00 wt=200.00 wr=240.00 ts=400.00 tt=200.00 tr=240.00 ds=400.00 dt=200.00 dr=240.00 tankpct=100 tankby=surv tanks=1 in=4 len=15198.0 wp=577.52 td=1.000 tdp=100 hold=6579.0 cfg=38,1100,700,100,200,500,0.25,0.25,50,250,75 curve=... tankat=..,..
+  ```
+  `len=` is the EFFECTIVE length: the map's own plus the horde ground. The map's own length is
+  `len - hold` (Diescraper 4: 15198 - 6579 = 8619). The cfg order is fixed forever: walk_rate, walk_cap,
+  walk_fallback, tank_damage, tank_health, door, temp_weight, revive_weight, pills_value, hold_points,
+  hold_secs. A new setting goes at the end. The dump `ALT` line carries the same body.
+- `ALT_BODY_LEN` 640 to 720. The longest body is now 699. `#assert`s check it against EmitPug's 768
+  (`ALT_ROUND ` + body) and DumpLine's 1024 (`ALT ` + body). The build fails if either buffer shrinks
+  past it. Checked by reading: PugLog's 976 usable bytes hold `PUG ` + a 64-character token + the 768.
+- `!gg` / abandon: a later map's health-run ceiling is max(1900, walk cap + tank damage + tank health +
+  door) from `Score_GetHrConfig` (`RealScore_LaterMapHalfCeiling`). Without the native it is 1900.
+
+Site:
+
+1. Parse (`parseAltFields`, by name). `hold=` must be 0 or more and at most `len=`. `cfg=` is
+   validated by `parseHrConfig` (`src/altScore.ts`): exactly 11 comma-separated plain decimals, each
+   inside the l4dscores cvar bounds (rate 1..200, cap and fallback 0..5000, tank parts 0..1000, door
+   0..2000, weights 0..1, pills 0..200, hold points 0..2000, hold secs 1..600). A valid token is stored
+   normalized (`hrConfigToken`). A malformed one is read as absent and flagged (`cfgBad`). The new keys
+   are set only when the line carries the token, so a line from an older server parses to exactly
+   what it did before. The `wp=` and `tdp=` bounds follow the half's own cap and damage part: 1100 and
+   100 without a cfg, as before. An older site reading a 0.3.54 line ignores `hold=` and `cfg=`
+   (checked by running the 20bfd009 parser on one). It drops a `tdp=` above 100, alone.
+2. Storage (`ensureColumn`, additive, safe to run again): `match_round_alt.hold_units REAL`,
+   `match_round_alt.cfg TEXT` (the normalized token) and `match_round_alt.cfg_bad INTEGER` (1 when a
+   malformed cfg= was sent). All three are NULL on older rows.
+3. A server-computed half uses its own cfg, or the built-in `HR2` defaults without one (`rulesOfRow`).
+   That applies to the mismatch check (`isMismatchHr2`, `halfPartsHr2(raw, len, share, cfg)`, on the
+   effective length), the public maxima and the admin map table's pool. Halves recalculated from hr1
+   data keep the defaults.
+4. Lengths: the 3% length-changed flag and `latestReportedLengths` (and so the /scoring table and the
+   admin map table) use `len - hold`. The pool uses the effective length.
+5. Admin report (`buildAltReportHr2`): per half `holdUnits`, `cfg`, `cfgBad`. Per match `cfgMixed` (a
+   completed match whose server-computed halves do not all carry one cfg; a half without one counts as
+   its own value) and `cfgNonDefault` (some half's cfg is not the default token). Summary
+   `cfgMixedMatches`, `cfgNonDefaultMatches`, `cfgBadHalves`, and a red line on the page when any is
+   above 0. Map rows add `holdUnits`.
+6. Public: `PublicHealthRunHalf.max = { walk, tank, door, total }` from the half's own numbers (walk is
+   the sent pool rounded). The panel shows "of N" under each part, plus `holdout` (points:
+   `hold x rate / 1000`, 250 a section by default) as "includes 250 for the holdout" under walking.
+   `/api/scoring/recent` adds `holdout` per match ("Finale walking includes 250 for the holdout") and
+   `rules: { defaults, latest }`. `latest` is the newest valid cfg of a completed, unvoided PUG
+   (`currentHrRules`, bounded walk of the rule index), or null.
+7. `/scoring` reads its numbers through one helper, `web/src/hooks/useHrRules.ts` (`hrRulesOf(body)`,
+   `useHrRules()`). It returns `latest`, else the site defaults, else the built-in numbers, shaped like
+   `HR2`. Walking rate and cap, tank, saferoom, the weights' wording, the worked examples and the map
+   table follow it. There is a short hold finale line.
+
+Checks: `npm run typecheck` clean. `npm run build` OK. pug-match rebuilt (md5
+`67135d55edfb2a74f9e078e5fef237fd`, only the old halflife.inc warning). A deliberately broken buffer size
+was tried once, and the `#assert` failed the build. Full suite, memory-capped: 13312 passed, 5 failed.
+Those 5 are master's known failures (db "creates all tables", matchKindGuard on src/db.ts, three in
+streamsApi). New tests: `tests/hr2Settings.test.ts`, `web/src/hooks/useHrRules.test.ts`, and new cases
+in the Scoring, HealthRunPanel and AltScoring tests.
+
+The site has no separate half ceiling. The ceiling is the plugin's `!gg` rule above, plus the public
+maxima.
 
 ## Hold finales (owner rulings 2026-12-03)
 
