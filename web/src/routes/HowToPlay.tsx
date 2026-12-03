@@ -3,6 +3,8 @@ import { PageHeader } from '../components/PageHeader';
 import { DocLayout } from '../components/DocLayout';
 import { SetupChecklist } from '../components/SetupChecklist';
 import type { Session } from '../hooks/useLiveState';
+import { api } from '../api';
+import { useFetch } from '../hooks/useFetch';
 
 const SR_ANSWER = <>SR comes from an OpenSkill rating, updated after every match from whether your team won, lost or drew. Only winning moves it: your own stats never do. Each season you play <strong>5 placement matches</strong> first; your SR and rank show after the fifth. Ranks go Bronze, Silver, Gold, Platinum, Diamond and Master, each with three divisions (III, II, I). Silver starts at 1100 SR, Gold at 1600, Platinum at 2100, Diamond at 2700 and Master at 3300. You rank up the moment you cross a line, and only drop once you are 50 SR below it. The <strong>Top 10</strong> badge and a place in the final standings need 20 matches in the season. A new season starts everyone from a soft reset of their old rating, so you keep most of what you earned. If you join a match as a sub and play under half of it, your stats count but your rating does not change.</>;
 
@@ -97,6 +99,11 @@ export function HowToPlay({ session }: { session: Session }) {
   const profileBase = me ? `/player/${encodeURIComponent(me.steamid)}` : null;
   // Where it always sat, right after connecting.
   const faq = [...FAQ.slice(0, 5), { q: 'How does SR work?', a: SR_ANSWER }, ...FAQ.slice(5)];
+  // Health-run scoring as the real score (the admin setting, served with the
+  // /scoring list, cached server side). Until it loads, or on an error, the
+  // testing text shows.
+  const scoring = useFetch((s) => api.scoringRecent(s), []);
+  const scoringReal = scoring.data?.mode === 'all_pugs';
   return (
     <div class="page page--list">
       <PageHeader eyebrow="Riverside" title="How to play" />
@@ -272,7 +279,9 @@ viewmodel_fov_override 70`}</code></pre>
             <dt><code>!tanks</code></dt>
             <dd>Who gets the tank on each map of the match.</dd>
             <dt><code>!scores</code> / <code>!bonus</code> (or <code>!health</code>)</dt>
-            <dd>The scores so far, and this round's health bonus. We are also testing a new way to score rounds next to the real score: see <a href="/scoring">Health-run scoring</a>.</dd>
+            {scoringReal
+              ? <dd>The scores so far, and your team's points this round: walking, tank and saferoom. See <a href="/scoring">Health-run scoring</a> for how matches are scored.</dd>
+              : <dd>The scores so far, and this round's health bonus. We are also testing a new way to score rounds next to the real score: see <a href="/scoring">Health-run scoring</a>.</dd>}
             <dt><code>!cur</code> (or <code>!current</code>)</dt>
             <dd>Current survivor progress percentage on the map.</dd>
             <dt><code>!mvp</code> / <code>!kills</code></dt>

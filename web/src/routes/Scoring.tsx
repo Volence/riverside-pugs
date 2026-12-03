@@ -41,6 +41,12 @@ const RUN_TOTAL = RUN_WALK_1 + RUN_TANK + RUN_WALK_2 + RUN_SAFEROOM;
 
 const n = (v: number) => v.toLocaleString('en-US');
 
+/** With health-run scoring the real scoring (the admin setting is
+ *  'all_pugs'), the last section is about the previous scoring, not the test. */
+const sectionsFor = (live: boolean): DocSection[] => live
+  ? SECTIONS.map((s) => (s.id === 'test' ? { id: 'previous', label: 'The previous scoring' } : s))
+  : SECTIONS;
+
 const SECTIONS: DocSection[] = [
   { id: 'why', label: 'Why' },
   { id: 'health', label: 'How health is counted' },
@@ -61,6 +67,10 @@ export function RecentScoring({ data, error }: { data: RecentData | null; error:
   if (error) return <Empty>Could not load recent matches.</Empty>;
   if (!data) return <p class="muted">Loading...</p>;
   if (data.matches.length === 0) return <Empty>No matches yet.</Empty>;
+  // Once a match has been played with health-run scoring (or it is the
+  // scoring now), "real" and "test" no longer mean one fixed rule: the
+  // columns become the score that decided the match and the other one.
+  if (data.mode === 'all_pugs' || data.matches.some((m) => m.scoring === 'hr2')) return <RecentBothWays data={data} />;
   return (
     <>
       <div class="table-wrap">
@@ -93,6 +103,45 @@ export function RecentScoring({ data, error }: { data: RecentData | null; error:
   );
 }
 
+function RecentBothWays({ data }: { data: RecentData }) {
+  const other = (m: RecentData['matches'][number]) => (m.scoring === 'hr2' ? [m.otherA ?? null, m.otherB ?? null] : [m.testA, m.testB]);
+  return (
+    <>
+      <div class="table-wrap">
+        <table data-testid="scoring-recent">
+          <thead>
+            <tr><th>Match</th><th class="num">Score</th><th class="num">Other scoring</th></tr>
+          </thead>
+          <tbody>
+            {data.matches.map((m) => {
+              const [a, b] = other(m);
+              return (
+                <tr key={m.id}>
+                  <td>
+                    <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
+                    {m.scoring === 'hr2' && <span class="muted" title="Played with health-run scoring" data-testid="scoring-recent-hr"> +</span>}
+                    <div class="muted">{fmtDate(m.endedAt)}</div>
+                  </td>
+                  <td class="num" style={{ whiteSpace: 'nowrap' }}>{n(m.realA)} - {n(m.realB)}</td>
+                  <td class="num" style={{ whiteSpace: 'nowrap' }}>
+                    {a === null || b === null ? '-' : `${n(a)} - ${n(b)}`}
+                    {m.otherAhead && <span class="muted" title="The other scoring had the other team ahead"> *</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">
+        + Played with health-run scoring: Score is the health-run total and Other scoring is the previous scoring.
+        Otherwise Score is the previous scoring and Other scoring is health-run scoring.
+      </p>
+      {data.matches.some((m) => m.otherAhead) && <p class="muted">* The other scoring had the other team ahead.</p>}
+    </>
+  );
+}
+
 /** The public explainer for health-run scoring, which runs on the servers
  *  next to the real score while it is tested. Written for players: plain
  *  words, and only the examples the design spec gives. Static apart from the
@@ -102,22 +151,45 @@ export function Scoring() {
   // failure leaves the built-in lengths and shows only in the recent section.
   const recent = useFetch((s) => api.scoringRecent(s), []);
   const live = recent.data?.lengths ?? {};
+  // The admin setting (src/healthRunMode.ts): 'all_pugs' when PUGs are scored
+  // this way. Until the list loads, and on any error, the testing text shows.
+  const real = recent.data?.mode === 'all_pugs';
   return (
     <div class="page page--list">
-      <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
-      <p class="balance-banner">
-        A new way to score versus rounds that we are testing in the background.{' '}
-        <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
-        real score.
-      </p>
-      <DocLayout sections={SECTIONS}>
+      {real ? (
+        <>
+          <PageHeader eyebrow="Scoring" title="Health-run scoring" />
+          <p class="balance-banner" data-testid="scoring-real">
+            <strong>This is how PUG matches are scored.</strong> It replaced the previous scoring, which paid
+            almost everything for reaching the saferoom. Wins, losses and ranks come from this score.
+          </p>
+        </>
+      ) : (
+        <>
+          <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
+          <p class="balance-banner">
+            A new way to score versus rounds that we are testing in the background.{' '}
+            <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
+            real score.
+          </p>
+        </>
+      )}
+      <DocLayout sections={sectionsFor(real)}>
         <Panel id="why">
           <h3>Why</h3>
-          <p>
-            Today almost all of a map's points come from reaching the saferoom. A team can play a
-            strong map, wipe near the end and get almost nothing. A team that limps in on 1 health
-            gets nearly everything.
-          </p>
+          {real ? (
+            <p>
+              Under the previous scoring almost all of a map's points came from reaching the saferoom. A
+              team could play a strong map, wipe near the end and get almost nothing. A team that limped in
+              on 1 health got nearly everything.
+            </p>
+          ) : (
+            <p>
+              Today almost all of a map's points come from reaching the saferoom. A team can play a
+              strong map, wipe near the end and get almost nothing. A team that limps in on 1 health
+              gets nearly everything.
+            </p>
+          )}
           <p>Health-run scoring pays for staying healthy across the whole map.</p>
         </Panel>
 
@@ -213,6 +285,16 @@ export function Scoring() {
         <Panel id="in-game">
           <h3>See it in game</h3>
           <p>Type these in game chat.</p>
+          {real ? (
+            <dl class="howto-cmds">
+              <dt><code>!health</code></dt>
+              <dd>Shows your team's breakdown right now: walking, tank and saferoom points, what you have banked and what you would score if you finish.</dd>
+              <dt><code>!newhealth</code></dt>
+              <dd>Turns on updates in chat during the round.</dd>
+              <dt><code>!scores</code></dt>
+              <dd>Shows every round; <code>!scoresalt full</code> adds each part of every round.</dd>
+            </dl>
+          ) : (
           <dl class="howto-cmds">
             <dt><code>!newhealth</code></dt>
             <dd>Turns on updates in chat during the round.</dd>
@@ -223,14 +305,28 @@ export function Scoring() {
             <dt><code>!scoresalt full</code></dt>
             <dd>The same, with each part of every round.</dd>
           </dl>
+          )}
         </Panel>
 
         <Panel id="recent">
-          <h3>Recent matches under this scoring</h3>
+          <h3>{real ? 'Recent matches' : 'Recent matches under this scoring'}</h3>
           <p>The last ranked matches with both scores. Open one to see each half.</p>
           <RecentScoring data={recent.data} error={recent.error} />
         </Panel>
 
+        {real ? (
+          <Panel id="previous">
+            <h3>The previous scoring</h3>
+            <p>
+              Before, a half scored its distance plus a health bonus, multiplied by the survivors who made the
+              saferoom and by the map. Scrims and tournament games still use it for now.
+            </p>
+            <p>
+              Tell us what you think in the{' '}
+              <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
+            </p>
+          </Panel>
+        ) : (
         <Panel id="test">
           <h3>This is a test</h3>
           <p>
@@ -242,6 +338,7 @@ export function Scoring() {
             <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
           </p>
         </Panel>
+        )}
       </DocLayout>
     </div>
   );

@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AltReport, AltReportHalf, AltReportHalfHr2, AltReportHr2 } from '../../../api';
 import { parseAdminPath } from '../adminRoutes';
 
-const { mockAdmin } = vi.hoisted(() => ({ mockAdmin: { altScoring: vi.fn(), altScoringHr2: vi.fn() } }));
+const { mockAdmin } = vi.hoisted(() => ({ mockAdmin: {
+  altScoring: vi.fn(), altScoringHr2: vi.fn(),
+  healthRunMode: vi.fn(async () => ({ mode: 'off' as const })), setHealthRunMode: vi.fn(),
+} }));
 vi.mock('../../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api')>();
   return { ...actual, adminApi: { ...actual.adminApi, ...mockAdmin } };
@@ -402,5 +405,58 @@ describe('AltScoring, hr2 length check', () => {
     render(<AltScoring />);
     await waitFor(() => expect(screen.getByTestId('alt-summary')).toBeTruthy());
     expect(screen.queryByTestId('alt-lendiff')).toBeNull();
+  });
+});
+
+describe('AltScoring, health-run scoring real mode', () => {
+  it('a health-run match: Score is its total, Other scoring the stock score, with a marker and a stock column', async () => {
+    const hrMatch = {
+      ...hr2Report.matches[0], id: 960, realA: 1300, realB: 1100, realWinner: 'a', differs: true,
+      scoringRule: 'hr2', scoringSeen: 'hr2', healthRun: true, otherA: 600, otherB: 640, otherWinner: 'b',
+      halves: [{ ...half2(0, 1, 'a', 494, 100, 86, 131), stock: 560 }, { ...half2(0, 2, 'b', 247, 75, 0, 0), stock: null }],
+    };
+    mockAdmin.altScoringHr2.mockResolvedValue({
+      ...hr2Report,
+      summary: { ...hr2Report.summary, healthRun: { matches: 1, complete: 1, differentWinner: 1 } },
+      matches: [hrMatch, { ...hr2Report.matches[0], scoringRule: 'std', scoringSeen: 'hr2' }],
+    });
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-matches')).toBeTruthy());
+    const head = [...screen.getByTestId('alt-matches').querySelectorAll('thead th')].map((th) => th.textContent);
+    expect(head.slice(3, 5)).toEqual(['Score (A - B)', 'Other scoring (A - B)']);
+    const rows = screen.getByTestId('alt-matches').querySelectorAll('tbody > tr');
+    const cells = [...rows[0].querySelectorAll('td')].map((td) => td.textContent);
+    expect(cells[0]).toBe('#960 HR');
+    expect(cells.slice(3, 5)).toEqual(['1300 - 1100', '600 - 640']);
+    expect(cells[5]).toMatch(/^different/);
+    // A stock match keeps hr2 as its other scoring; a report that disagrees with the rule is marked.
+    const std = [...rows[1].querySelectorAll('td')].map((td) => td.textContent);
+    expect(std[0]).toBe('#950 rule?');
+    expect(std[4]).toBe('1300 - 1100');
+    expect(screen.getByTestId('alt-summary-hr').textContent).toMatch(/Stock score puts the other team ahead\s*1 of 1/);
+    fireEvent.click(rows[0]);
+    const halves = screen.getByTestId('alt-halves-960');
+    expect([...halves.querySelectorAll('thead th')].map((th) => th.textContent)).toContain('Stock');
+    expect([...halves.querySelectorAll('tbody tr')].map((r) => [...r.querySelectorAll('td')].at(-3)!.textContent)).toEqual(['560', '-']);
+  });
+
+  it('the setting: shows the current mode, warns, and confirms before turning it on', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
+    mockAdmin.setHealthRunMode.mockResolvedValue({ mode: 'all_pugs' });
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const was = window.confirm;
+    window.confirm = confirm;
+    render(<AltScoring />);
+    const on = await screen.findByRole('button', { name: 'Health-run scoring' });
+    expect(screen.getByRole('button', { name: 'Stock scoring' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('hr-real-mode').textContent).toMatch(/Warning: with health-run scoring on, the health-run total is the real score of every new queue PUG/);
+    fireEvent.click(on);
+    expect(mockAdmin.setHealthRunMode).not.toHaveBeenCalled();
+    fireEvent.click(on);
+    await waitFor(() => expect(screen.getByTestId('hr-real-on')).toBeTruthy());
+    expect(mockAdmin.setHealthRunMode).toHaveBeenCalledWith('all_pugs');
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(document.body.textContent).not.toMatch(/\u2014/);
+    window.confirm = was;
   });
 });

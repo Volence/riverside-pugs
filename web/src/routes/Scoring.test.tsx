@@ -167,3 +167,43 @@ describe('Scoring: recent matches under this scoring', () => {
     expect(container.querySelector('#test')!.textContent).toContain('This is a test');
   });
 });
+
+describe('Scoring when health-run scoring is the real scoring', () => {
+  it('says this is how PUG matches are scored, describes the previous scoring, and labels the list both ways', async () => {
+    mockApi.scoringRecent.mockResolvedValue({
+      mode: 'all_pugs',
+      matches: [
+        { id: 990, endedAt: '2026-12-05 12:00:00', campaign: 'dead_air', realA: 2306, realB: 1975, testA: 2306, testB: 1975, otherAhead: true, scoring: 'hr2', otherA: 600, otherB: 640 },
+        { id: 980, endedAt: '2026-12-01 12:00:00', campaign: 'no_mercy', realA: 500, realB: 400, testA: 900, testB: 800, otherAhead: false, scoring: 'std', otherA: 900, otherB: 800 },
+      ],
+    });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(screen.getByTestId('scoring-real')).toBeTruthy());
+    expect(container.querySelector('h2')!.textContent).toBe('Health-run scoring');
+    expect(screen.getByTestId('scoring-real').textContent).toContain('This is how PUG matches are scored.');
+    expect(container.querySelector('#test')).toBeNull();
+    expect(container.querySelector('#previous')!.textContent).toContain('The previous scoring');
+    expect(container.querySelector('#why')!.textContent).toContain('Under the previous scoring');
+    const table = screen.getByTestId('scoring-recent');
+    expect([...table.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['Match', 'Score', 'Other scoring']);
+    const rows = table.querySelectorAll('tbody > tr');
+    expect([...rows[0].querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['2,306 - 1,975', '600 - 640 *']);
+    expect([...rows[1].querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['500 - 400', '900 - 800']);
+    expect(screen.getAllByTestId('scoring-recent-hr')).toHaveLength(1);
+    const text = container.textContent!;
+    expect(text).not.toContain('\u2014');
+    expect(text).not.toMatch(/\bhr[12]\b|shadow|\bstd\b|in testing|rightful/i);
+  });
+
+  it('off: today\'s text and table even with the new fields present', async () => {
+    mockApi.scoringRecent.mockResolvedValue({
+      mode: 'off',
+      matches: [{ id: 902, endedAt: '2026-11-20 12:00:00', campaign: 'dead_air', realA: 1650, realB: 1420, testA: 2306, testB: 2335, otherAhead: true, scoring: 'std', otherA: 2306, otherB: 2335 }],
+    });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(screen.getByTestId('scoring-recent')).toBeTruthy());
+    expect(container.querySelector('h2')!.textContent).toBe('Health-run scoring (in testing)');
+    expect([...screen.getByTestId('scoring-recent').querySelectorAll('th')].map((th) => th.textContent)).toEqual(['Match', 'Real score', 'Test score']);
+    expect(container.querySelector('#test')).toBeTruthy();
+  });
+});

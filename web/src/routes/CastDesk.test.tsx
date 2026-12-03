@@ -36,6 +36,18 @@ describe('caster desk', () => {
     expect(container.querySelector('.desk__feed')).not.toBeNull();
   });
 
+  it('a map under health-run scoring: Walk, Tank, Saferoom, Banked and If they finish in place of !health', () => {
+    const base = sampleFeed(defaultStudioState(), Date.now());
+    const healthRun = { walk: 581, tank: 186, door: 0, banked: 767, ifFinish: 1081, toBeat: 0 };
+    const feed = { ...base, live: { ...base.live!, hud: { ...base.live!.hud!, scores: null, healthRun } } };
+    const { container } = render(<DeskBody feed={feed} />);
+    const now = container.querySelector('[data-testid="desk-healthrun"]')!;
+    expect([...now.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Walk', 'Tank', 'Saferoom', 'Banked', 'If they finish']);
+    expect([...now.querySelectorAll('dd')].map((d) => d.textContent)).toEqual(['581', '186', '0', '767', '1,081']);
+    expect(now.textContent).toContain('First round: no target yet');
+    expect(now.textContent).not.toMatch(/Pills|Wipe now/);
+  });
+
   it('is the studio for a caster: number keys cut scenes and save, the match picker is there', async () => {
     const studio = defaultStudioState();
     const feed = sampleFeed(studio, Date.now());

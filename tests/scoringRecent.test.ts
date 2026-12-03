@@ -47,12 +47,12 @@ const get = async (steamid?: string) => {
 
 describe('GET /api/scoring/recent', () => {
   it('is empty with no test scoring', async () => {
-    expect(await get()).toEqual({ matches: [], lengths: {} });
+    expect(await get()).toEqual({ matches: [], lengths: {}, mode: 'off' });
   });
 
   it('has no complete match with only one half scored, but the half still reports its length', async () => {
     scored({}, 0);
-    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 } });
+    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 }, mode: 'off' });
   });
 
   it('lists the newest ten complete public PUGs, newest first, with real and test totals', async () => {
@@ -64,6 +64,7 @@ describe('GET /api/scoring/recent', () => {
     expect(matches.map((m) => m.id)).toEqual(made.slice(2).reverse());
     expect(matches[0]).toEqual({
       id: made[11], endedAt: '2026-11-20 12:00:00', campaign: 'no_mercy', realA: 500, realB: 400, testA: 600, testB: 247, otherAhead: false,
+      scoring: 'std', otherA: 600, otherB: 247,
     });
     expect(matches[1]).toMatchObject({ id: made[10], testA: 110, testB: 247, otherAhead: true });
     expect(scoringRecent(db).length).toBe(10);
@@ -176,5 +177,32 @@ describe('GET /api/scoring/recent lengths', () => {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all(...Array(n).fill(1)) as { detail: string }[]).map((p) => p.detail);
     expect(plan[0]).toBe('SEARCH a USING INDEX idx_match_round_alt_rule (rule=?)');
     expect(plan.filter((d) => /^SCAN|TEMP B-TREE/.test(d))).toEqual([]);
+  });
+});
+
+describe('health-run scoring real mode on /api/scoring/recent', () => {
+  it('a match played under it: scoring hr2, the other scoring from each half\'s stock score; the mode is read fresh', async () => {
+    const id = scored();
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2', scoring_seen = 'hr2', team_a_score = 494, team_b_score = 247 WHERE id = ?").run(id);
+    db.prepare('UPDATE match_rounds SET score = CASE half WHEN 1 THEN 494 ELSE 247 END WHERE match_id = ?').run(id);
+    const feed = db.prepare('INSERT INTO match_round_feeds (match_id, ordinal, half, parts_stock) VALUES (?, 0, ?, ?)');
+    feed.run(id, 1, 300);
+    feed.run(id, 2, 450);
+    const body = await get() as unknown as { matches: Record<string, unknown>[]; mode: string };
+    expect(body.mode).toBe('off');
+    expect(body.matches[0]).toEqual({
+      id, endedAt: '2026-11-20 12:00:00', campaign: 'no_mercy', realA: 494, realB: 247, testA: 494, testB: 247,
+      scoring: 'hr2', otherA: 300, otherB: 450, otherAhead: true,
+    });
+    // The list is cached; the setting is not.
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'all_pugs')").run();
+    expect(((await get()) as unknown as { mode: string }).mode).toBe('all_pugs');
+  });
+
+  it('a missing stock half leaves the other scoring unknown', () => {
+    const id = scored();
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(id);
+    db.prepare('INSERT INTO match_round_feeds (match_id, ordinal, half, parts_stock) VALUES (?, 0, 1, 300)').run(id);
+    expect(scoringRecent(db)[0]).toMatchObject({ scoring: 'hr2', otherA: null, otherB: null, otherAhead: false });
   });
 });

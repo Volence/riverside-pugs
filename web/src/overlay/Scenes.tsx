@@ -12,7 +12,7 @@ import { camSlots } from '../../../src/cast/layout';
 import { emptyQueue, stepAuto, type AutoCard } from './callouts';
 import {
   boomerRate, CALLOUT_MS, CAST_HUD_WINGS, DRAFT_SCENES, type CastDraftView, ITEM, soloSkeets, type CastChapter, type CastRoundResult, type TankRecap, type WitchRecap, type CastInfected, type CastLiveRound, type CastMatchView, type CastPlayer,
-  type CastSurvivor, type CastTeam, type LiveScores, type OverlayFeed, type OverlayKey, type StudioState,
+  type CastSurvivor, type CastTeam, type LiveHealthRun, type LiveScores, type OverlayFeed, type OverlayKey, type StudioState,
 } from '../../../src/cast/types';
 
 /**
@@ -775,7 +775,9 @@ function RoundHud({ studio, match, live, force = false }: {
   const infTeam = survTeam ? (survTeam.key === 'a' ? match.teams.b : match.teams.a) : null;
   return (
     <div class="ov-round">
-      {(force || studio.elements.bonus) && live.hud?.scores && <Bonus s={live.hud.scores} team={survTeam} />}
+      {(force || studio.elements.bonus) && (live.hud?.healthRun
+        ? <HealthRunBonus h={live.hud.healthRun} team={survTeam} />
+        : live.hud?.scores && <Bonus s={live.hud.scores} team={survTeam} />)}
       {el.tank && live.tank && <TankBar tank={live.tank} team={infTeam} />}
       {el.survivors && live.survivors.length > 0 && (
         <div class="ov-round__row" style={{ '--c': survTeam ? `var(--team-${survTeam.key})` : 'var(--win)' } as Record<string, string>}>
@@ -931,7 +933,9 @@ function hudData({ studio, match, live }: HudProps) {
   const rival = el.rival && reach !== null && infTeam ? { team: infTeam, reach } : null;
   const dots = el.dots && live ? live.survivors.filter((s) => s.flow !== null && s.alive) : [];
   const scores = el.bonus ? live?.hud?.scores ?? null : null;
-  return { a, b, el, bosses, progress, strip, survTeam, infTeam, mapLabel, paused, meta, tank, rival, dots, scores };
+  // A map scored under health-run scoring sends its own line in place of !health's.
+  const healthRun = el.bonus ? live?.hud?.healthRun ?? null : null;
+  return { a, b, el, bosses, progress, strip, survTeam, infTeam, mapLabel, paused, meta, tank, rival, dots, scores, healthRun };
 }
 
 const teamVar = (t: CastTeam | null, fallback: string) =>
@@ -1031,6 +1035,23 @@ function TeamMedallions({ team, live, el, layout, tankMax }: {
 export function bonusParts(s: LiveScores): { need: string | null } {
   if (s.gap === null) return { need: null };
   return { need: s.gap >= 0 ? `Need ${s.gap.toLocaleString('en-US')} to tie` : `Ahead by ${(-s.gap).toLocaleString('en-US')}` };
+}
+/** A map scored under health-run scoring (pug-match 0.3.53 sc=hr2:): the
+ *  points so far for walking, the tank and the saferoom, what is banked and
+ *  what the team scores if it finishes from here, in place of !health's line. */
+export function HealthRunBonus({ h, team }: { h: LiveHealthRun; team: CastTeam | null }) {
+  const n = (v: number) => v.toLocaleString('en-US');
+  return (
+    <div class="ov-bonus" style={teamVar(team, 'var(--win)')} data-testid="ov-healthrun">
+      <span class="ov-bonus__item"><em>Walk</em>{n(h.walk)}</span>
+      <span class="ov-bonus__item"><em>Tank</em>{n(h.tank)}</span>
+      <span class="ov-bonus__item"><em>Saferoom</em>{n(h.door)}</span>
+      <span class="ov-bonus__sep" />
+      <span class="ov-bonus__item"><em>Banked</em>{n(h.banked)}</span>
+      <span class="ov-bonus__item ov-bonus__item--made"><em>If they finish</em>{n(h.ifFinish)}</span>
+      {h.toBeat > 0 && <span class="ov-bonus__need">To beat {n(h.toBeat)}</span>}
+    </div>
+  );
 }
 function Bonus({ s, team }: { s: LiveScores; team: CastTeam | null }) {
   const { need } = bonusParts(s);
@@ -1136,7 +1157,7 @@ function PlateHud(props: HudProps & { noStacks?: boolean }) {
           {side(d.b, true)}
         </div>
         {d.strip && <Progress progress={d.progress} bosses={d.bosses} team={d.survTeam} rival={d.rival} dots={d.dots} />}
-        {d.scores && <Bonus s={d.scores} team={d.survTeam} />}
+        {d.healthRun ? <HealthRunBonus h={d.healthRun} team={d.survTeam} /> : d.scores && <Bonus s={d.scores} team={d.survTeam} />}
         {d.tank && <div class="ov-plate__tank"><TankCard tank={d.tank} team={d.infTeam} /></div>}
       </div>
       {!props.noStacks && <div class="ov-stack ov-stack--l" style={teamVar(d.a, '')}><TeamMedallions team={d.a} live={props.live} el={d.el} layout="row" tankMax={tankMax} /></div>}
@@ -1174,7 +1195,7 @@ function CornersHud(props: HudProps) {
         <span class="ov-ctag__map">{d.mapLabel}</span>
         <span class="ov-ctag__meta">{d.paused ? <b class="ov-paused">Paused</b> : null}{d.meta}</span>
         {d.strip && <Progress progress={d.progress} bosses={d.bosses} team={d.survTeam} rival={d.rival} dots={d.dots} />}
-        {d.scores && <Bonus s={d.scores} team={d.survTeam} />}
+        {d.healthRun ? <HealthRunBonus h={d.healthRun} team={d.survTeam} /> : d.scores && <Bonus s={d.scores} team={d.survTeam} />}
         {d.tank && <TankCard tank={d.tank} team={d.infTeam} />}
       </div>
       {corner(d.b, true)}
@@ -1213,7 +1234,7 @@ function RailHud(props: HudProps) {
           <span class="ov-rail__meta">{d.paused ? <b class="ov-paused">Paused</b> : null}{d.meta}</span>
         </div>
         {d.strip && <Progress progress={d.progress} bosses={d.bosses} team={d.survTeam} rival={d.rival} dots={d.dots} />}
-        {d.scores && <Bonus s={d.scores} team={d.survTeam} />}
+        {d.healthRun ? <HealthRunBonus h={d.healthRun} team={d.survTeam} /> : d.scores && <Bonus s={d.scores} team={d.survTeam} />}
         {team(d.a)}
         {team(d.b)}
         {d.tank && <TankCard tank={d.tank} team={d.infTeam} />}
@@ -1311,7 +1332,7 @@ function CastFrameHud(props: HudProps) {
       {(d.strip || d.tank || d.scores) && (
         <div class="ov-cmid" style={{ left: `${W.centre.x}px`, top: `${W.centre.y + W.centre.h + 8}px`, width: `${W.centre.w}px` }}>
           {d.strip && <Progress progress={d.progress} bosses={d.bosses} team={d.survTeam} rival={d.rival} dots={d.dots} />}
-        {d.scores && <Bonus s={d.scores} team={d.survTeam} />}
+        {d.healthRun ? <HealthRunBonus h={d.healthRun} team={d.survTeam} /> : d.scores && <Bonus s={d.scores} team={d.survTeam} />}
           {d.tank && <TankCard tank={d.tank} team={d.infTeam} />}
         </div>
       )}

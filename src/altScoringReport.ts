@@ -91,6 +91,9 @@ interface AltRow extends AltRaw {
   walkPool: number | null;
   tankDmg: number | null;
   tankDmgPts: number | null;
+  /** The half's stock score from ROUND_PARTS stock= (pug-match 0.3.53), sent
+   *  only for a half the server scored under health-run scoring; else null. */
+  stock: number | null;
 }
 
 interface MatchRow {
@@ -105,7 +108,15 @@ interface MatchRow {
   realWinner: 'a' | 'b' | 'draw' | null;
   forfeitTeam: 'a' | 'b' | null;
   realHalves: number;
+  /** matches.scoring_rule / scoring_seen (health-run scoring real mode). */
+  scoringRule: string;
+  scoringSeen: string | null;
 }
+
+/** Played under health-run scoring end to end: the real score IS the hr2
+ *  total, and the stock score is the other one (healthRunScored). */
+const playedHealthRun = (m: Pick<MatchRow, 'scoringRule' | 'scoringSeen'>) =>
+  m.scoringRule === 'hr2' && (m.scoringSeen === null || m.scoringSeen === 'hr2');
 
 /**
  * Every match with hr1 rows, newest first (`limit` matches, default 100).
@@ -189,13 +200,15 @@ const ALT_ROW_SELECT = `SELECT a.match_id AS matchId, a.ordinal, a.half, a.rule,
               (SELECT ml.map FROM match_live_maps ml WHERE ml.match_id = a.match_id AND ml.ordinal = a.ordinal LIMIT 1),
               '') AS map,
             r.score AS real,
+            (SELECT f.parts_stock FROM match_round_feeds f WHERE f.match_id = a.match_id AND f.ordinal = a.ordinal AND f.half = a.half) AS stock,
             (SELECT me.ended_at FROM matches me WHERE me.id = a.match_id) AS endedAt
      FROM match_round_alt a
      LEFT JOIN match_rounds r ON r.match_id = a.match_id AND r.ordinal = a.ordinal AND r.half = a.half`;
 
 const MATCH_ROW_SELECT = `SELECT m.id, m.state, m.kind, m.voided_at AS voidedAt, m.campaign, m.ended_at AS endedAt,
             m.team_a_score AS realA, m.team_b_score AS realB, m.winner AS realWinner, m.forfeit_team AS forfeitTeam,
-            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves
+            (SELECT COUNT(*) FROM match_rounds r WHERE r.match_id = m.id) AS realHalves,
+            m.scoring_rule AS scoringRule, m.scoring_seen AS scoringSeen
      FROM matches m`;
 
 /** Every row of one rule, for the admin report (a whole-table read). */
@@ -333,6 +346,9 @@ export interface AltReportHalfHr2 {
   curve: number[] | null;
   tankOpen: number | null;
   tankClose: number | null;
+  /** The half's stock score, sent only for a half scored under health-run
+   *  scoring (ROUND_PARTS stock=); null otherwise. */
+  stock: number | null;
 }
 
 export interface AltReportMatchHr2 {
@@ -358,6 +374,19 @@ export interface AltReportMatchHr2 {
   /** hr1's winner against hr2's; null when incomplete. */
   rulesDiffer: boolean | null;
   counted: boolean;
+  /** The rule the match was set up for, and what its server reported (null:
+   *  nothing reported). 'hr2' with a matching report: the real score IS the
+   *  hr2 total, and `other*` is the stock score. */
+  scoringRule: string;
+  scoringSeen: string | null;
+  /** The scoring that did NOT decide the match: the hr2 totals for a stock
+   *  match, the stock totals (ROUND_PARTS stock=) for a health-run one. Null
+   *  when not every half has it. */
+  otherA: number | null;
+  otherB: number | null;
+  otherWinner: string | null;
+  /** scoringRule 'hr2' and the server agreed (or said nothing). */
+  healthRun: boolean;
   halves: AltReportHalfHr2[];
 }
 
@@ -397,6 +426,12 @@ export interface AltReportHr2 {
     /** Server-computed halves whose sent length is more than 3% off the site table. */
     lengthDiffersHalves: number;
     recalculated: AltSummaryCounts;
+    /** Matches played under health-run scoring (the real score is the hr2
+     *  total). They are left out of the counts above, whose "different
+     *  winner" compares hr2 with a stock real score; here differentWinner
+     *  is the stock score picking another winner. A match whose server
+     *  reported another rule than it was set up for is in neither. */
+    healthRun: { matches: number; complete: number; differentWinner: number };
   };
   /** Counted halves, stored and recalculated, per map. */
   maps: AltMapRowHr2[];
@@ -466,7 +501,7 @@ function hr2HalvesByIds(db: DB, ids: number[]): Map<number, Hr2Half[]> {
 function halfBase(r: AltRow) {
   return {
     ordinal: r.ordinal, half: r.half, map: r.map, survTeam: r.survTeam, real: r.real,
-    tankPct: r.tankPct, tankBy: r.tankBy, survivorsIn: r.survivorsIn,
+    tankPct: r.tankPct, tankBy: r.tankBy, survivorsIn: r.survivorsIn, stock: r.stock,
     // Read back through the parser that admitted it, so a hand-edited row cannot reach the page malformed.
     curve: r.curve === null ? null : parseAltCurve(r.curve), tankOpen: r.tankOpen, tankClose: r.tankClose,
   };
@@ -510,11 +545,29 @@ function scoreMatchHr2(m: MatchRow, halves: Hr2Half[]) {
   const altWinner = winnerOf(altA, altB);
   const hr1Winner = winnerOf(hr1A, hr1B);
   const complete = scored === halves.length && halves.length === m.realHalves && m.realHalves > 0;
-  const differs = complete && m.realWinner !== null ? altWinner !== m.realWinner : null;
   const rulesDiffer = complete ? altWinner !== hr1Winner : null;
   const recalculated = halves.some((h) => h.recalculated !== false);
   const counted = m.state === 'completed' && m.voidedAt === null && m.kind === 'pug' && complete;
-  return { altA, altB, altWinner, hr1A, hr1B, hr1Winner, complete, differs, rulesDiffer, recalculated, counted };
+  // The other scoring: hr2 for a stock match; for a match played under
+  // health-run scoring, the stock score each half reported (all or nothing).
+  const healthRun = playedHealthRun(m);
+  let otherA: number | null = altA;
+  let otherB: number | null = altB;
+  let otherWinner: string | null = altWinner;
+  if (healthRun) {
+    const whole = halves.length === m.realHalves && m.realHalves > 0 && halves.every((h) => h.stock !== null);
+    otherA = whole ? halves.filter((h) => h.survTeam === 'a').reduce((n, h) => n + h.stock!, 0) : null;
+    otherB = whole ? halves.filter((h) => h.survTeam === 'b').reduce((n, h) => n + h.stock!, 0) : null;
+    otherWinner = otherA === null || otherB === null ? null : winnerOf(otherA, otherB);
+  }
+  // Would the other scoring have picked another winner.
+  const differs = healthRun
+    ? (otherWinner !== null && m.realWinner !== null ? otherWinner !== m.realWinner : null)
+    : (complete && m.realWinner !== null ? altWinner !== m.realWinner : null);
+  return {
+    altA, altB, altWinner, hr1A, hr1B, hr1Winner, complete, differs, rulesDiffer, recalculated, counted,
+    healthRun, scoringRule: m.scoringRule, scoringSeen: m.scoringSeen, otherA, otherB, otherWinner,
+  };
 }
 
 /**
@@ -536,19 +589,31 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   const recalcSum = zero();
   let mismatchedHalves = 0;
   let lengthDiffersHalves = 0;
+  const healthRun = { matches: 0, complete: 0, differentWinner: 0 };
   const countedHalves: Hr2Half[] = [];
   const matches: AltReportMatchHr2[] = [];
   for (const m of matchRows) {
     const halves = byMatch.get(m.id) ?? [];
     const s = scoreMatchHr2(m, halves);
     const sum = s.recalculated ? recalcSum : realSum;
-    sum.matchesWithData++;
+    // The counts compare hr2 with a stock real score: only stock matches.
+    const stockScale = m.scoringRule === 'std' && (m.scoringSeen === null || m.scoringSeen === 'std');
+    if (stockScale) sum.matchesWithData++;
+    if (s.healthRun) {
+      healthRun.matches++;
+      if (s.counted && s.otherWinner !== null) {
+        healthRun.complete++;
+        if (s.differs) healthRun.differentWinner++;
+      }
+    }
     mismatchedHalves += halves.filter((h) => h.mismatch).length;
     lengthDiffersHalves += halves.filter((h) => h.lengthDiffers).length;
     if (s.counted) {
-      sum.complete++;
-      if (s.differs) sum.differentWinner++;
-      if (s.rulesDiffer) sum.rulesDiffer++;
+      if (stockScale) {
+        sum.complete++;
+        if (s.differs) sum.differentWinner++;
+        if (s.rulesDiffer) sum.rulesDiffer++;
+      }
       for (const h of halves) {
         sum.parts.walk += h.walk ?? 0;
         sum.parts.tank += h.tank ?? 0;
@@ -569,7 +634,7 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   };
   return {
     rule: 'hr2',
-    summary: { ...finish(realSum), mismatchedHalves, lengthDiffersHalves, recalculated: finish(recalcSum) },
+    summary: { ...finish(realSum), mismatchedHalves, lengthDiffersHalves, recalculated: finish(recalcSum), healthRun },
     maps: mapTableHr2(countedHalves, latestReportedLengths(db)),
     matches,
   };
@@ -715,9 +780,16 @@ export interface PublicHealthRunHalf {
   survivorsIn: number;
   /** Worked out afterwards from the old data (tank damage from damage stats). */
   recalculated: boolean;
+  /** A match played under health-run scoring: what the old (stock) scoring
+   *  would have given this half, when the server sent it. Absent otherwise. */
+  stock?: number;
 }
 
 export interface PublicHealthRun {
+  /** 'hr2': the match was played under health-run scoring, so these numbers
+   *  ARE its score (and otherWinner is always false). 'std': the old panel,
+   *  a test beside the real score. */
+  scoring: 'std' | 'hr2';
   /** Some half is recalculated from the recorded match data. */
   recalculated: boolean;
   /** Every half the real score has is here and worked out. */
@@ -763,13 +835,15 @@ function publicOf(m: MatchRow, halves: Hr2Half[]): PublicHealthRun {
       // A stored tdp above the stored tank (a server bug the admin page flags) must not show as negative here.
       tankDamage: h.tankDmgPts, tankHealth: h.tankHealthPts === null ? null : Math.max(0, h.tankHealthPts),
       hadTank: h.row.tanks > 0, survivorsIn: h.survivorsIn, recalculated: h.recalculated !== false,
+      ...(s.healthRun && h.stock !== null ? { stock: h.stock } : {}),
     };
     const last = maps[maps.length - 1];
     if (last && last.ordinal === h.ordinal) last.halves.push(half);
     else maps.push({ ordinal: h.ordinal, map: h.map, halves: [half] });
   }
   // A forfeit's score is not a played result, and a tie favours nobody.
-  const otherWinner = s.complete && m.forfeitTeam === null && (m.realWinner === 'a' || m.realWinner === 'b')
+  // Under health-run scoring these totals are the score itself: no other winner.
+  const otherWinner = !s.healthRun && s.complete && m.forfeitTeam === null && (m.realWinner === 'a' || m.realWinner === 'b')
     && s.altWinner !== 'draw' && s.altWinner !== m.realWinner;
-  return { recalculated: s.recalculated, complete: s.complete, totalA: s.altA, totalB: s.altB, otherWinner, maps };
+  return { scoring: s.healthRun ? 'hr2' : 'std', recalculated: s.recalculated, complete: s.complete, totalA: s.altA, totalB: s.altB, otherWinner, maps };
 }

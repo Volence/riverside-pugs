@@ -116,6 +116,24 @@ describe('gameplay overlay: the broadcast looks', () => {
     expect(off.querySelector('.ov-bonus')).toBeNull();
   });
 
+  it('a map under health-run scoring shows its own line in every look, in place of !health', () => {
+    const healthRun = { walk: 581, tank: 186, door: 0, banked: 767, ifFinish: 1081, toBeat: 1200 };
+    const withHr = (patch: Parameters<typeof feed>[0]) => {
+      const f = feed(patch);
+      return { ...f, live: { ...f.live!, hud: { progress: 40, tank: 70, witch: 30, rivalReach: null, ...f.live!.hud, scores: null, healthRun } } };
+    };
+    for (const hudStyle of ['plate', 'corners', 'rail', 'frame', 'scorebug'] as const) {
+      const { container } = render(<Overlay which="gameplay" feed={withHr({ hudStyle, elements: allOn })} now={Date.now()} />);
+      const line = container.querySelector('[data-testid="ov-healthrun"]');
+      expect(line, hudStyle).not.toBeNull();
+      expect(line!.textContent).toBe('Walk581Tank186Saferoom0Banked767If they finish1,081To beat 1,200');
+      expect(line!.textContent).not.toMatch(/Pills|Wipe now|Health/);
+      cleanup();
+    }
+    const off = render(<Overlay which="gameplay" feed={withHr({ elements: { ...allOn, bonus: false } })} now={Date.now()} />).container;
+    expect(off.querySelector('[data-testid="ov-healthrun"]')).toBeNull();
+  });
+
   it("marks the opponent's reach and each survivor's own progress on the strip", () => {
     const { container } = render(<Overlay which="gameplay" feed={feed()} now={Date.now()} />);
     expect(container.querySelector('.ov-pg__rival')?.textContent).toBe('CRW 74%');

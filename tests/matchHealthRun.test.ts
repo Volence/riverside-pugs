@@ -74,7 +74,7 @@ describe('GET /api/matches/:id healthRun', () => {
     const body = (await get(id)).json();
     // The stored parts are shown as stored (900 does not match its raw: the public view carries no mismatch flag).
     expect(body.healthRun).toEqual({
-      recalculated: false, complete: true, totalA: 811, totalB: 975, otherWinner: true,
+      scoring: 'std', recalculated: false, complete: true, totalA: 811, totalB: 975, otherWinner: true,
       maps: [{
         ordinal: 0, map: GARAGE, halves: [
           { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: false },
@@ -227,5 +227,20 @@ describe('publicHealthRun review fixes', () => {
       const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(n).fill(id)) as { detail: string }[]).map((p) => p.detail);
       expect(plan.filter((d) => /^SCAN|LIST SUBQUERY/.test(d)), sql).toEqual([]);
     }
+  });
+});
+
+describe('GET /api/matches/:id healthRun, a match played under health-run scoring', () => {
+  it('scoring hr2, the old scoring per half where sent, and never an other winner', async () => {
+    const id = matchWith({ winner: 'a' });
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2', scoring_seen = 'hr2' WHERE id = ?").run(id);
+    mapsAndRounds(id, [GARAGE]);
+    altRow(id, 0, 1, 'hr2', { ws: 255 }, { walk: 494, tank: 0, door: 0 }, { mapLen: 25983 });
+    altRow(id, 0, 2, 'hr2', { ws: 127.5 }, { walk: 900, tank: 0, door: 0 }, { mapLen: 25983 });
+    db.prepare('INSERT INTO match_round_feeds (match_id, ordinal, half, parts_stock) VALUES (?, 0, 1, 560)').run(id);
+    const hr = (await get(id)).json().healthRun;
+    expect(hr).toMatchObject({ scoring: 'hr2', totalA: 494, totalB: 900, otherWinner: false });
+    expect(hr.maps[0].halves[0].stock).toBe(560);
+    expect(hr.maps[0].halves[1]).not.toHaveProperty('stock');
   });
 });

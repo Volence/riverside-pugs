@@ -318,6 +318,7 @@ describe('buildAltReportHr2', () => {
         matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0,
         lengthDiffersHalves: 0,
         recalculated: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } },
+        healthRun: { matches: 0, complete: 0, differentWinner: 0 },
       },
       maps: [],
       matches: [],
@@ -393,7 +394,7 @@ describe('buildAltReportHr2', () => {
       tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
       hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
       tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false, lengthDiffers: false,
-      curve: null, tankOpen: null, tankClose: null,
+      curve: null, tankOpen: null, tankClose: null, stock: null,
     });
     // The multipliers reach the hr1 total only.
     expect(h.hr1Total).toBe(613 + 129 + 230);
@@ -663,5 +664,39 @@ describe('buildAltReportHr2, halves recorded under hr1', () => {
     expect(summary).toMatchObject({ matchesWithData: 1, complete: 1, differentWinner: 1 });
     expect(summary.recalculated).toMatchObject({ matchesWithData: 1, complete: 1, differentWinner: 0, share: { walk: 1, tank: 0, door: 0 } });
     expect(mapRows).toEqual([expect.objectContaining({ map: 'l4d_vs_airport03_garage', halves: 1, recalculatedHalves: 1, mapLen: 25983 })]);
+  });
+});
+
+describe('buildAltReportHr2 with health-run scoring as the real score', () => {
+  let db: DB;
+  beforeEach(() => {
+    db = openDb(':memory:');
+    db.prepare("INSERT INTO seasons (name) VALUES ('t')").run();
+  });
+  const oneMap = (id: number, rule: string, seen: string | null, a: number, b: number, winner: string) => {
+    match(db, id, { a, b, winner });
+    db.prepare('UPDATE matches SET scoring_rule = ?, scoring_seen = ? WHERE id = ?').run(rule, seen, id);
+    maps(db, id, 'match_maps', ['l4d_vs_airport03_garage']);
+    db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (?, 0, 1, 'a', ?), (?, 0, 2, 'b', ?)").run(id, a, id, b);
+    hr2(db, id, { ordinal: 0, half: 1, surv: 'a', walk: a, tank: 0, door: 0 });
+    hr2(db, id, { ordinal: 0, half: 2, surv: 'b', walk: b, tank: 0, door: 0 });
+  };
+
+  it('the other scoring of a health-run match is its stock score; it stays out of the stock counts', () => {
+    oneMap(1, 'hr2', 'hr2', 900, 800, 'a');
+    const feed = db.prepare('INSERT INTO match_round_feeds (match_id, ordinal, half, parts_stock) VALUES (1, 0, ?, ?)');
+    feed.run(1, 300);
+    feed.run(2, 450);
+    oneMap(2, 'std', null, 500, 400, 'a');
+    oneMap(3, 'std', 'hr2', 500, 400, 'a'); // the server disagreed: on neither scale
+    const r = buildAltReportHr2(db);
+    const m1 = r.matches.find((m) => m.id === 1)!;
+    expect(m1).toMatchObject({ scoringRule: 'hr2', scoringSeen: 'hr2', healthRun: true, otherA: 300, otherB: 450, otherWinner: 'b', differs: true });
+    expect(m1.halves.map((h) => h.stock)).toEqual([300, 450]);
+    expect(r.matches.find((m) => m.id === 2)!).toMatchObject({ healthRun: false, otherA: 500, otherB: 400, otherWinner: 'a', differs: false });
+    expect(r.matches.find((m) => m.id === 3)!).toMatchObject({ healthRun: false, scoringSeen: 'hr2' });
+    expect(r.summary.matchesWithData).toBe(1);
+    expect(r.summary.complete).toBe(1);
+    expect(r.summary.healthRun).toEqual({ matches: 1, complete: 1, differentWinner: 1 });
   });
 });

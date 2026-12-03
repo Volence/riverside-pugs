@@ -4,6 +4,7 @@ import { completedPug } from '../matchKinds.js';
 import { viewerFor, visibleMatchesSql } from '../matchVisibility.js';
 import { latestReportedLengths, publicHealthRuns } from '../altScoringReport.js';
 import { STOCK_VERSUS_MAPS } from '../altMapLengthTable.js';
+import { healthRunRealMode, type HealthRunRealMode } from '../healthRunMode.js';
 
 export interface ScoringRecentMatch {
   id: number;
@@ -14,8 +15,15 @@ export interface ScoringRecentMatch {
   /** The test scoring's totals. */
   testA: number;
   testB: number;
-  /** The test totals do not favour the team that won. */
+  /** The other scoring's totals do not favour the team that won. */
   otherAhead: boolean;
+  /** 'hr2': played under health-run scoring, so realA/realB (= testA/testB)
+   *  are health-run totals and otherA/otherB the old (stock) scoring. 'std':
+   *  otherA/otherB are the test totals, as testA/testB. */
+  scoring: 'std' | 'hr2';
+  /** The scoring that did not decide the match; null when a half lacks it. */
+  otherA: number | null;
+  otherB: number | null;
 }
 
 /** Rows on the public /scoring page. */
@@ -36,6 +44,9 @@ export interface ScoringRecentBody {
   /** The servers' latest reported length per stock map, where one exists; the
    *  page shows its built-in length for a map left out. */
   lengths: Record<string, number>;
+  /** The admin setting (src/healthRunMode.ts): 'all_pugs' when new PUGs are
+   *  scored with health-run scoring. Drives the page's wording. */
+  mode?: HealthRunRealMode;
 }
 
 const STOCK_MAP_NAMES = STOCK_VERSUS_MAPS.flatMap((c) => c.maps);
@@ -67,9 +78,25 @@ export function scoringRecent(db: DB): ScoringRecentMatch[] {
     if (out.length >= SCORING_RECENT_LIMIT) break;
     const hr = runs.get(r.id);
     if (!hr || !hr.complete) continue;
-    out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead: hr.otherWinner });
+    if (hr.scoring === 'hr2') {
+      const halves = hr.maps.flatMap((x) => x.halves);
+      const whole = halves.every((h) => h.stock !== undefined);
+      const sum = (t: 'a' | 'b') => halves.filter((h) => h.team === t).reduce((n, h) => n + (h.stock ?? 0), 0);
+      const otherA = whole ? sum('a') : null;
+      const otherB = whole ? sum('b') : null;
+      const realWinner = r.realA > r.realB ? 'a' : r.realB > r.realA ? 'b' : null;
+      const otherAhead = otherA !== null && otherB !== null && realWinner !== null && otherA !== otherB
+        && (otherA > otherB ? 'a' : 'b') !== realWinner;
+      out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead, scoring: 'hr2', otherA, otherB });
+      continue;
+    }
+    out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead: hr.otherWinner, scoring: 'std', otherA: hr.totalA, otherB: hr.totalB });
   }
   return out;
+}
+
+function realMode(db: DB): HealthRunRealMode {
+  try { return healthRunRealMode(db); } catch { return 'off'; }
 }
 
 /** Public: the recent matches table on /scoring. */
@@ -77,7 +104,8 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
   const { db } = opts;
   app.get('/api/scoring/recent', async (req): Promise<ScoringRecentBody> => {
     const hit = cache.get(db);
-    if (hit && Date.now() < hit.until) return hit.body;
+    // The setting is read fresh (one keyed row), so a switch shows at once.
+    if (hit && Date.now() < hit.until) return { ...hit.body, mode: realMode(db) };
     // Each half fails alone: an empty list or no lengths, never a broken page.
     let matches: ScoringRecentMatch[] = [];
     let lengths: Record<string, number> = {};
@@ -93,6 +121,6 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
     }
     const body = { matches, lengths };
     cache.set(db, { until: Date.now() + (matches.length > 0 ? CACHE_MS : CACHE_EMPTY_MS), body });
-    return body;
+    return { ...body, mode: realMode(db) };
   });
 }

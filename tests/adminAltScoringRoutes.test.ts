@@ -93,3 +93,27 @@ describe('GET /api/admin/balance/alt-scoring', () => {
     expect((await a.inject({ method: 'GET', url: `${URL}?rule=hr3`, cookies })).statusCode).toBe(400);
   });
 });
+
+describe('/api/admin/balance/alt-scoring/mode (health-run scoring real mode)', () => {
+  let db: ReturnType<typeof openDb>;
+  beforeEach(() => { db = openDb(':memory:'); });
+  const server = () => buildServer({ config: loadConfig({}), db, orchestrator: stubOrchestrator(), serverCleaner: async () => {}, serverExec: async () => {} });
+  const M = `${URL}/mode`;
+
+  it('admins read and set it; anything but off or all_pugs is refused; others are refused', async () => {
+    const a = await server();
+    expect((await a.inject({ method: 'GET', url: M })).statusCode).toBe(401);
+    const user = await authedCookie(a, db, USER);
+    expect((await a.inject({ method: 'POST', url: M, cookies: user, payload: { mode: 'all_pugs' } })).statusCode).toBe(403);
+    const cookies = await authedCookie(a, db, ADMIN);
+    db.prepare('UPDATE players SET is_admin = 1 WHERE steamid = ?').run(ADMIN);
+    expect((await a.inject({ method: 'GET', url: M, cookies })).json()).toEqual({ mode: 'off' });
+    expect((await a.inject({ method: 'POST', url: M, cookies, payload: { mode: 'on' } })).statusCode).toBe(400);
+    const set = await a.inject({ method: 'POST', url: M, cookies, payload: { mode: 'all_pugs' } });
+    expect(set.statusCode).toBe(200);
+    expect(set.json()).toEqual({ mode: 'all_pugs' });
+    expect((await a.inject({ method: 'GET', url: M, cookies })).json()).toEqual({ mode: 'all_pugs' });
+    expect(db.prepare("SELECT action, detail FROM admin_actions WHERE action = 'health_run_mode'").all())
+      .toEqual([{ action: 'health_run_mode', detail: JSON.stringify({ from: 'off', to: 'all_pugs' }) }]);
+  });
+});

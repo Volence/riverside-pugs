@@ -318,6 +318,25 @@ function BoxScore({ match }: { match: CastMatchView }) {
 function ScoreNow({ match, live }: { match: CastMatchView; live: CastLiveRound | null }) {
   const s = live?.hud?.scores ?? null;
   const surv = match.teams.a.side === 'survivor' ? match.teams.a : match.teams.b.side === 'survivor' ? match.teams.b : null;
+  const hr = live?.hud?.healthRun ?? null;
+  // A map scored under health-run scoring (pug-match 0.3.53 sc=hr2:).
+  if (hr) {
+    return (
+      <div class="desk__now" style={teamStyle(surv)} data-testid="desk-healthrun">
+        <h2>!health <span class="desk__h2note">{surv ? surv.name : 'survivors'}, health-run scoring</span></h2>
+        <dl class="desk__nowgrid">
+          <div><dt>Walk</dt><dd>{num(hr.walk)}</dd></div>
+          <div><dt>Tank</dt><dd>{num(hr.tank)}</dd></div>
+          <div><dt>Saferoom</dt><dd>{num(hr.door)}</dd></div>
+          <div class="desk__nowbig"><dt>Banked</dt><dd>{num(hr.banked)}</dd></div>
+          <div class="desk__nowbig desk__nowmade"><dt>If they finish</dt><dd>{num(hr.ifFinish)}</dd></div>
+        </dl>
+        <p class={`desk__need${hr.toBeat > 0 ? '' : ' is-none'}`}>
+          {hr.toBeat > 0 ? `To beat: ${num(hr.toBeat)}` : 'First round: no target yet'}
+        </p>
+      </div>
+    );
+  }
   const need = s ? bonusParts(s).need : null;
   const d = (f: (x: NonNullable<typeof s>) => string) => (s ? f(s) : '-');
   return (

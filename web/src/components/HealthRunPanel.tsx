@@ -18,6 +18,7 @@ function tankCell(h: PublicHealthRunHalf): string {
  *  and saferoom points, and the totals next to the real score. The real
  *  score decided the match; this only shows how the test rule would count it. */
 export function HealthRunPanel({ hr, names }: { hr: PublicHealthRun; names: { a: string; b: string } }) {
+  if (hr.scoring === 'hr2') return <ScoreBreakdown hr={hr} names={names} />;
   return (
     <Panel>
       <h3>Health-run scoring (test)</h3>
@@ -58,6 +59,53 @@ export function HealthRunPanel({ hr, names }: { hr: PublicHealthRun; names: { a:
           </tbody>
         </table>
       </div>
+    </Panel>
+  );
+}
+
+/** A match played under health-run scoring: these numbers ARE its score, so
+ *  the panel is its score breakdown. Where the server sent it, each half also
+ *  shows what the old scoring would have given. Says nothing about which
+ *  team "should" have won. */
+function ScoreBreakdown({ hr, names }: { hr: PublicHealthRun; names: { a: string; b: string } }) {
+  const old = hr.maps.some((m) => m.halves.some((h) => h.stock !== undefined));
+  return (
+    <Panel>
+      <h3>Score breakdown</h3>
+      <p class="muted" data-testid="healthrun-notice">
+        Each half's walking, tank and saferoom points. <a href="/scoring">How scoring works</a>
+      </p>
+      <p data-testid="healthrun-totals">
+        Totals: {names.a} {num(hr.totalA)} / {names.b} {num(hr.totalB)}.
+        {!hr.complete && <span class="muted"> Some halves have no breakdown, so these totals are partial.</span>}
+      </p>
+      <div class="table-wrap">
+        <table data-testid="healthrun-table">
+          <thead>
+            <tr>
+              <th>Map</th><th>Survivors</th><th class="num">Walking</th><th class="num">Tank</th>
+              <th class="num">Saferoom</th><th class="num">Total</th><th class="num">In saferoom</th>
+            </tr>
+          </thead>
+          <tbody>
+            {hr.maps.flatMap((m) => m.halves.map((h, i) => (
+              <tr key={`${m.ordinal}-${h.half}`}>
+                <td>{i === 0 ? (m.map ? mapName(m.map) : `Map ${m.ordinal + 1}`) : ''}</td>
+                <td>{names[h.team]}</td>
+                <td class="num">{part(h.walk)}</td>
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}</td>
+                <td class="num">{part(h.door)}</td>
+                <td class="num">
+                  {part(h.total)}
+                  {h.stock !== undefined && <div class="muted" data-testid="healthrun-old">Old scoring: {num(h.stock)}</div>}
+                </td>
+                <td class="num">{h.survivorsIn}</td>
+              </tr>
+            )))}
+          </tbody>
+        </table>
+      </div>
+      {old && <p class="muted">Old scoring: what the scoring used before would have given the half.</p>}
     </Panel>
   );
 }

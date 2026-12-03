@@ -1,6 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/preact';
 import { HowToPlay } from './HowToPlay';
+
+// The page asks for the scoring setting (HowToPlayScoring.test.tsx); never the network here.
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>();
+  return { ...actual, api: { ...actual.api, scoringRecent: async () => ({ matches: [] }) } };
+});
 
 afterEach(cleanup);
 

@@ -67,3 +67,18 @@ describe('HealthRunPanel tank cell', () => {
     expect(cells).toEqual(['0 (no tank)', '0', '75 (75 damage + 0 health)']);
   });
 });
+
+describe('HealthRunPanel for a match played under health-run scoring', () => {
+  it('is the score breakdown: no test wording, the old scoring per half where sent', () => {
+    const real: PublicHealthRun = {
+      ...hr, scoring: 'hr2', otherWinner: false,
+      maps: [{ ...hr.maps[0], halves: [{ ...hr.maps[0].halves[0], stock: 560 }, hr.maps[0].halves[1]] }],
+    };
+    render(<HealthRunPanel hr={real} names={names} />);
+    expect(screen.getByText('Score breakdown')).toBeTruthy();
+    expect(screen.getByTestId('healthrun-totals').textContent).toBe('Totals: Team A 2,306 / Team B 1,975.');
+    expect(screen.getAllByTestId('healthrun-old').map((e) => e.textContent)).toEqual(['Old scoring: 560']);
+    const text = document.body.textContent ?? '';
+    expect(text).not.toMatch(/\(test\)|testing|decided this match|real score|rightful|hr1|hr2|shadow|\bstd\b|\u2014/i);
+  });
+});

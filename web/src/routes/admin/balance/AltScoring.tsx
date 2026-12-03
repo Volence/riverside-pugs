@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import {
   adminApi, type AltReportHalf, type AltReportHalfHr2, type AltReportMatch, type AltReportMatchHr2, type AltRule,
+  type HealthRunRealMode,
 } from '../../../api';
 import { useFetch } from '../../../hooks/useFetch';
 import { Empty } from '../../../components/bits';
@@ -91,7 +92,7 @@ export function AltScoring() {
   const [rule, setRule] = useState<AltRule>('hr2');
   return (
     <div class="stack">
-      <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>
+      <RealModeSetting />
       <div class="admin-sections" role="group" aria-label="Scoring rule">
         {RULES.map((r) => (
           <button key={r.rule} type="button" class={`chip${rule === r.rule ? ' is-on' : ''}`} aria-pressed={rule === r.rule} onClick={() => setRule(r.rule)}>
@@ -101,6 +102,52 @@ export function AltScoring() {
       </div>
       {/* Keyed, so a switch starts a fresh load and never draws one rule's data with the other's table. */}
       {rule === 'hr2' ? <Hr2Report key="hr2" onShowHr1={() => setRule('hr1')} /> : <Hr1Report key="hr1" />}
+    </div>
+  );
+}
+
+/** The health-run scoring setting (src/healthRunMode.ts): off, or every new
+ *  queue PUG scored with it for real. A match keeps the rule it was created
+ *  with; scrims, tournaments and bookings stay on the stock scoring. */
+export function RealModeSetting() {
+  const { data, error } = useFetch((s) => adminApi.healthRunMode(s), []);
+  const [mode, setMode] = useState<HealthRunRealMode | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState<string | null>(null);
+  const current = mode ?? data?.mode ?? null;
+  const change = async (to: HealthRunRealMode) => {
+    if (to === 'all_pugs' && !window.confirm('Score every new PUG with health-run scoring? Its score decides the winner and ratings.')) return;
+    setBusy(true);
+    setFail(null);
+    try { setMode((await adminApi.setHealthRunMode(to)).mode); }
+    catch (e) { setFail(e instanceof Error ? e.message : 'Could not change the setting.'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div class="stack" data-testid="hr-real-mode">
+      {current === 'all_pugs'
+        ? <p class="balance-banner" data-testid="hr-real-on"><strong>New PUGs are scored with health-run scoring.</strong> Its score decides the winner and ratings for them. Matches already created keep the scoring they started with.</p>
+        : <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>}
+      {error && <p class="error">Could not load the scoring setting.</p>}
+      {current !== null && (
+        <div class="admin-sections" role="group" aria-label="Scoring for new PUGs">
+          <span class="muted">Scoring for new PUGs:</span>
+          <button type="button" class={`chip${current === 'off' ? ' is-on' : ''}`} aria-pressed={current === 'off'} disabled={busy} onClick={() => void change('off')}>
+            Stock scoring
+          </button>
+          <button type="button" class={`chip${current === 'all_pugs' ? ' is-on' : ''}`} aria-pressed={current === 'all_pugs'} disabled={busy} onClick={() => void change('all_pugs')}>
+            Health-run scoring
+          </button>
+        </div>
+      )}
+      <p class="muted">
+        Warning: with health-run scoring on, the health-run total is the real score of every new queue PUG: it decides
+        the winner and the rating changes, and the old score is kept only for comparison. Scrims, tournaments and
+        bookings stay on the stock scoring. A server running pug-match older than 0.3.53, or an l4dscores without the
+        mode, plays the match on the stock scoring and staff get an alert. Turning it off affects new matches only; for a
+        match already live, <code>l4d_score_mode 0</code> by rcon takes effect from its next map.
+      </p>
+      {fail && <p class="error">{fail}</p>}
     </div>
   );
 }
@@ -240,6 +287,7 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
               <th title="Points for damage done to the tank, and for team health when it went">Tank split</th>
               <th class="num">Saferoom</th><th class="num">Total</th>
               <th class="num" title="The same half under hr1">hr1 total</th>
+              {m.healthRun && <th class="num" title="The stock score of the half, as the server reported it">Stock</th>}
               <th title="Team health % when the tank fight ended">Health after tank</th>
               <th class="num" title="Survivors in saferoom">In saferoom</th>
             </tr>
@@ -265,6 +313,7 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                   {h.recalculated === null && <span class="muted"> map length unknown</span>}
                 </td>
                 <td class="num">{h.hr1Total}</td>
+                {m.healthRun && <td class="num">{h.stock == null ? '-' : h.stock}</td>}
                 <td>{tankEnd(h)}</td>
                 <td class="num">{h.survivorsIn}</td>
               </tr>
@@ -278,6 +327,23 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
 }
 
 const RECALC_NOTE = 'Recalculated from the recorded match data: tank damage is the survivors\' recorded damage out of 8,000; damage from other sources is not counted. A half on a map with no known length, or with a tank but no recorded tank damage (a lost stats line), cannot be recalculated.';
+
+/** The other scoring's totals: hr2 for a stock match, stock for a health-run one. */
+export function otherCell(m: AltReportMatchHr2): string {
+  if (m.healthRun) return m.otherA == null || m.otherB == null ? '-' : `${m.otherA} - ${m.otherB}`;
+  return `${m.altA} - ${m.altB}`;
+}
+
+/** A match whose server reported another rule than it was set up for. */
+const scoringOff = (m: AltReportMatchHr2): boolean =>
+  m.scoringSeen != null && m.scoringRule != null && m.scoringSeen !== m.scoringRule;
+
+/** winnerMark, where a health-run match is complete only with every stock half. */
+export function healthRunWinnerMark(m: AltReportMatchHr2): string {
+  if (!m.healthRun) return winnerMark(m);
+  if (m.otherWinner == null) return 'incomplete';
+  return winnerMark({ complete: true, differs: m.differs });
+}
 
 /** hr1 against hr2 for one match: same or different winner, or a dash when incomplete. */
 function rulesMark(m: AltReportMatchHr2): string {
@@ -331,6 +397,24 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
           </tbody>
         </table>
       </div>
+      {summary.healthRun && summary.healthRun.matches > 0 && (
+        <>
+          <h3>Played under health-run scoring</h3>
+          <p class="muted">
+            Matches whose real score was the health-run total. They are left out of the counts above. Different winner
+            here means the stock score would have put the other team ahead.
+          </p>
+          <div class="table-wrap">
+            <table class="admin-table admin-table--fit" data-testid="alt-summary-hr">
+              <tbody>
+                <tr><th>Matches</th><td class="num">{summary.healthRun.matches}</td></tr>
+                <tr><th>Complete with a stock score for every half</th><td class="num">{summary.healthRun.complete}</td></tr>
+                <tr><th>Stock score puts the other team ahead</th><td class="num">{summary.healthRun.differentWinner} of {summary.healthRun.complete}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       <h3>Recalculated from the recorded match data</h3>
       <p class="muted">{RECALC_NOTE} These matches were played before the servers computed hr2, and are counted here apart from the ones above.</p>
       <div class="table-wrap">
@@ -399,8 +483,9 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
         <table class="admin-table" data-testid="alt-matches">
           <thead>
             <tr>
-              <th>Match</th><th>Ended (UTC)</th><th>Campaign</th><th class="num">Real (A - B)</th>
-              <th class="num">hr2 (A - B)</th><th>Winner</th><th class="num">hr1 (A - B)</th><th>hr1 vs hr2</th>
+              <th>Match</th><th>Ended (UTC)</th><th>Campaign</th><th class="num">Score (A - B)</th>
+              <th class="num" title="hr2 for a match on the stock scoring; the stock score for one played under health-run scoring">Other scoring (A - B)</th>
+              <th>Winner</th><th class="num">hr1 (A - B)</th><th>hr1 vs hr2</th>
             </tr>
           </thead>
           <tbody>
@@ -420,13 +505,17 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
                     }
                   }}
                 >
-                  <td><a href={`/match/${m.id}`} onClick={(e) => e.stopPropagation()}>#{m.id}</a></td>
+                  <td>
+                    <a href={`/match/${m.id}`} onClick={(e) => e.stopPropagation()}>#{m.id}</a>
+                    {m.healthRun && <span class="chip" title="Played under health-run scoring: the score is the health-run total" data-testid={`alt-hr-${m.id}`}> HR</span>}
+                    {scoringOff(m) && <span class="error" title={`Set up for ${m.scoringRule}, the server reported ${m.scoringSeen}`}> rule?</span>}
+                  </td>
                   <td>{fmtDate(m.endedAt) || '-'}</td>
                   <td>{campaignName(m.campaign)}</td>
                   <td class="num">{m.realA} - {m.realB}</td>
-                  <td class="num">{m.altA} - {m.altB}</td>
+                  <td class="num">{otherCell(m)}</td>
                   <td>
-                    {winnerMark(m)}
+                    {healthRunWinnerMark(m)}
                     {m.complete && !m.counted && <span class="muted"> (not counted)</span>}
                     {m.recalculated && <span class="muted"> (recalculated)</span>}
                   </td>
@@ -442,7 +531,9 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
         </table>
       </div>
       <p class="muted">
-        Winner compares hr2 with the real score; hr1 vs hr2 compares the two rules. Recalculated: played before the
+        HR: played under health-run scoring, so Score is the health-run total and Other scoring is the stock score the
+        server reported for each half; Winner then compares the stock score with it. For every other match Other
+        scoring is hr2, and Winner compares hr2 with the score. hr1 vs hr2 compares the two rules. Recalculated: played before the
         servers computed hr2, worked out from the recorded match data. Incomplete: some halves of the match
         have a real score but no alt score (for example a forfeit, or a server that was not running the new scoring
         yet), so it is left out of the totals above. Not counted: not a ranked PUG, voided, or not finished yet.

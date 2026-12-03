@@ -680,8 +680,13 @@ export interface PublicHealthRunHalf {
   survivorsIn: number;
   /** Recalculated from the recorded match data rather than computed by the server. */
   recalculated: boolean;
+  /** A match played under health-run scoring: the old scoring's score for this half, when sent. */
+  stock?: number;
 }
 export interface PublicHealthRun {
+  /** 'hr2': played under health-run scoring, these numbers ARE the score.
+   *  Absent from an older site: read as 'std'. */
+  scoring?: 'std' | 'hr2';
   recalculated: boolean;
   /** Every half has a test score. */
   complete: boolean;
@@ -701,9 +706,18 @@ export interface ScoringRecentMatch {
   realB: number;
   testA: number;
   testB: number;
-  /** The test totals do not favour the team that won. */
+  /** The other scoring's totals do not favour the team that won. */
   otherAhead: boolean;
+  /** 'hr2': played under health-run scoring; otherA/otherB are the old scoring.
+   *  Absent from an older site: read as 'std'. */
+  scoring?: 'std' | 'hr2';
+  /** The scoring that did not decide the match, null when a half lacks it. */
+  otherA?: number | null;
+  otherB?: number | null;
 }
+
+/** The health-run scoring setting: 'all_pugs' when new PUGs are scored with it. */
+export type HealthRunRealMode = 'off' | 'all_pugs';
 
 export interface MatchDetail {
   ongoing: false;
@@ -1691,6 +1705,8 @@ export interface AltReportHalfHr2 {
   curve: number[] | null;
   tankOpen: number | null;
   tankClose: number | null;
+  /** The half's old (stock) score, sent for a half scored under health-run scoring. */
+  stock?: number | null;
 }
 export interface AltReportMatchHr2 {
   id: number;
@@ -1712,6 +1728,16 @@ export interface AltReportMatchHr2 {
   /** hr1's winner against hr2's; null when incomplete. */
   rulesDiffer: boolean | null;
   counted: boolean;
+  /** The rule the match was set up for and what its server reported. */
+  scoringRule?: string;
+  scoringSeen?: string | null;
+  /** Played under health-run scoring: the real score is the hr2 total. */
+  healthRun?: boolean;
+  /** The scoring that did not decide the match (hr2 for a stock match, the
+   *  stock score for a health-run one); null when a half lacks it. */
+  otherA?: number | null;
+  otherB?: number | null;
+  otherWinner?: string | null;
   halves: AltReportHalfHr2[];
 }
 export interface AltSummaryCounts {
@@ -1721,7 +1747,11 @@ export interface AltSummaryCounts {
 export interface AltReportHr2 {
   rule: 'hr2';
   /** Server-computed matches; `recalculated` the same counts over matches recalculated from hr1 data. */
-  summary: AltSummaryCounts & { mismatchedHalves: number; lengthDiffersHalves: number; recalculated: AltSummaryCounts };
+  summary: AltSummaryCounts & {
+    mismatchedHalves: number; lengthDiffersHalves: number; recalculated: AltSummaryCounts;
+    /** Matches played under health-run scoring, kept out of the counts above. */
+    healthRun?: { matches: number; complete: number; differentWinner: number };
+  };
   maps: { map: string; halves: number; recalculatedHalves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
   matches: AltReportMatchHr2[];
 }
@@ -3658,6 +3688,8 @@ export const adminApi = {
   teamBalance: (signal?: AbortSignal) => get<TeamBalance>('/api/admin/balance/teams', signal),
   altScoring: (signal?: AbortSignal) => get<AltReport>('/api/admin/balance/alt-scoring?rule=hr1', signal),
   altScoringHr2: (signal?: AbortSignal) => get<AltReportHr2>('/api/admin/balance/alt-scoring?rule=hr2', signal),
+  healthRunMode: (signal?: AbortSignal) => get<{ mode: HealthRunRealMode }>('/api/admin/balance/alt-scoring/mode', signal),
+  setHealthRunMode: (mode: HealthRunRealMode) => post<{ mode: HealthRunRealMode }>('/api/admin/balance/alt-scoring/mode', { mode }),
   balancePatch: (id: number, signal?: AbortSignal) => get<PatchDetail>(`/api/admin/balance/patches/${id}`, signal),
   balanceDrift: (signal?: AbortSignal) => get<{ servers: DriftRow[] }>('/api/admin/balance/drift', signal),
   editBalancePatch: (id: number, body: { name?: string | null; notes?: string; reviewed?: boolean }) =>
@@ -3925,7 +3957,7 @@ export const api = {
   map: (map: string, signal?: AbortSignal) =>
     get<MapDetail>(`/api/maps/${encodeURIComponent(map)}`, signal),
   scoringRecent: (signal?: AbortSignal) =>
-    get<{ matches: ScoringRecentMatch[]; lengths?: Record<string, number> }>('/api/scoring/recent', signal),
+    get<{ matches: ScoringRecentMatch[]; lengths?: Record<string, number>; mode?: HealthRunRealMode }>('/api/scoring/recent', signal),
   match: (id: string, signal?: AbortSignal) =>
     get<MatchApiResult>(`/api/matches/${encodeURIComponent(id)}`, signal),
   endorseState: (matchId: number, signal?: AbortSignal) =>
