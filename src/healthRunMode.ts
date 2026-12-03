@@ -58,36 +58,68 @@ export function versionAtLeast(a: string, b: string): boolean {
 /** The l4d_score_mode line for a rule. */
 export const scoreModeLine = (rule: string): string => `l4d_score_mode ${rule === 'hr2' ? 1 : 0}`;
 
-interface RconLike { exec(cmd: string): Promise<string> }
+interface RconLike {
+  exec(cmd: string, timeoutMs?: number): Promise<string>;
+  /** Write without waiting for an answer (src/rcon.ts send). */
+  send(cmd: string): Promise<void>;
+}
+
+/** How long the health-run probes wait for an answer. Short: a slow box only
+ *  costs the match its health-run scoring, never its start. */
+export const SCORE_MODE_PROBE_MS = 3000;
 
 /**
- * Push the match's scoring mode after `exec pug_match`. Always sends
- * l4d_score_mode (0 for a stock match). A health-run match on a server that
- * cannot run it is moved to 'std' first (before live, so nothing was scored
- * yet) and staff are told. An unknown cvar in a reply is just text: rcon.exec
- * returns it like any other answer. Returns the rule the match now has.
+ * Push the match's scoring mode. Called BEFORE `exec pug_match`, outside the
+ * window after it that every later line must fit in (the game mode change
+ * reloads the map; nothing the cfg runs touches l4d_score_mode or reloads
+ * l4dscores, and l4dscores latches the mode at a map's first half, which is
+ * later still).
+ *
+ * A stock match: one fire-and-forget `l4d_score_mode 0` (resets a box left at
+ * 1), no probe, no wait. An older l4dscores answers "Unknown command", which
+ * nobody reads.
+ *
+ * A health-run match: asks `sm_pug_version`, then sends `l4d_score_mode 1` and
+ * reads the answer. An old pug-match, an l4dscores without the cvar, or a
+ * probe that times out or fails moves the match to 'std' (before live, so
+ * nothing was scored yet), sends 0 and tells staff. Never throws: the probe
+ * never costs a match its start. Returns the rule the match now has.
  */
 export async function pushScoreMode(
   db: DB, rcon: RconLike, matchId: number,
   publish: (e: AdminEvent) => void = publishAdminEvent,
+  probeMs: number = SCORE_MODE_PROBE_MS,
 ): Promise<ScoringRule> {
   const row = db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(matchId) as { scoring_rule: string } | undefined;
-  let rule: ScoringRule = row?.scoring_rule === 'hr2' ? 'hr2' : 'std';
-  const downgrade = (why: string) => {
-    rule = 'std';
+  const fireAndForget = async (line: string) => {
+    try { await rcon.send(line); } catch (err) { console.error(`[healthRun] match ${matchId}: ${line} not sent (non-fatal):`, err); }
+  };
+  if (row?.scoring_rule !== 'hr2') {
+    await fireAndForget(scoreModeLine('std'));
+    return 'std';
+  }
+  const downgrade = async (why: string): Promise<ScoringRule> => {
     db.prepare("UPDATE matches SET scoring_rule = 'std' WHERE id = ?").run(matchId);
     console.warn(`[healthRun] match ${matchId}: set up for health-run scoring, played with the stock scoring: ${why}`);
     publish({ kind: 'problem', matchId, text: `Match ${matchId} was set up for health-run scoring, but ${why}, so it is played and scored with the stock scoring.` });
+    await fireAndForget(scoreModeLine('std'));
+    return 'std';
   };
-  if (rule === 'hr2') {
-    const version = pugVersionOf(await rcon.exec('sm_pug_version'));
-    if (version === null || !versionAtLeast(version, REAL_MODE_MIN_PLUGIN)) {
-      downgrade(`its server runs pug-match ${version ?? 'older than 0.3.53'}, which cannot report it`);
-    }
+  let version: string | null;
+  try {
+    version = pugVersionOf(await rcon.exec('sm_pug_version', probeMs));
+  } catch {
+    return downgrade('its server did not answer the pug-match version check');
   }
-  const reply = await rcon.exec(scoreModeLine(rule));
-  if (rule === 'hr2' && isUnknownCvar(reply, 'l4d_score_mode')) {
-    downgrade("its server's l4dscores has no l4d_score_mode");
+  if (version === null || !versionAtLeast(version, REAL_MODE_MIN_PLUGIN)) {
+    return downgrade(`its server runs pug-match ${version ?? 'older than 0.3.53'}, which cannot report it`);
   }
-  return rule;
+  let reply: string;
+  try {
+    reply = await rcon.exec(scoreModeLine('hr2'), probeMs);
+  } catch {
+    return downgrade('its server did not answer l4d_score_mode');
+  }
+  if (isUnknownCvar(reply, 'l4d_score_mode')) return downgrade("its server's l4dscores has no l4d_score_mode");
+  return 'hr2';
 }

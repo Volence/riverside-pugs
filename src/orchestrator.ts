@@ -252,6 +252,12 @@ export class RealOrchestrator implements Orchestrator {
           console.error(`[orchestrator] beforeLive hook failed for match ${matchId} (non-fatal):`, err);
         }
       }
+      // Health-run scoring real mode (src/healthRunMode.ts), BEFORE exec
+      // pug_match so it adds nothing to the window after it. A stock match:
+      // one fire-and-forget l4d_score_mode 0 (resets a box left at 1). A
+      // health-run match on a box that cannot run it (or does not answer) is
+      // moved to the stock scoring here, before it goes live. Never throws.
+      await pushScoreMode(this.db, rcon, matchId);
       await rcon.exec('exec pug_match');
       // The first line of the in-game ready-up panel. After pug_match, whose
       // rotoblin_pug_4v4.cfg sets the generic "Riverside PUG"; nothing on the
@@ -263,11 +269,6 @@ export class RealOrchestrator implements Orchestrator {
       // !rq in game (pug-match 0.3.38) answers only once Season 1 is live; an
       // older plugin does not know the cvar, which is harmless.
       await rcon.exec(`sm_pug_requeue ${seasonOneLive(this.db) ? 1 : 0}`);
-      // Health-run scoring real mode (src/healthRunMode.ts): always sent, so a
-      // box left at 1 by an earlier match is reset to 0 for a stock match. A
-      // health-run match on a box that cannot run it is moved to the stock
-      // scoring here, before it goes live.
-      await pushScoreMode(this.db, rcon, matchId);
       // The ceiling on an admin hold of one player's reconnect clock. The
       // plugin enforces it itself, so a release that never arrives cannot pin
       // a box paused. The reply doubles as a free capability probe: a

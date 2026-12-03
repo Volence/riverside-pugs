@@ -174,9 +174,9 @@ describe('RealOrchestrator', () => {
     });
     const mid = seedMatch(db);
     await orch.setupMatch(mid);
-    expect(srv.cmds).toContain('l4d_score_mode 0');
-    expect(srv.cmds.indexOf('l4d_score_mode 0')).toBeGreaterThan(srv.cmds.indexOf('exec pug_match'));
-    expect(srv.cmds.indexOf('l4d_score_mode 0')).toBeLessThan(srv.cmds.findIndex((c) => c.startsWith('sm_pug_match ')));
+    // One line, before exec pug_match: nothing added to the window after it.
+    expect(srv.cmds.filter((c) => c.startsWith('l4d_score_mode'))).toEqual(['l4d_score_mode 0']);
+    expect(srv.cmds.indexOf('l4d_score_mode 0')).toBe(srv.cmds.indexOf('exec pug_match') - 1);
     expect(srv.cmds).not.toContain('sm_pug_version');
     expect(db.prepare('SELECT state, scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'live', scoring_rule: 'std' });
   });
@@ -194,8 +194,8 @@ describe('RealOrchestrator', () => {
     const mid = seedMatch(db);
     db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
     await orch.setupMatch(mid);
-    expect(srv.cmds).toContain('sm_pug_version');
-    expect(srv.cmds).toContain('l4d_score_mode 0');
+    expect(srv.cmds.slice(srv.cmds.indexOf('sm_pug_version'), srv.cmds.indexOf('exec pug_match') + 1))
+      .toEqual(['sm_pug_version', 'l4d_score_mode 0', 'exec pug_match']);
     expect(srv.cmds).not.toContain('l4d_score_mode 1');
     expect(db.prepare('SELECT state, scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'live', scoring_rule: 'std' });
   });
@@ -213,7 +213,8 @@ describe('RealOrchestrator', () => {
     const mid = seedMatch(db);
     db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
     await orch.setupMatch(mid);
-    expect(srv.cmds).toContain('l4d_score_mode 1');
+    expect(srv.cmds.slice(srv.cmds.indexOf('sm_pug_version'), srv.cmds.indexOf('exec pug_match') + 1))
+      .toEqual(['sm_pug_version', 'l4d_score_mode 1', 'exec pug_match']);
     expect(db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ scoring_rule: 'hr2' });
   });
 
