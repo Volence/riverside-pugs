@@ -1663,9 +1663,11 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   vote_seconds: '30',
   map_pool: JSON.stringify(['no_mercy', 'death_toll', 'dead_air', 'blood_harvest']),
   // The campaign vote (src/ballot.ts): 'all' offers the whole pool as it
-  // always has; 'slots' draws one L4D1, L4D2, custom and mirror campaign.
+  // always has; 'slots' draws one L4D1, L4D2 and custom campaign.
   ballot_mode: 'all',
-  // Campaigns on every slot ballot on top of the four slots, at most 3.
+  // With 'slots', the percent of won votes that play the winner's mirror.
+  mirror_roll_pct: '25',
+  // Campaigns on every slot ballot on top of the slots, at most 3.
   ballot_sticky: '[]',
   discord_webhook_url: '',
   discord_queue_thresholds: JSON.stringify([4, 6]),

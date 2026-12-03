@@ -35,11 +35,18 @@ describe('campaignRegistry', () => {
     const mirrors = [...campaignRegistry(db).values()].filter((c) => c.category === 'mirror');
     expect(mirrors.map((c) => c.slug)).toEqual([
       'no_mercy_mirror', 'death_toll_mirror', 'dead_air_mirror', 'blood_harvest_mirror',
-      'crash_center_mirror', 'dark_carnival_mirror', 'swamp_fever_mirror', 'hard_rain_mirror',
+      'dead_center_mirror', 'crash_center_mirror', 'dark_carnival_mirror', 'swamp_fever_mirror', 'hard_rain_mirror',
       'the_parish_mirror', 'the_passing_mirror', 'cold_stream_mirror', 'the_last_stand_mirror',
     ]);
-    // 43 flipped maps across the twelve (each keeps its unflipped finale).
-    expect(mirrors.flatMap((c) => c.maps).filter((m) => /^(mc|l4d_(vs_)?m)/.test(m))).toHaveLength(43);
+    // 43 flipped maps across the thirteen (each keeps its unflipped finale);
+    // Dead Center's mirror reuses Crash Center's mirror's first three.
+    const flipped = mirrors.flatMap((c) => c.maps).filter((m) => /^(mc|l4d_(vs_)?m)/.test(m));
+    expect(flipped).toHaveLength(46);
+    expect(new Set(flipped).size).toBe(43);
+    expect(campaignRegistry(db).get('dead_center_mirror')).toMatchObject({
+      name: 'Retnec Daed', mirrorOf: 'dead_center', firstMap: 'mc1m1_hotel', requiresDlc4: true,
+      maps: ['mc1m1_hotel', 'mc1m2_streets', 'mc1m3_mall', 'c1m4_atrium'],
+    });
     const nm = campaignRegistry(db).get('no_mercy_mirror')!;
     expect(nm).toMatchObject({
       name: 'Ycrem On', mirrorOf: 'no_mercy', firstMap: 'l4d_vs_mhospital01_apartment',
@@ -298,11 +305,11 @@ describe('stock chapter lists', () => {
 });
 
 describe('dlc4 campaigns in the registry', () => {
-  it('lists all thirteen campaigns (and the twelve mirrors) with no missions directory configured', () => {
+  it('lists all thirteen campaigns (and the thirteen mirrors) with no missions directory configured', () => {
     setMissionsDirs([]);
     invalidateCampaignCache();
     const reg = campaignRegistry(db);
-    expect(reg.size).toBe(13 + 12);
+    expect(reg.size).toBe(13 + 13);
     // Chapter lists come from mission files, so they are empty here. The
     // campaign still exists, which is what makes the pool gate meaningful
     // even when the paths are unset.

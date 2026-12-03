@@ -1,16 +1,23 @@
 import type { DB } from './db.js';
 import { campaignRegistry, poolableCampaigns, type CampaignCategory } from './campaignRegistry.js';
+import { MIRROR_CAMPAIGNS } from './campaigns.js';
 import { completedPug } from './matchKinds.js';
 import { getSetting, getStickyCampaigns } from './settings.js';
 
 /**
- * The four-slot campaign ballot (owner, 2026-11-02), behind `ballot_mode`.
+ * The slot campaign ballot (owner, 2026-11-02), behind `ballot_mode`.
  *
  * With 'all' (the default) the vote offers every campaign in map_pool, as it
  * always has, and nothing here runs. With 'slots' a popped lobby is offered
- * one campaign per category (L4D1, L4D2, custom, mirror), each drawn from the
- * pool, then the sticky campaigns. The vote itself is unchanged: plurality,
- * random tie-break, a random option when nobody votes.
+ * one campaign per category (L4D1, L4D2, custom), each drawn from the pool,
+ * then the sticky campaigns. The vote itself is unchanged: plurality, random
+ * tie-break, a random option when nobody votes.
+ *
+ * Mirrors have no slot of their own since 2026-12-02 (owner: the mirror slot
+ * won 4% of votes). Instead a winning campaign that has a mirror plays the
+ * mirror mirror_roll_pct of the time (rollMirror), and a mirror counts as its
+ * original for the draw below: playing Ria Daed keeps Dead Air off the next
+ * ballots just as Dead Air would.
  *
  * The draw is about the players in the lobby, not the server (owner,
  * 2026-11-04):
@@ -35,7 +42,9 @@ import { getSetting, getStickyCampaigns } from './settings.js';
  *   once it wins.
  */
 
-export const BALLOT_SLOTS: readonly CampaignCategory[] = ['l4d1', 'l4d2', 'custom', 'mirror'];
+/** The drawn slots. 'mirror' had one until 2026-12-02; old ballot records
+ *  still carry it. */
+export const BALLOT_SLOTS: readonly CampaignCategory[] = ['l4d1', 'l4d2', 'custom'];
 /** A player's points for the campaigns they played longest ago, longest
  *  first; every later place gets 0. */
 export const RANK_POINTS: readonly number[] = [4, 3, 2];
@@ -60,6 +69,37 @@ const PLAYED_LOOKBACK = 40;
 const SCORE_EPSILON = 1e-9;
 
 export type BallotMode = 'all' | 'slots';
+
+/** The campaign a mirror flips, else the slug itself: what the draw counts a
+ *  play or an offer as. */
+export function familyOf(slug: string): string {
+  return MIRROR_CAMPAIGNS[slug]?.original ?? slug;
+}
+
+/** Original -> its mirror. */
+export const MIRROR_OF: ReadonlyMap<string, string> = new Map(
+  Object.entries(MIRROR_CAMPAIGNS).map(([slug, c]) => [c.original, slug] as [string, string]),
+);
+
+/** The mirror roll chance, 0-100; 25 unless set. */
+export function mirrorRollPct(db: DB): number {
+  const n = Number(getSetting(db, 'mirror_roll_pct') ?? '25');
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 25;
+}
+
+/** What a won vote plays: the winner's mirror `pct` percent of the time when
+ *  it has one the site can run (`runnable`), else the winner. Pure. */
+export function pickMirror(winner: string, pct: number, runnable: ReadonlySet<string>, rng: () => number): string {
+  const mirror = MIRROR_OF.get(winner);
+  if (!mirror || !runnable.has(mirror) || pct <= 0) return winner;
+  return rng() * 100 < pct ? mirror : winner;
+}
+
+/** pickMirror against the live setting and the campaigns every server can run. */
+export function rollMirror(db: DB, winner: string, rng: () => number): string {
+  const runnable = new Set(poolableCampaigns(db).map((c) => c.slug));
+  return pickMirror(winner, mirrorRollPct(db), runnable, rng);
+}
 
 export function ballotMode(db: DB): BallotMode {
   return getSetting(db, 'ballot_mode') === 'slots' ? 'slots' : 'all';
@@ -175,8 +215,14 @@ function freshestPlay(histories: PlayerHistory[], slug: string): number | null {
  *  then each sticky not already drawn and not recent for anyone. Pure, for
  *  tests. */
 export function drawBallot(input: DrawInput): BallotOption[] {
-  const recentBy = (slug: string) => input.histories
-    .filter((h) => h.played.slice(0, RECENT_WINDOW).some((p) => p.campaign === slug)).length;
+  // A mirror counts as its original: as a play in the histories and as a
+  // sticky option (src/campaigns.ts MIRROR_CAMPAIGNS).
+  const histories: PlayerHistory[] = input.histories.map((h) => ({
+    played: h.played.map((p) => ({ ...p, campaign: familyOf(p.campaign) })),
+    ballots: h.ballots,
+  }));
+  const recentBy = (slug: string) => histories
+    .filter((h) => h.played.slice(0, RECENT_WINDOW).some((p) => p.campaign === familyOf(slug))).length;
   const out: BallotOption[] = [];
   for (const slot of BALLOT_SLOTS) {
     const inSlot = input.candidates.filter((c) => c.category === slot);
@@ -184,7 +230,7 @@ export function drawBallot(input: DrawInput): BallotOption[] {
     const fresh = inSlot.filter((c) => recentBy(c.slug) === 0);
     // Every one recent for someone: score them all.
     const scored = (fresh.length > 0 ? fresh : inSlot).map((c) => c.slug);
-    const perPlayer = input.histories.map((h) => ({ h, points: rankPoints(h, scored) }));
+    const perPlayer = histories.map((h) => ({ h, points: rankPoints(h, scored) }));
     const options = scored.map((slug) => {
       const each = perPlayer.map(({ h, points }) => {
         const keep = ignoredKeep(h, slug);
@@ -194,7 +240,7 @@ export function drawBallot(input: DrawInput): BallotOption[] {
       const bump = input.bumps.get(slug) ?? 0;
       return {
         slug, base, bump, weight: base + bump,
-        recentBy: recentBy(slug), freshest: freshestPlay(input.histories, slug),
+        recentBy: recentBy(slug), freshest: freshestPlay(histories, slug),
         ignoredBy: each.filter((e) => e.ignored).length,
       };
     });
@@ -208,7 +254,7 @@ export function drawBallot(input: DrawInput): BallotOption[] {
     if (out.some((o) => o.slug === slug) || recentBy(slug) > 0) continue;
     out.push({
       slug, slot: 'sticky', weight: null, base: null, bump: input.bumps.get(slug) ?? 0,
-      recentBy: 0, freshest: freshestPlay(input.histories, slug), ignoredBy: 0,
+      recentBy: 0, freshest: freshestPlay(histories, familyOf(slug)), ignoredBy: 0,
     });
   }
   return out;
