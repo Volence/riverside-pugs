@@ -82,3 +82,33 @@ describe('HealthRunPanel for a match played under health-run scoring', () => {
     expect(text).not.toMatch(/\(test\)|testing|decided this match|real score|rightful|hr1|hr2|shadow|\bstd\b|\u2014/i);
   });
 });
+
+describe('HealthRunPanel: maxima and hold finales (pug-match 0.3.54)', () => {
+  it('shows "of N" under each part from the half\'s own maxima, and the holdout on a hold finale', () => {
+    const withMax: PublicHealthRun = {
+      ...hr, scoring: 'hr2',
+      maps: [
+        { ordinal: 0, map: 'l4d_vs_hospital01_apartment', halves: [
+          { half: 1, team: 'a', walk: 611, tank: 400, door: 400, total: 1411, tankDamage: 150, tankHealth: 250, hadTank: true, survivorsIn: 4, recalculated: false,
+            max: { walk: 611, tank: 400, door: 400, total: 1411 } },
+        ] },
+        { ordinal: 1, map: 'l4d2_diescraper4_top_361', halves: [
+          { half: 1, team: 'a', walk: 578, tank: 300, door: 500, total: 1378, tankDamage: 100, tankHealth: 200, hadTank: true, survivorsIn: 4, recalculated: false,
+            max: { walk: 578, tank: 300, door: 500, total: 1378 }, holdout: 250 },
+        ] },
+      ],
+    };
+    render(<HealthRunPanel hr={withMax} names={names} />);
+    const rows = screen.getByTestId('healthrun-table').querySelectorAll('tbody > tr');
+    expect([...rows[0].querySelectorAll('td')].slice(2, 5).map((td) => td.textContent)).toEqual(['611of 611', '400 (150 damage + 250 health)of 400', '400of 400']);
+    expect(rows[0].textContent).not.toContain('holdout');
+    expect([...rows[1].querySelectorAll('td')][2].textContent).toBe('578of 578includes 250 for the holdout');
+    expect(screen.getAllByTestId('healthrun-holdout')).toHaveLength(1);
+  });
+
+  it('an older site (no maxima) shows the parts alone', () => {
+    render(<HealthRunPanel hr={hr} names={names} />);
+    expect(screen.queryByTestId('healthrun-of')).toBeNull();
+    expect(screen.queryByTestId('healthrun-holdout')).toBeNull();
+  });
+});

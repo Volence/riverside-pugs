@@ -299,7 +299,14 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                 <td class="num">{h.half}</td>
                 <td>Team {h.survTeam.toUpperCase()}</td>
                 <td class="num">{h.real === null ? '-' : h.real}</td>
-                <td class="num">{h.mapLen === null ? '-' : Math.round(h.mapLen)}</td>
+                <td class="num">
+                  {h.mapLen === null ? '-' : Math.round(h.mapLen)}
+                  {h.holdUnits != null && h.holdUnits > 0 && (
+                    <div class="muted" data-testid="alt-hold" title="Hold finale: the length includes this much horde ground; the map's own length is the rest">
+                      incl. {Math.round(h.holdUnits)} holdout
+                    </div>
+                  )}
+                </td>
                 <td class="num">{h.walkPool === null ? '-' : Math.round(h.walkPool)}</td>
                 <td class="num">{dash(h.walk)}</td>
                 <td class="num">{dash(h.tank)}</td>
@@ -311,6 +318,8 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                   {h.lengthDiffers && <span class="error"> length changed</span>}
                   {h.recalculated === true && <span class="muted"> recalculated</span>}
                   {h.recalculated === null && <span class="muted"> map length unknown</span>}
+                  {h.cfgBad && <span class="error" title="The server sent rule numbers the site could not read; the half is checked with the defaults"> bad settings</span>}
+                  {h.cfg && <span class="muted" title={`Scored with these rule numbers: ${h.cfg}`} data-testid="alt-cfg"> own settings</span>}
                 </td>
                 <td class="num">{h.hr1Total}</td>
                 {m.healthRun && <td class="num">{h.stock == null ? '-' : h.stock}</td>}
@@ -444,6 +453,14 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
           That usually means a stripper change. Refresh the table in src/altMapLengths.ts so old matches recalculate right.
         </p>
       )}
+      {((summary.cfgMixedMatches ?? 0) > 0 || (summary.cfgNonDefaultMatches ?? 0) > 0 || (summary.cfgBadHalves ?? 0) > 0) && (
+        <p class="error" data-testid="alt-cfg-summary">
+          Rule numbers: {summary.cfgNonDefaultMatches ?? 0} match(es) scored with numbers other than the site's defaults,{' '}
+          {summary.cfgMixedMatches ?? 0} finished match(es) whose halves used different numbers, and{' '}
+          {summary.cfgBadHalves ?? 0} half(s) with numbers the site could not read. Check the servers' l4d_score_hr_*
+          settings if that was not on purpose.
+        </p>
+      )}
 
       <h3>Walking by map</h3>
       <p class="muted">
@@ -466,7 +483,10 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
                 <td>{mapName(r.map)} <span class="muted">{r.map}</span></td>
                 <td class="num">{r.halves}</td>
                 <td class="num">{r.recalculatedHalves}</td>
-                <td class="num">{r.mapLen === null ? '-' : Math.round(r.mapLen)}</td>
+                <td class="num">
+                  {r.mapLen === null ? '-' : Math.round(r.mapLen)}
+                  {r.holdUnits != null && r.holdUnits > 0 && <div class="muted">+ {Math.round(r.holdUnits)} holdout</div>}
+                </td>
                 <td class="num">{r.walkPool === null ? '-' : Math.round(r.walkPool)}</td>
                 <td class="num">{Math.round(r.avgWalk)}</td>
                 <td class="num">{Math.round(r.avgTotal)}</td>
@@ -509,6 +529,8 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
                     <a href={`/match/${m.id}`} onClick={(e) => e.stopPropagation()}>#{m.id}</a>
                     {m.healthRun && <span class="chip" title="Played under health-run scoring: the score is the health-run total" data-testid={`alt-hr-${m.id}`}> HR</span>}
                     {scoringOff(m) && <span class="error" title={`Set up for ${m.scoringRule}, the server reported ${m.scoringSeen}`}> rule?</span>}
+                    {m.cfgMixed && <span class="error" title="The halves of this match were scored with different rule numbers" data-testid={`alt-cfgmixed-${m.id}`}> settings differ</span>}
+                    {m.cfgNonDefault && <span class="error" title="Scored with rule numbers other than the site's defaults (check the server's l4d_score_hr_* settings)" data-testid={`alt-cfgnondefault-${m.id}`}> settings?</span>}
                   </td>
                   <td>{fmtDate(m.endedAt) || '-'}</td>
                   <td>{campaignName(m.campaign)}</td>

@@ -13,6 +13,25 @@ function tankCell(h: PublicHealthRunHalf): string {
   return `${num(h.tank)} (${h.tankDamage} damage + ${h.tankHealth} health)`;
 }
 
+/** "of N" under a part, where the site sent the half's maxima (its own rule numbers). */
+function Of({ max }: { max: number | undefined }) {
+  if (max === undefined) return null;
+  return <div class="muted" data-testid="healthrun-of">of {num(max)}</div>;
+}
+
+/** The walking cell: the points, "of N", and on a hold finale how much of the pool the holdout is. */
+function WalkCell({ h }: { h: PublicHealthRunHalf }) {
+  return (
+    <td class="num">
+      {part(h.walk)}
+      {h.walk !== null && <Of max={h.max?.walk} />}
+      {h.holdout !== undefined && h.holdout > 0 && (
+        <div class="muted" data-testid="healthrun-holdout">includes {num(h.holdout)} for the holdout</div>
+      )}
+    </td>
+  );
+}
+
 /** Health-run scoring (test) for one finished match (the public payload
  *  from src/altScoringReport.ts publicHealthRun): each half's walking, tank
  *  and saferoom points, and the totals next to the real score. The real
@@ -48,10 +67,10 @@ export function HealthRunPanel({ hr, names }: { hr: PublicHealthRun; names: { a:
               <tr key={`${m.ordinal}-${h.half}`}>
                 <td>{i === 0 ? (m.map ? mapName(m.map) : `Map ${m.ordinal + 1}`) : ''}</td>
                 <td>{names[h.team]}</td>
-                <td class="num">{part(h.walk)}</td>
+                <WalkCell h={h} />
                 {/* One line, so a phone scrolls the table rather than stacking the split five lines deep. */}
-                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}</td>
-                <td class="num">{part(h.door)}</td>
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}{h.tank !== null && <Of max={h.max?.tank} />}</td>
+                <td class="num">{part(h.door)}{h.door !== null && <Of max={h.max?.door} />}</td>
                 <td class="num">{part(h.total)}</td>
                 <td class="num">{h.survivorsIn}</td>
               </tr>
@@ -92,9 +111,9 @@ function ScoreBreakdown({ hr, names }: { hr: PublicHealthRun; names: { a: string
               <tr key={`${m.ordinal}-${h.half}`}>
                 <td>{i === 0 ? (m.map ? mapName(m.map) : `Map ${m.ordinal + 1}`) : ''}</td>
                 <td>{names[h.team]}</td>
-                <td class="num">{part(h.walk)}</td>
-                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}</td>
-                <td class="num">{part(h.door)}</td>
+                <WalkCell h={h} />
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}{h.tank !== null && <Of max={h.max?.tank} />}</td>
+                <td class="num">{part(h.door)}{h.door !== null && <Of max={h.max?.door} />}</td>
                 <td class="num">
                   {part(h.total)}
                   {h.stock !== undefined && <div class="muted" data-testid="healthrun-old">Old scoring: {num(h.stock)}</div>}
