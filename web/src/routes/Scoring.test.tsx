@@ -1,8 +1,20 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { cleanup, render } from '@testing-library/preact';
-import { Scoring, STOCK_MAP_LENGTHS, walkingPoints } from './Scoring';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/preact';
+import type { ScoringRecentMatch } from '../api';
 
-afterEach(cleanup);
+// The recent matches section is the page's only fetch; the rest is static.
+const { mockApi } = vi.hoisted(() => ({ mockApi: { scoringRecent: vi.fn() } }));
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>();
+  return { ...actual, api: { ...actual.api, ...mockApi } };
+});
+const { Scoring, STOCK_MAP_LENGTHS, walkingPoints } = await import('./Scoring');
+
+afterEach(() => {
+  cleanup();
+  mockApi.scoringRecent.mockReset();
+});
+beforeEach(() => { mockApi.scoringRecent.mockResolvedValue({ matches: [] }); });
 
 const FEEDBACK_URL = 'https://discord.com/channels/1539966341543633117/1575421039339507863';
 
@@ -62,5 +74,50 @@ describe('Scoring (health-run scoring explainer)', () => {
     const text = container.textContent!;
     expect(text).not.toContain('—');
     expect(text).not.toMatch(/\bhr[12]\b|shadow|raw component|window/i);
+  });
+});
+
+describe('Scoring: recent matches under this scoring', () => {
+  const row = (id: number, o: Partial<ScoringRecentMatch> = {}): ScoringRecentMatch => ({
+    id, endedAt: '2026-11-20 12:00:00', campaign: 'dead_air', realA: 1650, realB: 1420, testA: 2306, testB: 2335, otherAhead: true, ...o,
+  });
+
+  it('sits after See it in game and before This is a test, with a row per match linking to its page', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [row(902), row(901, { campaign: 'no_mercy', otherAhead: false, testA: 900, testB: 800, realA: 500, realB: 400 })] });
+    const { container } = render(<Scoring />);
+    const ids = [...container.querySelectorAll('section.panel')].map((p) => p.id);
+    expect(ids.indexOf('recent')).toBe(ids.indexOf('in-game') + 1);
+    expect(ids.indexOf('test')).toBe(ids.indexOf('recent') + 1);
+    expect(container.querySelector('#recent h3')!.textContent).toBe('Recent matches under this scoring');
+    await waitFor(() => expect(screen.getByTestId('scoring-recent')).toBeTruthy());
+    const rows = screen.getByTestId('scoring-recent').querySelectorAll('tbody > tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector('a')!.getAttribute('href')).toBe('/match/902');
+    expect(rows[1].querySelector('a')!.getAttribute('href')).toBe('/match/901');
+    expect([...rows[0].querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['1,650 - 1,420', '2,306 - 2,335 *']);
+    expect([...rows[1].querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['500 - 400', '900 - 800']);
+    expect(container.querySelector('#recent')!.textContent).toContain('* The test scoring had the other team ahead.');
+    expect(container.querySelector('#recent')!.textContent).not.toMatch(/hr1|hr2|shadow|\u2014/i);
+  });
+
+  it('has no footnote when no row has the other team ahead', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [row(1, { otherAhead: false })] });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(screen.getByTestId('scoring-recent')).toBeTruthy());
+    expect(container.querySelector('#recent')!.textContent).not.toContain('*');
+  });
+
+  it('says No matches yet when the list is empty', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [] });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
+  });
+
+  it('a failed load shows only in that section; the rest of the page still renders', async () => {
+    mockApi.scoringRecent.mockRejectedValue(new Error('boom'));
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('Could not load recent matches.'));
+    expect(container.querySelector('#maps tbody tr')).toBeTruthy();
+    expect(container.querySelector('#test')!.textContent).toContain('This is a test');
   });
 });

@@ -689,6 +689,19 @@ export interface PublicHealthRun {
   maps: { ordinal: number; map: string; halves: PublicHealthRunHalf[] }[];
 }
 
+/** One row of /api/scoring/recent (src/routes/scoringRecent.ts). */
+export interface ScoringRecentMatch {
+  id: number;
+  endedAt: string | null;
+  campaign: string;
+  realA: number;
+  realB: number;
+  testA: number;
+  testB: number;
+  /** The test totals do not favour the team that won. */
+  otherAhead: boolean;
+}
+
 export interface MatchDetail {
   ongoing: false;
   /** `winner` is null on an aborted match: it never reached a result. The
@@ -3906,6 +3919,7 @@ export const api = {
     get<{ entries: TimelineEntry[]; demo?: DemoSync | null }>(`/api/replays/timeline/${matchId}/${ordinal}/${half}`, signal),
   map: (map: string, signal?: AbortSignal) =>
     get<MapDetail>(`/api/maps/${encodeURIComponent(map)}`, signal),
+  scoringRecent: (signal?: AbortSignal) => get<{ matches: ScoringRecentMatch[] }>('/api/scoring/recent', signal),
   match: (id: string, signal?: AbortSignal) =>
     get<MatchApiResult>(`/api/matches/${encodeURIComponent(id)}`, signal),
   endorseState: (matchId: number, signal?: AbortSignal) =>

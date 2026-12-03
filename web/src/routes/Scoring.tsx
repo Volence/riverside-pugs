@@ -1,7 +1,9 @@
-import { Panel } from '../components/bits';
+import { api } from '../api';
+import { useFetch } from '../hooks/useFetch';
+import { Empty, Panel } from '../components/bits';
 import { PageHeader } from '../components/PageHeader';
 import { DocLayout, type DocSection } from '../components/DocLayout';
-import { campaignName, chapterOrdinal, mapName } from '../format';
+import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
 
 /** Health-run scoring pays this many walking points per 1,000 units of map. */
 export const WALK_POINTS_PER_1000 = 38;
@@ -68,12 +70,53 @@ const SECTIONS: DocSection[] = [
   { id: 'example', label: 'One half, start to finish' },
   { id: 'maps', label: 'Walking points by map' },
   { id: 'in-game', label: 'See it in game' },
+  { id: 'recent', label: 'Recent matches' },
   { id: 'test', label: 'This is a test' },
 ];
 
-/** Static. The public explainer for health-run scoring, which runs on the
- *  servers next to the real score while it is tested. Written for players:
- *  plain words, and only the examples the design spec gives. */
+/** The last ranked matches under the test scoring (src/routes/scoringRecent.ts),
+ *  each linking to its match page for the breakdown. Its own load: a failure
+ *  shows here only and the rest of the page is unaffected. */
+export function RecentScoring() {
+  const { data, error } = useFetch((s) => api.scoringRecent(s), []);
+  if (error) return <Empty>Could not load recent matches.</Empty>;
+  if (!data) return <p class="muted">Loading...</p>;
+  if (data.matches.length === 0) return <Empty>No matches yet.</Empty>;
+  return (
+    <>
+      <div class="table-wrap">
+        <table data-testid="scoring-recent">
+          <thead>
+            <tr><th>Match</th><th class="num">Real score</th><th class="num">Test score</th></tr>
+          </thead>
+          <tbody>
+            {data.matches.map((m) => (
+              <tr key={m.id}>
+                <td>
+                  <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
+                  <div class="muted">{fmtDate(m.endedAt)}</div>
+                </td>
+                <td class="num">{n(m.realA)} - {n(m.realB)}</td>
+                <td class="num">
+                  {n(m.testA)} - {n(m.testB)}
+                  {m.otherAhead && <span class="muted" title="The test scoring had the other team ahead"> *</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {data.matches.some((m) => m.otherAhead) && (
+        <p class="muted">* The test scoring had the other team ahead.</p>
+      )}
+    </>
+  );
+}
+
+/** The public explainer for health-run scoring, which runs on the servers
+ *  next to the real score while it is tested. Written for players: plain
+ *  words, and only the examples the design spec gives. Static apart from the
+ *  recent matches section. */
 export function Scoring() {
   return (
     <div class="page page--list">
@@ -196,6 +239,12 @@ export function Scoring() {
             <dt><code>!scoresalt full</code></dt>
             <dd>The same, with each part of every round.</dd>
           </dl>
+        </Panel>
+
+        <Panel id="recent">
+          <h3>Recent matches under this scoring</h3>
+          <p>The last ranked matches with both scores. Open one to see each half.</p>
+          <RecentScoring />
         </Panel>
 
         <Panel id="test">

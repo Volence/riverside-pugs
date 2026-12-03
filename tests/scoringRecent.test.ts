@@ -1,0 +1,95 @@
+// GET /api/scoring/recent: the public /scoring page's recent matches under
+// health-run scoring (test).
+import { describe, it, expect, beforeEach } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { openDb, type DB } from '../src/db.js';
+import { loadConfig } from '../src/config.js';
+import { buildServer } from '../src/server.js';
+import { authedCookie, stubOrchestrator } from './helpers.js';
+import { seedPlayers, seedMatch } from './weeklyFixtures.js';
+import { scoringRecent } from '../src/routes/scoringRecent.js';
+
+let db: DB;
+let app: FastifyInstance;
+let ids: string[];
+let mod: string;
+
+beforeEach(async () => {
+  db = openDb(':memory:');
+  const all = seedPlayers(db, 9);
+  ids = all.slice(0, 8);
+  mod = all[8];
+  db.prepare('UPDATE players SET is_mod = 1 WHERE steamid = ?').run(mod);
+  app = await buildServer({ config: loadConfig({}), db, orchestrator: stubOrchestrator(), serverCleaner: async () => {}, serverExec: async () => {} });
+});
+
+/** A one-map match with both halves under hr2 (complete unless `halves` is 1). */
+function scored(o: Record<string, unknown> = {}, halves = 2, walkA = 494): number {
+  const lines = ids.map((id, i) => ({ id, team: (i < 4 ? 'a' : 'b') as 'a' | 'b' }));
+  const id = seedMatch(db, { endedAt: '2026-11-20 12:00:00', lines, a: 500, b: 400, winner: 'a', ...o } as never);
+  db.prepare("INSERT INTO match_maps (match_id, ordinal, map, team_a_score, team_b_score) VALUES (?, 0, 'l4d_vs_airport03_garage', 500, 400)").run(id);
+  db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (?, 0, 1, 'a', 500), (?, 0, 2, 'b', 400)").run(id, id);
+  const ins = db.prepare(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
+      ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source, map_len, walk_pool, tank_dmg, tank_dmg_pts)
+    VALUES (?, 0, ?, 'hr2', ?, ?, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, 'dump', 25983, 987.35, 0, 0)`);
+  ins.run(id, 1, 'a', walkA);
+  if (halves === 2) ins.run(id, 2, 'b', 247);
+  return id;
+}
+
+const get = async (steamid?: string) => {
+  const cookies = steamid ? await authedCookie(app, db, steamid) : undefined;
+  const res = await app.inject({ method: 'GET', url: '/api/scoring/recent', cookies });
+  expect(res.statusCode).toBe(200);
+  return res.json() as { matches: Record<string, unknown>[] };
+};
+
+describe('GET /api/scoring/recent', () => {
+  it('is empty with no test scoring', async () => {
+    scored({}, 0);
+    expect(await get()).toEqual({ matches: [] });
+  });
+
+  it('lists the newest ten complete public PUGs, newest first, with real and test totals', async () => {
+    // Team a's walk 100 + i against team b's 247: the test scoring has b ahead on every one, except the
+    // newest, raised to 600.
+    const made = Array.from({ length: 12 }, (_, i) => scored({}, 2, 100 + i));
+    db.prepare('UPDATE match_round_alt SET walk = 600 WHERE match_id = ? AND half = 1').run(made[11]);
+    const { matches } = await get();
+    expect(matches.map((m) => m.id)).toEqual(made.slice(2).reverse());
+    expect(matches[0]).toEqual({
+      id: made[11], endedAt: '2026-11-20 12:00:00', campaign: 'no_mercy', realA: 500, realB: 400, testA: 600, testB: 247, otherAhead: false,
+    });
+    expect(matches[1]).toMatchObject({ id: made[10], testA: 110, testB: 247, otherAhead: true });
+    expect(scoringRecent(db).length).toBe(10);
+  });
+
+  it('leaves out voided, aborted, scrim, hidden and incomplete matches, for every viewer', async () => {
+    const good = scored();
+    scored({ voided: true, state: 'aborted' });
+    scored({ state: 'aborted', winner: null });
+    scored({ kind: 'scrim' });
+    scored({ visibility: 'participants' });
+    scored({ visibility: 'staff' });
+    scored({}, 1);
+    expect((await get()).matches.map((m) => m.id)).toEqual([good]);
+    // Signed in, even as staff or a player of the hidden ones: still only public matches.
+    expect((await get(mod)).matches.map((m) => m.id)).toEqual([good]);
+  });
+
+  it('includes matches recalculated from hr1 rows, and skips one on a map with no known length', async () => {
+    const lines = ids.map((id, i) => ({ id, team: (i < 4 ? 'a' : 'b') as 'a' | 'b' }));
+    const mk = (map: string) => {
+      const id = seedMatch(db, { endedAt: '2026-11-19 12:00:00', lines });
+      db.prepare('INSERT INTO match_maps (match_id, ordinal, map, team_a_score, team_b_score) VALUES (?, 0, ?, 0, 0)').run(id, map);
+      db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (?, 0, 1, 'a', 0)").run(id);
+      db.prepare(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
+          ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source)
+        VALUES (?, 0, 1, 'hr1', 'a', 350, 0, 0, 1, 1, 255, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, 'dump')`).run(id);
+      return id;
+    };
+    const known = mk('l4d_vs_airport03_garage');
+    mk('l4d_custom_nowhere');
+    expect((await get()).matches).toEqual([expect.objectContaining({ id: known, testA: 494, testB: 0, otherAhead: false })]);
+  });
+});
