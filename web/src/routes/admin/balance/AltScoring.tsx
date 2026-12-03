@@ -319,26 +319,30 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
         compared. The list shows the most recent 100 matches. The totals count only ranked PUGs that finished, were not
         voided and have an alt score for every half.
       </p>
-      <table class="admin-table admin-table--fit" data-testid="alt-summary">
-        <tbody>
-          <tr><th>Matches computed by the servers</th><td class="num">{summary.matchesWithData}</td></tr>
-          <tr><th>Complete matches counted</th><td class="num">{summary.complete}</td></tr>
-          <tr><th>Different winner from the real score</th><td class="num">{summary.differentWinner} of {summary.complete}</td></tr>
-          <tr><th>hr1 and hr2 pick different winners</th><td class="num">{summary.rulesDiffer} of {summary.complete}</td></tr>
-          <tr><th>Share of points</th><td>Walking {pct(share.walk)}, tank {pct(share.tank)}, saferoom {pct(share.door)}</td></tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table class="admin-table admin-table--fit" data-testid="alt-summary">
+          <tbody>
+            <tr><th>Matches computed by the servers</th><td class="num">{summary.matchesWithData}</td></tr>
+            <tr><th>Complete matches counted</th><td class="num">{summary.complete}</td></tr>
+            <tr><th>Different winner from the real score</th><td class="num">{summary.differentWinner} of {summary.complete}</td></tr>
+            <tr><th>hr1 and hr2 pick different winners</th><td class="num">{summary.rulesDiffer} of {summary.complete}</td></tr>
+            <tr><th>Share of points</th><td>Walking {pct(share.walk)}, tank {pct(share.tank)}, saferoom {pct(share.door)}</td></tr>
+          </tbody>
+        </table>
+      </div>
       <h3>Recalculated from the recorded match data</h3>
       <p class="muted">{RECALC_NOTE} These matches were played before the servers computed hr2, and are counted here apart from the ones above.</p>
-      <table class="admin-table admin-table--fit" data-testid="alt-summary-recalc">
-        <tbody>
-          <tr><th>Matches with data</th><td class="num">{rc.matchesWithData}</td></tr>
-          <tr><th>Complete matches counted</th><td class="num">{rc.complete}</td></tr>
-          <tr><th>Different winner from the real score</th><td class="num">{rc.differentWinner} of {rc.complete}</td></tr>
-          <tr><th>hr1 and hr2 pick different winners</th><td class="num">{rc.rulesDiffer} of {rc.complete}</td></tr>
-          <tr><th>Share of points</th><td>Walking {pct(rc.share.walk)}, tank {pct(rc.share.tank)}, saferoom {pct(rc.share.door)}</td></tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table class="admin-table admin-table--fit" data-testid="alt-summary-recalc">
+          <tbody>
+            <tr><th>Matches with data</th><td class="num">{rc.matchesWithData}</td></tr>
+            <tr><th>Complete matches counted</th><td class="num">{rc.complete}</td></tr>
+            <tr><th>Different winner from the real score</th><td class="num">{rc.differentWinner} of {rc.complete}</td></tr>
+            <tr><th>hr1 and hr2 pick different winners</th><td class="num">{rc.rulesDiffer} of {rc.complete}</td></tr>
+            <tr><th>Share of points</th><td>Walking {pct(rc.share.walk)}, tank {pct(rc.share.tank)}, saferoom {pct(rc.share.door)}</td></tr>
+          </tbody>
+        </table>
+      </div>
       {summary.mismatchedHalves > 0 && (
         <p class="error" data-testid="alt-mismatch">
           {summary.mismatchedHalves === 1

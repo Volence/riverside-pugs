@@ -96,8 +96,9 @@ export function RecentScoring() {
                   <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
                   <div class="muted">{fmtDate(m.endedAt)}</div>
                 </td>
-                <td class="num">{n(m.realA)} - {n(m.realB)}</td>
-                <td class="num">
+                {/* Scores on one line; on a phone the campaign and date wrap instead. */}
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>{n(m.realA)} - {n(m.realB)}</td>
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>
                   {n(m.testA)} - {n(m.testB)}
                   {m.otherAhead && <span class="muted" title="The test scoring had the other team ahead"> *</span>}
                 </td>

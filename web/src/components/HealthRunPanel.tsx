@@ -48,7 +48,8 @@ export function HealthRunPanel({ hr, names }: { hr: PublicHealthRun; names: { a:
                 <td>{i === 0 ? (m.map ? mapName(m.map) : `Map ${m.ordinal + 1}`) : ''}</td>
                 <td>{names[h.team]}</td>
                 <td class="num">{part(h.walk)}</td>
-                <td class="num">{tankCell(h)}</td>
+                {/* One line, so a phone scrolls the table rather than stacking the split five lines deep. */}
+                <td class="num" style={{ whiteSpace: 'nowrap' }}>{tankCell(h)}</td>
                 <td class="num">{part(h.door)}</td>
                 <td class="num">{part(h.total)}</td>
                 <td class="num">{h.survivorsIn}</td>
