@@ -363,12 +363,15 @@ is. Against the live riverside11, which has none of them, every line is the same
 - `ALT_BODY_LEN` 640 to 720. The longest body is now 699. `#assert`s check it against EmitPug's 768
   (`ALT_ROUND ` + body) and DumpLine's 1024 (`ALT ` + body). The build fails if either buffer shrinks
   past it. Checked by reading: PugLog's 976 usable bytes hold `PUG ` + a 64-character token + the 768.
-- `!gg` / abandon: a later map's health-run ceiling is max(1900, walk cap + tank damage + tank health +
-  door) from `Score_GetHrConfig` (`RealScore_LaterMapHalfCeiling`). Without the native it is 1900.
+- `!gg` / abandon: a later map's health-run ceiling is max(1900, max(walk cap, walk fallback) + tank
+  damage + tank health + door) from `Score_GetHrConfig` (`RealScore_LaterMapHalfCeiling`). Each part is
+  rounded on its own, as l4dscores pays them. Without the native it is 1900.
 
 Site:
 
-1. Parse (`parseAltFields`, by name). `hold=` must be 0 or more and at most `len=`. `cfg=` is
+1. Parse (`parseAltFields`, by name). `hold=` is 0 (not a hold finale), or above 0 and below `len=`, so
+   the map's own length stays above 0. Anything else (at or above `len=`, negative, malformed) is read as
+   absent and flagged (`holdBad`). `cfg=` is
    validated by `parseHrConfig` (`src/altScore.ts`): exactly 11 comma-separated plain decimals, each
    inside the l4dscores cvar bounds (rate 1..200, cap and fallback 0..5000, tank parts 0..1000, door
    0..2000, weights 0..1, pills 0..200, hold points 0..2000, hold secs 1..600). A valid token is stored
@@ -378,33 +381,46 @@ Site:
    100 without a cfg, as before. An older site reading a 0.3.54 line ignores `hold=` and `cfg=`
    (checked by running the 20bfd009 parser on one). It drops a `tdp=` above 100, alone.
 2. Storage (`ensureColumn`, additive, safe to run again): `match_round_alt.hold_units REAL`,
-   `match_round_alt.cfg TEXT` (the normalized token) and `match_round_alt.cfg_bad INTEGER` (1 when a
-   malformed cfg= was sent). All three are NULL on older rows.
+   `match_round_alt.cfg TEXT` (the normalized token), `match_round_alt.cfg_bad INTEGER` (1 when a
+   malformed cfg= was sent) and `match_round_alt.hold_bad INTEGER` (1 when a bad hold= was sent). All
+   four are NULL on older rows.
 3. A server-computed half uses its own cfg, or the built-in `HR2` defaults without one (`rulesOfRow`).
    That applies to the mismatch check (`isMismatchHr2`, `halfPartsHr2(raw, len, share, cfg)`, on the
-   effective length), the public maxima and the admin map table's pool. Halves recalculated from hr1
-   data keep the defaults.
+   effective length) and the public maxima. Halves recalculated from hr1 data keep the defaults.
 4. Lengths: the 3% length-changed flag and `latestReportedLengths` (and so the /scoring table and the
-   admin map table) use `len - hold`. The pool uses the effective length.
-5. Admin report (`buildAltReportHr2`): per half `holdUnits`, `cfg`, `cfgBad`. Per match `cfgMixed` (a
+   admin map table) use `len - hold`. `latestReportedLengths` skips rows whose own length is not above 0.
+   The pool uses the effective length.
+5. Admin report (`buildAltReportHr2`): per half `holdUnits`, `cfg`, `cfgBad`, `holdBad` and `cfgOffSite`
+   (a valid cfg other than the site's rules; the page marks it "own settings"). Per match `cfgMixed` (a
    completed match whose server-computed halves do not all carry one cfg; a half without one counts as
-   its own value) and `cfgNonDefault` (some half's cfg is not the default token). Summary
-   `cfgMixedMatches`, `cfgNonDefaultMatches`, `cfgBadHalves`, and a red line on the page when any is
-   above 0. Map rows add `holdUnits`.
+   its own value) and `cfgOffSite` (some half is off the site's rules). Summary `cfgMixedMatches`,
+   `cfgOffSiteMatches`, `cfgBadHalves`, `holdBadHalves`, with red lines on the page when above 0. Map rows
+   add `holdUnits`, and their walk pool uses the site's rules.
 6. Public: `PublicHealthRunHalf.max = { walk, tank, door, total }` from the half's own numbers (walk is
-   the sent pool rounded). The panel shows "of N" under each part, plus `holdout` (points:
-   `hold x rate / 1000`, 250 a section by default) as "includes 250 for the holdout" under walking.
-   `/api/scoring/recent` adds `holdout` per match ("Finale walking includes 250 for the holdout") and
-   `rules: { defaults, latest }`. `latest` is the newest valid cfg of a completed, unvoided PUG
-   (`currentHrRules`, bounded walk of the rule index), or null.
-7. `/scoring` reads its numbers through one helper, `web/src/hooks/useHrRules.ts` (`hrRulesOf(body)`,
-   `useHrRules()`). It returns `latest`, else the site defaults, else the built-in numbers, shaped like
-   `HR2`. Walking rate and cap, tank, saferoom, the weights' wording, the worked examples and the map
-   table follow it. There is a short hold finale line.
+   the sent pool rounded). The panel shows "of N" under each part. `holdout` is what the holdout adds to
+   the pool within the cap, under the half's own rules: round(pool(len) - pool(len - hold)). That is 250
+   a section by default below the cap, and 150 for an own length of 25000 with two sections. It shows
+   under walking as "pool includes up to 250 for the holdout". `/api/scoring/recent` adds `holdout` per
+   match ("Finale walking pool includes up to 250 for the holdout") and `rules`, the site's rule set.
+7. Public rules source (review decision): the public page never takes its numbers from a server's cfg=
+   line, because one misconfigured box would rewrite it for everyone. The site owns the set:
+   `siteHrRules(db)` in `src/altScoringReport.ts`, for now the built-in defaults. It is the one place to
+   change when it becomes an admin setting pushed to the servers. `/api/scoring/recent` returns it as
+   `rules`, and the admin report checks every server-computed half's cfg against it. `/scoring` reads its
+   numbers through one helper, `web/src/hooks/useHrRules.ts` (`hrRulesOf(body)`, `useHrRules()`). It
+   returns the site set, else the built-in numbers, shaped like `HR2`. Walking rate and cap, tank,
+   saferoom, the weights' wording, the worked examples and the map table follow it. The table shows each
+   map's own length. The text says a hold-out finale adds up to 250 walking points per horde on top of
+   that, paid at the team's health like other walking, within the cap.
+8. Rollout order: the SITE must be deployed before any l4dscores build that sends hold finale effective
+   lengths (deploy-hr2 7a68a7e or later). The live site does not understand `hold=`. It would store the
+   inflated `len=` as the map's length, and raise "length changed" on the stock finales (hospital05,
+   farm05, airport05, smalltown05). It would also feed those lengths into the /scoring table and
+   recalculation.
 
-Checks: `npm run typecheck` clean. `npm run build` OK. pug-match rebuilt (md5
-`67135d55edfb2a74f9e078e5fef237fd`, only the old halflife.inc warning). A deliberately broken buffer size
-was tried once, and the `#assert` failed the build. Full suite, memory-capped: 13312 passed, 5 failed.
+Checks (after the review fixes): `npm run typecheck` clean. `npm run build` OK. pug-match rebuilt (md5
+`6093c770c80f60e7a77a6938a3b36dec`, only the old halflife.inc warning). A deliberately broken buffer size
+was tried once, and the `#assert` failed the build. Full suite, memory-capped: 13315 passed, 5 failed.
 Those 5 are master's known failures (db "creates all tables", matchKindGuard on src/db.ts, three in
 streamsApi). New tests: `tests/hr2Settings.test.ts`, `web/src/hooks/useHrRules.test.ts`, and new cases
 in the Scoring, HealthRunPanel and AltScoring tests.
