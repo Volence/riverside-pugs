@@ -339,3 +339,28 @@ bookingRestore, bookingRunner, carry. Full suite, memory-capped: 13280 passed, 6
 master's known failures (db "creates all tables", matchKindGuard on src/db.ts only, three in
 streamsApi). The sixth, web Hud.import, is a load flake that passes alone (35/35).
 
+
+## Hold finales (owner rulings 2026-12-03)
+
+Problem: walking pays nav flow only, so on a hold finale the holdout paid nothing. Measured (18 halves,
+Swamp Fever 4 `c3m4_plantation` and Diescraper 4): button to tank about 92 s (75 to 120), tank fight 71
+to 179 s, tank dead to rescue 10 to 35 s. On a finale map the engine's flow goal is the finale trigger,
+so the button is 100% of max flow (c3m4 13,480 = 512 points; Diescraper 4 8,619 = 328).
+
+Rule:
+- Walking to the button is plain distance, as on any map. It is complete at the button.
+- Each holdout horde section is worth 250 points of extra ground (owner: under 300, so a later
+  two-horde finale is harder but not worth far too much). Pace check: teams cover about 55 to 70 units
+  of map per second, so 90 s of walking is worth 190 to 240.
+- The horde's ground is covered by TIME in the horde stage, each survivor at their own health, the
+  same as walking: full after 75 s in the stage or when the stage ends (the tank spawns), whichever
+  comes first. A team that wipes keeps what it earned.
+- The tank fight pays through the tank part only (walking is frozen while a tank is alive, as now).
+- By the time the rescue arrives distance is 100%. No separate escape stretch.
+- Boarding the rescue is the 500 part: each escaped survivor banks 125 x own health.
+- Walk + holdout together stay under the 1,100 cap.
+- Gauntlet finales (Haunted Forest 4, Carried Off 4) are plain distance and unchanged.
+
+Implementation idea: treat each horde section as virtual ground of 250 / 38 x 1000 = 6,579 units added
+to the map length, with progress through it driven by time, so the existing walking formula, pool, cap
+and wire fields carry it (`len=` becomes the effective length; add `hold=<units>` so the site can tell).
