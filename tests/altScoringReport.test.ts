@@ -316,7 +316,7 @@ describe('buildAltReportHr2', () => {
       rule: 'hr2',
       summary: {
         matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0,
-        lengthDiffersHalves: 0,
+        lengthDiffersHalves: 0, cfgMixedMatches: 0, cfgNonDefaultMatches: 0, cfgBadHalves: 0,
         recalculated: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } },
         healthRun: { matches: 0, complete: 0, differentWinner: 0 },
       },
@@ -394,7 +394,7 @@ describe('buildAltReportHr2', () => {
       tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
       hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
       tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false, lengthDiffers: false,
-      curve: null, tankOpen: null, tankClose: null, stock: null,
+      curve: null, tankOpen: null, tankClose: null, stock: null, holdUnits: null, cfg: null, cfgBad: false,
     });
     // The multipliers reach the hr1 total only.
     expect(h.hr1Total).toBe(613 + 129 + 230);
@@ -520,8 +520,8 @@ describe('buildAltReportHr2', () => {
     const rows = buildAltReportHr2(db).maps;
     expect(rows).toEqual([
       // The half sent without a length was paid from the 700 fallback; the map's length is the one sent.
-      { map: 'l4d_vs_airport01_greenhouse', halves: 2, recalculatedHalves: 0, mapLen: 10362, walkPool: walkPoolHr2(10362), avgWalk: (394 + 700) / 2, avgTotal: (394 + 700) / 2, makeRate: 1 },
-      { map: 'l4d_vs_airport03_garage', halves: 2, recalculatedHalves: 0, mapLen: GARAGE, walkPool: walkPoolHr2(GARAGE), avgWalk: (494 + 247) / 2, avgTotal: (494 + 250 + 247) / 2, makeRate: 0.5 },
+      { map: 'l4d_vs_airport01_greenhouse', halves: 2, recalculatedHalves: 0, mapLen: 10362, holdUnits: null, walkPool: walkPoolHr2(10362), avgWalk: (394 + 700) / 2, avgTotal: (394 + 700) / 2, makeRate: 1 },
+      { map: 'l4d_vs_airport03_garage', halves: 2, recalculatedHalves: 0, mapLen: GARAGE, holdUnits: null, walkPool: walkPoolHr2(GARAGE), avgWalk: (494 + 247) / 2, avgTotal: (494 + 250 + 247) / 2, makeRate: 0.5 },
     ]);
     expect(rows[0]).not.toHaveProperty('suggestedWalkMult');
   });
@@ -531,7 +531,7 @@ describe('buildAltReportHr2', () => {
     maps(db, 1, 'match_maps', ['m1']);
     hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: null, walkPool: null, walk: 350 });
     realForAlt(db, 1);
-    expect(buildAltReportHr2(db).maps).toEqual([{ map: 'm1', halves: 1, recalculatedHalves: 0, mapLen: null, walkPool: null, avgWalk: 350, avgTotal: 350, makeRate: 0 }]);
+    expect(buildAltReportHr2(db).maps).toEqual([{ map: 'm1', halves: 1, recalculatedHalves: 0, mapLen: null, holdUnits: null, walkPool: null, avgWalk: 350, avgTotal: 350, makeRate: 0 }]);
   });
 
   it('honours the match limit, newest first, with the summary over every match', () => {

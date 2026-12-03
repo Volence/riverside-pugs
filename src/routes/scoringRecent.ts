@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { DB } from '../db.js';
 import { completedPug } from '../matchKinds.js';
 import { viewerFor, visibleMatchesSql } from '../matchVisibility.js';
-import { latestReportedLengths, publicHealthRuns } from '../altScoringReport.js';
+import { currentHrRules, latestReportedLengths, publicHealthRuns } from '../altScoringReport.js';
+import { HR_CONFIG_DEFAULT, hrConfigOf, type HrConfig } from '../altScore.js';
 import { STOCK_VERSUS_MAPS } from '../altMapLengthTable.js';
 import { healthRunRealMode, type HealthRunRealMode } from '../healthRunMode.js';
 
@@ -24,6 +25,18 @@ export interface ScoringRecentMatch {
   /** The scoring that did not decide the match; null when a half lacks it. */
   otherA: number | null;
   otherB: number | null;
+  /** Hold finales: the walking points the holdout added to a half's pool on
+   *  the match's hold finale (the largest when it has several). Absent when
+   *  no half was played on one. */
+  holdout?: number;
+}
+
+/** hr2's rule numbers for the page: the built-in defaults and the newest set
+ *  a completed PUG's server sent (ALT_ROUND cfg=, pug-match 0.3.54), null
+ *  until one has. The page shows `latest ?? defaults`. */
+export interface ScoringRules {
+  defaults: HrConfig;
+  latest: HrConfig | null;
 }
 
 /** Rows on the public /scoring page. */
@@ -47,6 +60,8 @@ export interface ScoringRecentBody {
   /** The admin setting (src/healthRunMode.ts): 'all_pugs' when new PUGs are
    *  scored with health-run scoring. Drives the page's wording. */
   mode?: HealthRunRealMode;
+  /** The rule numbers (absent from an older site: the page's built-in ones). */
+  rules?: ScoringRules;
 }
 
 const STOCK_MAP_NAMES = STOCK_VERSUS_MAPS.flatMap((c) => c.maps);
@@ -78,6 +93,9 @@ export function scoringRecent(db: DB): ScoringRecentMatch[] {
     if (out.length >= SCORING_RECENT_LIMIT) break;
     const hr = runs.get(r.id);
     if (!hr || !hr.complete) continue;
+    const holdouts = hr.maps.flatMap((x) => x.halves).map((h) => h.holdout ?? 0);
+    const holdout = Math.max(0, ...holdouts);
+    const hold = holdout > 0 ? { holdout } : {};
     if (hr.scoring === 'hr2') {
       const halves = hr.maps.flatMap((x) => x.halves);
       const whole = halves.every((h) => h.stock !== undefined);
@@ -87,10 +105,10 @@ export function scoringRecent(db: DB): ScoringRecentMatch[] {
       const realWinner = r.realA > r.realB ? 'a' : r.realB > r.realA ? 'b' : null;
       const otherAhead = otherA !== null && otherB !== null && realWinner !== null && otherA !== otherB
         && (otherA > otherB ? 'a' : 'b') !== realWinner;
-      out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead, scoring: 'hr2', otherA, otherB });
+      out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead, scoring: 'hr2', otherA, otherB, ...hold });
       continue;
     }
-    out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead: hr.otherWinner, scoring: 'std', otherA: hr.totalA, otherB: hr.totalB });
+    out.push({ ...r, testA: hr.totalA, testB: hr.totalB, otherAhead: hr.otherWinner, scoring: 'std', otherA: hr.totalA, otherB: hr.totalB, ...hold });
   }
   return out;
 }
@@ -109,6 +127,7 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
     // Each half fails alone: an empty list or no lengths, never a broken page.
     let matches: ScoringRecentMatch[] = [];
     let lengths: Record<string, number> = {};
+    let rules: ScoringRules = { defaults: hrConfigOf(HR_CONFIG_DEFAULT), latest: null };
     try {
       matches = scoringRecent(db);
     } catch (err) {
@@ -119,7 +138,13 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
     } catch (err) {
       req.log.warn({ err }, 'scoring lengths failed');
     }
-    const body = { matches, lengths };
+    try {
+      const r = currentHrRules(db);
+      rules = { defaults: r.defaults, latest: r.latest === null ? null : hrConfigOf(r.latest) };
+    } catch (err) {
+      req.log.warn({ err }, 'scoring rules failed');
+    }
+    const body = { matches, lengths, rules };
     cache.set(db, { until: Date.now() + (matches.length > 0 ? CACHE_MS : CACHE_EMPTY_MS), body });
     return { ...body, mode: realMode(db) };
   });

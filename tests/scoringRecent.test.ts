@@ -9,6 +9,7 @@ import { authedCookie, stubOrchestrator } from './helpers.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
 import { scoringRecent, stockLengths } from '../src/routes/scoringRecent.js';
 import * as report from '../src/altScoringReport.js';
+import { HR_CONFIG_DEFAULT } from '../src/altScore.js';
 
 let db: DB;
 let app: FastifyInstance;
@@ -47,12 +48,12 @@ const get = async (steamid?: string) => {
 
 describe('GET /api/scoring/recent', () => {
   it('is empty with no test scoring', async () => {
-    expect(await get()).toEqual({ matches: [], lengths: {}, mode: 'off' });
+    expect(await get()).toEqual({ matches: [], lengths: {}, mode: 'off', rules: { defaults: HR_CONFIG_DEFAULT, latest: null } });
   });
 
   it('has no complete match with only one half scored, but the half still reports its length', async () => {
     scored({}, 0);
-    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 }, mode: 'off' });
+    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 }, mode: 'off', rules: { defaults: HR_CONFIG_DEFAULT, latest: null } });
   });
 
   it('lists the newest ten complete public PUGs, newest first, with real and test totals', async () => {

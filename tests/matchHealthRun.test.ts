@@ -56,6 +56,9 @@ async function get(id: number, steamid?: string) {
   return app.inject({ method: 'GET', url: `/api/matches/${id}`, cookies });
 }
 
+// Garage's walking pool (38 x 25983 / 1000 = 987.35), the tank and the door at the default rule numbers.
+const MAX = { walk: 987, tank: 300, door: 500, total: 1787 };
+
 describe('GET /api/matches/:id healthRun', () => {
   it('is absent for a match with no alt data', async () => {
     const id = matchWith();
@@ -77,8 +80,8 @@ describe('GET /api/matches/:id healthRun', () => {
       scoring: 'std', recalculated: false, complete: true, totalA: 811, totalB: 975, otherWinner: true,
       maps: [{
         ordinal: 0, map: GARAGE, halves: [
-          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: false },
-          { half: 2, team: 'b', walk: 900, tank: 75, door: 0, total: 975, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: false },
+          { half: 1, team: 'a', walk: 494, tank: 186, door: 131, total: 811, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 3, recalculated: false, max: MAX },
+          { half: 2, team: 'b', walk: 900, tank: 75, door: 0, total: 975, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: false, max: MAX },
         ],
       }],
     });
@@ -97,8 +100,8 @@ describe('GET /api/matches/:id healthRun', () => {
     const hr = (await get(id)).json().healthRun;
     expect(hr).toMatchObject({ recalculated: true, complete: true, totalA: 494 + 186, totalB: 247 + 75, otherWinner: false });
     expect(hr.maps[0].halves).toEqual([
-      { half: 1, team: 'a', walk: 494, tank: 186, door: 0, total: 680, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 0, recalculated: true },
-      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: true },
+      { half: 1, team: 'a', walk: 494, tank: 186, door: 0, total: 680, tankDamage: 100, tankHealth: 86, hadTank: true, survivorsIn: 0, recalculated: true, max: MAX },
+      { half: 2, team: 'b', walk: 247, tank: 75, door: 0, total: 322, tankDamage: 75, tankHealth: 0, hadTank: true, survivorsIn: 0, recalculated: true, max: MAX },
     ]);
     expect(halfPartsHr2({ ws: 127.5, wt: 0, wr: 0, ts: 0, tt: 0, tr: 0, ds: 0, dt: 0, dr: 0 }, 25983, 0.75).total).toBe(322);
   });
@@ -112,7 +115,7 @@ describe('GET /api/matches/:id healthRun', () => {
     const hr = (await get(id)).json().healthRun;
     expect(hr).toMatchObject({ recalculated: true, complete: false, totalA: 494, totalB: 247, otherWinner: false });
     expect(hr.maps[1]).toEqual({ ordinal: 1, map: 'l4d_custom_nowhere', halves: [
-      { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, hadTank: false, survivorsIn: 0, recalculated: true },
+      { half: 1, team: 'a', walk: null, tank: null, door: null, total: null, tankDamage: null, tankHealth: null, hadTank: false, survivorsIn: 0, recalculated: true, max: null },
     ] });
   });
 
