@@ -134,7 +134,8 @@ export function Scoring() {
           <ul class="howto">
             <li>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</li>
             <li>Solid (green) health counts in full.</li>
-            <li>Pills (held or eaten) and unused revives count for a quarter of their value.</li>
+            <li>Temp health is worth a quarter of green health, point for point. Pills in hand count as 50 temp health.</li>
+            <li>Unused revives count the same way: a quarter. Each revive left is 30.</li>
             <li>A survivor who is down counts no solid health.</li>
             <li>A dead survivor counts nothing.</li>
             <li>Team health is the four survivors averaged.</li>

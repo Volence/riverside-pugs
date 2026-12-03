@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { Choice } from './Choice';
 import { CountsBar, HaveBar } from './HealthBars';
 import {
-  FULL, GREEN_MAX, PRESETS, REVIVE_HEALTH, WORTH, hasTemp, healthParts, healthSentence, normalise, pct, samePreset, tempMax,
+  FULL, GREEN_MAX, PRESETS, QUARTER_CAPTION, QUARTER_RULE, REVIVE_RULE, splitSentence, REVIVE_HEALTH, WORTH, hasTemp, healthParts, healthSentence, normalise, pct, samePreset, tempMax,
   type HealthState, type Pills,
 } from './healthModel';
 import { HR2 } from '../../../../src/altScore';
@@ -36,6 +36,10 @@ export function HealthBuilder({ initial = PRESETS[1].state }: { initial?: Health
 
   return (
     <div class="hb svscore" data-testid="health-builder">
+      <div class="hb__split" data-testid="hb-split">
+        <p class="hb__splittext">{splitSentence()}</p>
+        <p class="hb__splitrule">{QUARTER_RULE} {REVIVE_RULE}</p>
+      </div>
       <div class="hb__presets" role="group" aria-label="Try a survivor">
         <span class="hb__try">Try</span>
         {PRESETS.map((pr) => (
@@ -63,17 +67,17 @@ export function HealthBuilder({ initial = PRESETS[1].state }: { initial?: Health
             <span class="hb__keyval">counts in full: <strong>{fmt(p.greenCounts)}</strong></span>
             {p.temp > 0 && (
               <span class="hb__keyval">
-                <span class="hb__swatch hb__swatch--temp" aria-hidden="true" />Temp health {p.temp}, counts a quarter: <strong>{fmt(p.tempCounts)}</strong>
+                <span class="hb__swatch hb__swatch--temp" aria-hidden="true" />Temp health {p.temp}, {QUARTER_CAPTION}: <strong>{fmt(p.tempCounts)}</strong>
               </span>
             )}
           </li>
           <li class="hb__key hb__key--pills">
             <span class="hb__keyname"><span class="hb__swatch hb__swatch--pills" aria-hidden="true" />{p.held > 0 ? `Pills in hand ${HR2.pillStore}` : 'No pills in hand'}</span>
-            <span class="hb__keyval">counts a quarter: <strong>{fmt(p.heldCounts)}</strong></span>
+            <span class="hb__keyval">{QUARTER_CAPTION}: <strong>{fmt(p.heldCounts)}</strong></span>
           </li>
           <li class="hb__key hb__key--revive">
             <span class="hb__keyname"><span class="hb__swatch hb__swatch--revive" aria-hidden="true" />{revivesLeft === 0 ? 'No revives left' : `${revivesLeft === 1 ? '1 revive' : '2 revives'} left, ${REVIVE_HEALTH} each`}</span>
-            <span class="hb__keyval">counts a quarter: <strong>{fmt(p.revivesCounts)}</strong></span>
+            <span class="hb__keyval">{QUARTER_CAPTION}: <strong>{fmt(p.revivesCounts)}</strong></span>
           </li>
         </ul>
 

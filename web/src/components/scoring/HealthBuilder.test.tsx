@@ -65,14 +65,14 @@ describe('HealthBuilder', () => {
     expect(legend).toContain('Green health 70');
     expect(legend).toContain('counts in full: 70');
     expect(legend).toContain('Pills in hand 50');
-    expect(legend).toContain('counts a quarter: 12.5');
+    expect(legend).toContain('worth a quarter as much as green: 12.5');
     expect(legend).toContain('2 revives left, 30 each');
-    expect(legend).toContain('counts a quarter: 15');
+    expect(legend).toContain('worth a quarter as much as green: 15');
     fireEvent.click(screen.getByRole('button', { name: 'Black and white' }));
     const bw = screen.getByTestId('hb-legend').textContent!;
     expect(bw).toContain('No pills in hand');
     expect(bw).toContain('No revives left');
-    expect(bw).toContain('Temp health 30, counts a quarter: 7.5');
+    expect(bw).toContain('Temp health 30, worth a quarter as much as green: 7.5');
     expect(screen.getByTestId('hb-worth').textContent).toBe(
       'For a fresh survivor, 10 green health is worth 8%. Pills in hand are worth 10% and each revive left 6%.',
     );

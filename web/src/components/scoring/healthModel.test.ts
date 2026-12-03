@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { HR1, survivorPoints } from '../../../../src/altScore';
-import { FULL, PRESETS, WORTH, healthParts, healthSentence, normalise, pct, samePreset, tempMax, type HealthState } from './healthModel';
+import { FRESH_SPLIT, FULL, PRESETS, aboutPct, splitSentence, WORTH, healthParts, healthSentence, normalise, pct, samePreset, tempMax, type HealthState } from './healthModel';
 
 const preset = (id: string) => PRESETS.find((p) => p.id === id)!.state;
 
@@ -46,6 +46,13 @@ describe('Your health: state to numbers', () => {
     const oneLeft = healthParts({ green: 50, pills: 'none', temp: 30, revivesUsed: 1 });
     expect(oneLeft.revivesCounts).toBe(7.5);
     expect(WORTH).toEqual({ green10: 8, pills: 10, revive: 6 });
+  });
+
+  it('splits a fresh survivor into about 80% green and about 20% pills and revives', () => {
+    expect(FRESH_SPLIT.green).toBeCloseTo(100 / 127.5);
+    expect(FRESH_SPLIT.extras).toBeCloseTo(27.5 / 127.5);
+    expect([aboutPct(FRESH_SPLIT.green), aboutPct(FRESH_SPLIT.extras)]).toEqual([80, 20]);
+    expect(splitSentence()).toBe('Green health is about 80% of your health. Pills and both revives together are the other 20%.');
   });
 
   it('keeps temp health inside what green leaves room for (at most 50)', () => {

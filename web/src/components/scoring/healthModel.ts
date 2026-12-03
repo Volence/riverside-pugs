@@ -113,6 +113,29 @@ export const WORTH = {
   revive: pct((HR2.revives * REVIVE_HEALTH) / FULL),
 } as const;
 
+/** How a fresh survivor's 100% splits: green health 100 of 127.5 (78.4%),
+ *  pills in hand and both revives 27.5 of 127.5 (21.6%). */
+export const FRESH_SPLIT = {
+  green: GREEN_MAX / FULL,
+  extras: (FULL - GREEN_MAX) / FULL,
+} as const;
+
+/** A share to the nearest 10%, for "about 80%". */
+export function aboutPct(share: number): number {
+  return Math.round(share * 10) * 10;
+}
+
+/** The share view players care about, from the fresh split. */
+export function splitSentence(): string {
+  return `Green health is about ${aboutPct(FRESH_SPLIT.green)}% of your health. Pills and both revives together are the other ${aboutPct(FRESH_SPLIT.extras)}%.`;
+}
+
+/** What "a quarter" is a quarter of, said once. */
+export const QUARTER_RULE = 'Temp health is worth a quarter of green health, point for point.';
+export const REVIVE_RULE = 'Unused revives count the same way: a quarter.';
+/** The caption on a segment worth a quarter. */
+export const QUARTER_CAPTION = 'worth a quarter as much as green';
+
 export interface Preset {
   id: string;
   label: string;

@@ -1,7 +1,7 @@
 import { HR2, walkPoolHr2 } from '../../../../src/altScore';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../../src/altMapLengthTable';
 import { CountsBar, HaveBar } from './HealthBars';
-import { PRESETS, healthParts } from './healthModel';
+import { FRESH_SPLIT, GREEN_MAX, PRESETS, REVIVE_HEALTH, aboutPct, healthParts } from './healthModel';
 import { MAX_TOTAL, SCENARIOS, simulate } from './halfModel';
 
 /** A still image of health-run scoring for Discord, 1600 x 900, for people
@@ -27,13 +27,14 @@ export function DiscordCard() {
   const rough = SCENARIOS.find((s) => s.id === 'rough')!;
   const end = simulate(rough, 1);
   const tank = HR2.tankDmgPool + HR2.tankHealthPool;
-  // Tracks are drawn to their pool: walking at the average stock map's
-  // walking points, tank 300, saferoom 500.
-  const AVG_WALK = averageStockWalk();
+  // Walking has no fixed size: the stock maps' average (713) rounded to "about 700".
+  const walkAbout = Math.round(averageStockWalk() / 100) * 100;
+  const mapAbout = Math.round((averageStockWalk() + tank + HR2.doorPool) / 100) * 100;
   const rows = [
-    { cls: 'walk', name: 'Walking', size: `${HR2.walkRate} per 1,000 units of map`, max: AVG_WALK, text: 'Paid as you move, at your health' },
-    { cls: 'tank', name: 'Tank', size: n(tank), max: tank, text: `${HR2.tankDmgPool} for damage + ${HR2.tankHealthPool} for health when it dies` },
-    { cls: 'door', name: 'Saferoom', size: n(HR2.doorPool), max: HR2.doorPool, text: 'Each survivor banks a share at their health' },
+    { cls: 'walk', name: 'Walking', about: true, size: walkAbout, text: 'Paid as you move, at your health',
+      small: `${HR2.walkRate} per 1,000 units of map, up to ${n(HR2.walkCap)}` },
+    { cls: 'tank', name: 'Tank', about: false, size: tank, text: `${HR2.tankDmgPool} for damage + ${HR2.tankHealthPool} for team health when it dies`, small: null },
+    { cls: 'door', name: 'Saferoom', about: false, size: HR2.doorPool, text: 'Each survivor banks a share at their own health', small: null },
   ];
   return (
     <div class="dcard svscore" data-testid="discord-card">
@@ -43,27 +44,33 @@ export function DiscordCard() {
       </header>
 
       <section class="dcard__health">
-        <h2 class="dcard__h">Your health</h2>
+        <h2 class="dcard__h">Your health <span class="dcard__hint">solid part = what counts</span></h2>
         <div class="dcard__bars">
+          <div class="dcard__seglabels" aria-hidden="true">
+            <span>Health {GREEN_MAX}</span><span>Pills {HR2.pillStore}</span><span>Revives 2 x {REVIVE_HEALTH}</span>
+          </div>
           <HaveBar p={fresh} revivesLeft={2} />
           <p class="dcard__legend">
-            <span><span class="hb__swatch hb__swatch--green" aria-hidden="true" />Green health counts in full</span>
-            <span><span class="dcard__qswatch" aria-hidden="true" />Pills and revives count a quarter</span>
+            <span><span class="hb__swatch hb__swatch--green" aria-hidden="true" />Green health counts in full.</span>
+            <span><span class="dcard__qswatch" aria-hidden="true" />Pills and revives are worth a quarter of green health, point for point.</span>
           </p>
           <CountsBar p={fresh} />
-          <p class="dcard__fresh">A fresh survivor is 100%</p>
+          <p class="dcard__fresh" data-testid="discord-split">
+            Fresh survivor = 100%: green about {aboutPct(FRESH_SPLIT.green)}%, pills and revives the other {aboutPct(FRESH_SPLIT.extras)}%.
+          </p>
         </div>
       </section>
 
       <section class="dcard__earn">
-        <h2 class="dcard__h">Three ways to earn</h2>
+        <h2 class="dcard__h">Three ways to earn <span class="dcard__hint" data-testid="discord-map-total">A map is worth about {n(mapAbout)}</span></h2>
         {rows.map((r) => (
-          <div key={r.cls} class={`dcard__row hm--${r.cls}`}>
-            <p class="dcard__rowhead"><span class="dcard__name">{r.name}</span><span class="dcard__size">{r.size}</span></p>
-            <div class="hm__track dcard__track" style={{ width: `${(r.max / AVG_WALK) * 100}%` }}>
-              <span class="hm__fill" style={{ width: '100%' }} />
+          <div key={r.cls} class={`dcard__row dcard__row--${r.cls}`}>
+            <p class="dcard__num">{r.about && <small>about</small>}{n(r.size)}</p>
+            <div class="dcard__rowbody">
+              <p class="dcard__name">{r.name}</p>
+              <p class="dcard__rowtext">{r.text}</p>
+              {r.small && <p class="dcard__small">{r.small}</p>}
             </div>
-            <p class="dcard__rowtext">{r.text}</p>
           </div>
         ))}
       </section>
