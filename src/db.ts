@@ -3378,6 +3378,9 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'match_round_alt', 'hold_units', 'REAL');
   ensureColumn(db, 'match_round_alt', 'cfg', 'TEXT');
   ensureColumn(db, 'match_round_alt', 'cfg_bad', 'INTEGER');
+  // 1 when a hold= was sent but was not valid (negative, malformed, or not
+  // below len=): the half is then read as not a hold finale.
+  ensureColumn(db, 'match_round_alt', 'hold_bad', 'INTEGER');
   // The latest server-reported length per map (latestReportedLengths) walks
   // one rule's rows newest first.
   db.exec('CREATE INDEX IF NOT EXISTS idx_match_round_alt_rule ON match_round_alt (rule, match_id)');

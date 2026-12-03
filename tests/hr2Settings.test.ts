@@ -1,7 +1,7 @@
 // pug-match 0.3.54: ALT_ROUND hold= (hold finales) and cfg= (hr2's rule
 // numbers as l4dscores settings). Parse, validate, store, and every check
 // that used the built-in numbers for a server-computed half.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ import {
   HR2, HR_CONFIG_DEFAULT, HR_CONFIG_DEFAULT_TOKEN, halfMaximaHr2, halfPartsHr2, holdPointsOf, hrConfigToken,
   parseHrConfig, walkPoolHr2,
 } from '../src/altScore.js';
-import { buildAltReportHr2, currentHrRules, latestReportedLengths, publicHealthRun } from '../src/altScoringReport.js';
+import { buildAltReportHr2, latestReportedLengths, publicHealthRun, siteHrRules } from '../src/altScoringReport.js';
 import { scoringRecent } from '../src/routes/scoringRecent.js';
 import { loadConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
@@ -105,6 +105,7 @@ describe('ALT_ROUND hold= and cfg= (pug-match 0.3.54)', () => {
     expect(old).not.toHaveProperty('holdUnits');
     expect(old).not.toHaveProperty('cfg');
     expect(old).not.toHaveProperty('cfgBad');
+    expect(old).not.toHaveProperty('holdBad');
     // The default bounds still hold for a line without cfg=: tdp above 100 and wp above 1100 are dropped alone.
     const wide = alt(line({ map: HOSPITAL1, half: 1, walk: 581, tank: 300, door: 500, tail: 'len=15283.0 wp=1200.00 td=1.000 tdp=150' }));
     expect(wide).toMatchObject({ walk: 581, walkPool: null, tankDmgPts: null });
@@ -117,11 +118,16 @@ describe('ALT_ROUND hold= and cfg= (pug-match 0.3.54)', () => {
     expect(f.tankDmgPts).toBeNull();
   });
 
-  it('a hold= larger than len= or negative is dropped alone', () => {
-    expect(alt(line({ map: DIESCRAPER4, half: 1, walk: 1, tank: 0, door: 0, tail: 'len=5000.0 wp=190.00 td=0.000 tdp=0 hold=6579.0' })))
-      .toMatchObject({ mapLen: 5000, holdUnits: null });
-    expect(alt(line({ map: DIESCRAPER4, half: 1, walk: 1, tank: 0, door: 0, tail: 'len=15198.0 wp=577.52 td=0.000 tdp=0 hold=-1.0' })))
-      .toMatchObject({ holdUnits: null });
+  it('a hold= at or above len=, negative or malformed is read as absent and flagged; 0 is fine', () => {
+    const at = (tail: string) => alt(line({ map: DIESCRAPER4, half: 1, walk: 1, tank: 0, door: 0, tail }));
+    expect(at('len=5000.0 wp=190.00 td=0.000 tdp=0 hold=6579.0')).toMatchObject({ mapLen: 5000, holdUnits: null, holdBad: true });
+    // hold == len: the map's own length would be 0.
+    expect(at('len=6579.0 wp=250.00 td=0.000 tdp=0 hold=6579.0')).toMatchObject({ mapLen: 6579, holdUnits: null, holdBad: true });
+    expect(at('len=15198.0 wp=577.52 td=0.000 tdp=0 hold=-1.0')).toMatchObject({ holdUnits: null, holdBad: true });
+    expect(at('len=15198.0 wp=577.52 td=0.000 tdp=0 hold=abc')).toMatchObject({ holdUnits: null, holdBad: true });
+    // Off a hold finale, even with no valid length.
+    expect(at('len=0.0 wp=700.00 td=0.000 tdp=0 hold=0.0')).toMatchObject({ mapLen: 0, holdUnits: 0, holdBad: false });
+    expect(at('len=15198.0 wp=577.52 td=0.000 tdp=0 hold=6579.0')).toMatchObject({ holdUnits: 6579, holdBad: false });
   });
 
   it('unknown keys are ignored (what lets an older site read a 0.3.54 line)', () => {
@@ -181,14 +187,19 @@ describe('storage and the admin report', () => {
     upsertAltRound(db, 1, 0, alt(HOSPITAL_ALT()), 'udp');
     upsertAltRound(db, 1, 0, alt(line({ map: HOSPITAL1, half: 2, walk: 581, tank: 300, door: 500, tail: 'len=15283.0 wp=580.75 td=1.000 tdp=100' })), 'udp');
     upsertAltRound(db, 1, 1, alt(line({ map: DIESCRAPER4, half: 1, walk: 578, tank: 300, door: 500, tail: 'len=15198.0 wp=577.52 td=1.000 tdp=100 hold=6579.0 cfg=x' })), 'udp');
-    const read = () => db.prepare('SELECT ordinal, half, hold_units AS hold, cfg, cfg_bad AS bad FROM match_round_alt ORDER BY ordinal, half').all();
+    upsertAltRound(db, 1, 1, alt(line({ map: DIESCRAPER4, half: 2, walk: 578, tank: 300, door: 500, tail: 'len=15198.0 wp=577.52 td=1.000 tdp=100 hold=15198.0' })), 'udp');
+    const read = () => db.prepare('SELECT ordinal, half, hold_units AS hold, hold_bad AS holdBad, cfg, cfg_bad AS bad FROM match_round_alt ORDER BY ordinal, half').all();
     expect(read()).toEqual([
-      { ordinal: 0, half: 1, hold: 0, cfg: ALT_CFG, bad: null },
-      { ordinal: 0, half: 2, hold: null, cfg: null, bad: null },
-      { ordinal: 1, half: 1, hold: 6579, cfg: null, bad: 1 },
+      { ordinal: 0, half: 1, hold: 0, holdBad: null, cfg: ALT_CFG, bad: null },
+      { ordinal: 0, half: 2, hold: null, holdBad: null, cfg: null, bad: null },
+      { ordinal: 1, half: 1, hold: 6579, holdBad: null, cfg: null, bad: 1 },
+      { ordinal: 1, half: 2, hold: null, holdBad: 1, cfg: null, bad: null },
     ]);
     upsertAltRound(db, 1, 1, alt(DIESCRAPER_DEFAULT()), 'dump');
-    expect(read()[2]).toEqual({ ordinal: 1, half: 1, hold: 6579, cfg: HR_CONFIG_DEFAULT_TOKEN, bad: null });
+    expect(read()[2]).toEqual({ ordinal: 1, half: 1, hold: 6579, holdBad: null, cfg: HR_CONFIG_DEFAULT_TOKEN, bad: null });
+    const r = buildAltReportHr2(db);
+    expect(r.matches[0].halves[3]).toMatchObject({ holdBad: true, holdUnits: null });
+    expect(r.summary.holdBadHalves).toBe(1);
   });
 
   it('checks a half against its own rule numbers: no mismatch under its cfg, a mismatch without it', () => {
@@ -203,10 +214,11 @@ describe('storage and the admin report', () => {
     const m1 = r.matches.find((m) => m.id === 1)!;
     const m2 = r.matches.find((m) => m.id === 2)!;
     expect(m1.halves.map((h) => [h.mismatch, h.cfg, h.cfgBad])).toEqual([[false, ALT_CFG, false], [false, ALT_CFG, false]]);
-    expect(m1).toMatchObject({ altA: 1411, altB: 1411, cfgMixed: false, cfgNonDefault: true });
-    expect(m2.halves[0]).toMatchObject({ mismatch: true, cfg: null });
-    expect(m2).toMatchObject({ cfgNonDefault: false });
-    expect(r.summary).toMatchObject({ cfgNonDefaultMatches: 1, cfgMixedMatches: 0, cfgBadHalves: 0 });
+    expect(m1).toMatchObject({ altA: 1411, altB: 1411, cfgMixed: false, cfgOffSite: true });
+    expect(m1.halves.every((h) => h.cfgOffSite)).toBe(true);
+    expect(m2.halves[0]).toMatchObject({ mismatch: true, cfg: null, cfgOffSite: false });
+    expect(m2).toMatchObject({ cfgOffSite: false });
+    expect(r.summary).toMatchObject({ cfgOffSiteMatches: 1, cfgMixedMatches: 0, cfgBadHalves: 0 });
   });
 
   it('flags a completed match whose halves carry different sets, and counts malformed ones', () => {
@@ -218,10 +230,12 @@ describe('storage and the admin report', () => {
     upsertAltRound(db, 2, 0, alt(HOSPITAL_ALT(1)), 'udp');
     upsertAltRound(db, 2, 0, alt(line({ map: HOSPITAL1, half: 2, walk: 581, tank: 300, door: 500, tail: 'len=15283.0 wp=580.75 td=1.000 tdp=100 cfg=1,2' })), 'udp');
     const r = buildAltReportHr2(db);
-    expect(r.matches.find((m) => m.id === 1)).toMatchObject({ cfgMixed: true, cfgNonDefault: true });
+    expect(r.matches.find((m) => m.id === 1)).toMatchObject({ cfgMixed: true, cfgOffSite: true });
+    // The half carrying the site's own set is not off it.
+    expect(r.matches.find((m) => m.id === 1)!.halves.map((h) => h.cfgOffSite)).toEqual([true, false]);
     expect(r.matches.find((m) => m.id === 2)).toMatchObject({ cfgMixed: false });
     expect(r.matches.find((m) => m.id === 2)!.halves[1]).toMatchObject({ cfg: null, cfgBad: true, mismatch: false });
-    expect(r.summary).toMatchObject({ cfgMixedMatches: 1, cfgNonDefaultMatches: 2, cfgBadHalves: 1 });
+    expect(r.summary).toMatchObject({ cfgMixedMatches: 1, cfgOffSiteMatches: 2, cfgBadHalves: 1 });
   });
 
   it('a hold finale: the length flag and the latest length use the map\'s own length, the pool the effective one', () => {
@@ -242,18 +256,20 @@ describe('storage and the admin report', () => {
     expect(buildAltReportHr2(db).matches.find((m) => m.id === 2)!.halves[0].lengthDiffers).toBe(true);
   });
 
-  it('the rule numbers in force: the newest valid cfg of a completed, unvoided PUG, else the defaults', () => {
-    expect(currentHrRules(db)).toMatchObject({ latest: null, latestMatchId: null, rules: HR2 });
+  it('the site\'s rules are the site\'s own set, whatever the servers send', () => {
+    expect(siteHrRules(db)).toEqual(HR_CONFIG_DEFAULT);
     seedRaw(db, 1, [HOSPITAL1]);
     upsertAltRound(db, 1, 0, alt(HOSPITAL_ALT()), 'dump');
-    seedRaw(db, 2, [HOSPITAL1], { voided: true });
-    upsertAltRound(db, 2, 0, alt(DIESCRAPER_DEFAULT()), 'dump');
-    seedRaw(db, 3, [HOSPITAL1], { state: 'live' });
-    upsertAltRound(db, 3, 0, alt(DIESCRAPER_DEFAULT()), 'udp');
-    const now = currentHrRules(db);
-    expect(now.latestMatchId).toBe(1);
-    expect(hrConfigToken(now.rules)).toBe(ALT_CFG);
-    expect(now.defaults).toEqual(HR_CONFIG_DEFAULT);
+    expect(siteHrRules(db)).toEqual(HR_CONFIG_DEFAULT);
+    expect(HR2.walkRate).toBe(38);
+  });
+
+  it('latestReportedLengths needs an own length above 0', () => {
+    seedRaw(db, 1, [DIESCRAPER4]);
+    // A row stored before hold= was checked against len= (hold == len): own length 0, ignored.
+    upsertAltRound(db, 1, 0, alt(DIESCRAPER_DEFAULT()), 'dump');
+    db.prepare('UPDATE match_round_alt SET hold_units = map_len').run();
+    expect(latestReportedLengths(db, [DIESCRAPER4]).has(DIESCRAPER4)).toBe(false);
   });
 });
 
@@ -283,6 +299,19 @@ describe('public views', () => {
     expect(publicHealthRun(db, d)!.maps[0].halves[1]).toMatchObject({ walk: 578, total: 1378, max: { walk: 578, tank: 300, door: 500, total: 1378 }, holdout: 250 });
   });
 
+  it('the holdout is what it adds to the pool within the cap: own length 25000 with two sections is 150, not 500', () => {
+    // 25000 + 2 x 6579 = 38158: pool min(1100, 1450) = 1100; the map alone is 950.
+    const capped = (half: 1 | 2) => line({ map: 'l4d_custom_finale', half, walk: 1100, tank: 300, door: 500, tail: 'len=38158.0 wp=1100.00 td=1.000 tdp=100 hold=13158.0' });
+    const id = publicMatch('l4d_custom_finale', [capped(1), capped(2)]);
+    const half = publicHealthRun(db, id)!.maps[0].halves[0];
+    expect(half).toMatchObject({ holdout: 150, max: { walk: 1100, tank: 300, door: 500, total: 1900 } });
+    expect(scoringRecent(db).find((r) => r.id === id)).toMatchObject({ holdout: 150 });
+    // Under a set with a higher cap the same ground adds its full 500.
+    const wide = (half: 1 | 2) => line({ map: 'l4d_custom_finale', half, walk: 1450, tank: 300, door: 500, tail: 'len=38158.0 wp=1450.00 td=1.000 tdp=100 hold=13158.0 cfg=38,2000,700,100,200,500,0.25,0.25,50,250,75' });
+    const id2 = publicMatch('l4d_custom_finale', [wide(1), wide(2)]);
+    expect(publicHealthRun(db, id2)!.maps[0].halves[0]).toMatchObject({ holdout: 500 });
+  });
+
   it('/scoring recent: the holdout per match where there was one', () => {
     const h = publicMatch(HOSPITAL1, [HOSPITAL_ALT(1), HOSPITAL_ALT(2)]);
     const d = publicMatch(DIESCRAPER4, [DIESCRAPER_DEFAULT(1), DIESCRAPER_DEFAULT(2)]);
@@ -291,13 +320,13 @@ describe('public views', () => {
     expect(rows.find((r) => r.id === h)).not.toHaveProperty('holdout');
   });
 
-  it('GET /api/scoring/recent carries the defaults and the newest set a completed PUG sent', async () => {
+  it('GET /api/scoring/recent carries the site\'s rules, never a server\'s cfg line', async () => {
     const app: FastifyInstance = await buildServer({
       config: loadConfig({}), db, orchestrator: stubOrchestrator(), serverCleaner: async () => {}, serverExec: async () => {},
     });
     publicMatch(HOSPITAL1, [HOSPITAL_ALT(1), HOSPITAL_ALT(2)]);
     const body = (await app.inject({ method: 'GET', url: '/api/scoring/recent' })).json();
-    expect(body.rules).toEqual({ defaults: HR_CONFIG_DEFAULT, latest: parseHrConfig(ALT_CFG) });
+    expect(body.rules).toEqual(HR_CONFIG_DEFAULT);
     await app.close();
   });
 });
@@ -321,19 +350,37 @@ describe('pug-match 0.3.54 source', () => {
     expect(sp).toMatch(/void DumpLine\(const char\[\] fmt, any \.\.\.\)\s*\{\s*char line\[1024\];/);
   });
 
-  it('marks every new native optional and feature-checks it before the call', () => {
+  it('marks every new native optional and feature-checks it before EVERY call', () => {
     const leave = read('pug-leave.inc');
     const real = read('pug-realscore.inc');
-    const inc = read('pug-altscore.inc');
     expect(leave).toContain('MarkNativeAsOptional("Score_GetAltHold");');
     expect(leave).toContain('MarkNativeAsOptional("Score_GetHrConfig");');
     expect(real).toContain('MarkNativeAsOptional("Score_GetStockParts");');
     expect(leave).toMatch(/RealScore_MarkOptional\(\);/);
-    for (const [src, n] of [[inc, 'Score_GetAltHold'], [inc, 'Score_GetHrConfig'], [real, 'Score_GetStockParts'], [real, 'Score_GetHrConfig']] as const) {
-      const call = src.indexOf(`${n}(`, src.indexOf(`"${n}"`));
-      expect(src.indexOf(`GetFeatureStatus(FeatureType_Native, "${n}")`), n).toBeGreaterThan(-1);
-      expect(src.indexOf(`GetFeatureStatus(FeatureType_Native, "${n}")`), n).toBeLessThan(call);
+    const files = readdirSync(join(here, '../plugin')).filter((f) => /^pug-.*\.(sp|inc)$/.test(f));
+    for (const n of ['Score_GetStockParts', 'Score_GetAltHold', 'Score_GetHrConfig']) {
+      let calls = 0;
+      for (const f of files) {
+        const src = read(f);
+        for (const m of src.matchAll(new RegExp(`\\b${n}\\(`, 'g'))) {
+          const lineStart = src.lastIndexOf('\n', m.index) + 1;
+          // The declaration itself is not a call.
+          if (/^native /.test(src.slice(lineStart))) continue;
+          calls++;
+          // The enclosing function starts at the last line that opens at column 0.
+          const fnStart = src.lastIndexOf('\n{', m.index);
+          const body = src.slice(fnStart, m.index);
+          expect(body, `${f}: ${n} at ${m.index}`).toMatch(new RegExp(`GetFeatureStatus\\(FeatureType_Native, "${n}"\\) != FeatureStatus_Available\\) return`));
+        }
+      }
+      expect(calls, n).toBeGreaterThan(0);
     }
     expect(read('pug-match.sp')).toContain('RealScore_StockParts(comp, dist, hb, mult);');
+  });
+
+  it('the later-map ceiling: max(cap, fallback) + each tank part and the door rounded on its own', () => {
+    const real = read('pug-realscore.inc');
+    expect(real).toContain('float walk = v[1] > v[2] ? v[1] : v[2];');
+    expect(real).toContain('int c = RoundToNearest(walk) + RoundToNearest(v[3]) + RoundToNearest(v[4]) + RoundToNearest(v[5]);');
   });
 });

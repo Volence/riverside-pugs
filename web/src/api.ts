@@ -685,7 +685,7 @@ export interface PublicHealthRunHalf {
   /** The most each part could pay in this half under the rule numbers it was
    *  scored with ("of N"); null when not known. Absent from an older site. */
   max?: { walk: number; tank: number; door: number; total: number } | null;
-  /** Hold finales: the walking points the holdout adds to the pool. Absent off one. */
+  /** Hold finales: how much of the walking pool the holdout adds, within the cap. Absent off one. */
   holdout?: number;
 }
 export interface PublicHealthRun {
@@ -719,11 +719,11 @@ export interface ScoringRecentMatch {
   /** The scoring that did not decide the match, null when a half lacks it. */
   otherA?: number | null;
   otherB?: number | null;
-  /** Hold finales: the walking points the holdout added to a half's pool. Absent when none. */
+  /** Hold finales: how much of a half's walking pool the holdout added, within the cap. Absent when none. */
   holdout?: number;
 }
 
-/** hr2's eleven rule numbers (src/altScore.ts HrConfig), as /api/scoring/recent sends them. */
+/** hr2's eleven rule numbers (src/altScore.ts HrConfig): the site's own set, as /api/scoring/recent sends it. */
 export interface HrRuleNumbers {
   walkRate: number;
   walkCap: number;
@@ -1735,6 +1735,10 @@ export interface AltReportHalfHr2 {
   holdUnits?: number | null;
   cfg?: string | null;
   cfgBad?: boolean;
+  /** A valid cfg= other than the site's rules. */
+  cfgOffSite?: boolean;
+  /** A hold= that was not valid (read as not a hold finale). */
+  holdBad?: boolean;
 }
 export interface AltReportMatchHr2 {
   id: number;
@@ -1768,8 +1772,8 @@ export interface AltReportMatchHr2 {
   otherWinner?: string | null;
   /** A completed match whose halves carry different rule numbers. */
   cfgMixed?: boolean;
-  /** Some half carries rule numbers other than the site's defaults. */
-  cfgNonDefault?: boolean;
+  /** Some half carries rule numbers other than the site's rules. */
+  cfgOffSite?: boolean;
   halves: AltReportHalfHr2[];
 }
 export interface AltSummaryCounts {
@@ -1781,7 +1785,7 @@ export interface AltReportHr2 {
   /** Server-computed matches; `recalculated` the same counts over matches recalculated from hr1 data. */
   summary: AltSummaryCounts & {
     mismatchedHalves: number; lengthDiffersHalves: number; recalculated: AltSummaryCounts;
-    cfgMixedMatches?: number; cfgNonDefaultMatches?: number; cfgBadHalves?: number;
+    cfgMixedMatches?: number; cfgOffSiteMatches?: number; cfgBadHalves?: number; holdBadHalves?: number;
     /** Matches played under health-run scoring, kept out of the counts above. */
     healthRun?: { matches: number; complete: number; differentWinner: number };
   };
@@ -3995,7 +3999,7 @@ export const api = {
   scoringRecent: (signal?: AbortSignal) =>
     get<{
       matches: ScoringRecentMatch[]; lengths?: Record<string, number>; mode?: HealthRunRealMode;
-      rules?: { defaults: HrRuleNumbers; latest: HrRuleNumbers | null };
+      rules?: HrRuleNumbers;
     }>('/api/scoring/recent', signal),
   match: (id: string, signal?: AbortSignal) =>
     get<MatchApiResult>(`/api/matches/${encodeURIComponent(id)}`, signal),

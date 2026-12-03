@@ -26,7 +26,7 @@ function WalkCell({ h }: { h: PublicHealthRunHalf }) {
       {part(h.walk)}
       {h.walk !== null && <Of max={h.max?.walk} />}
       {h.holdout !== undefined && h.holdout > 0 && (
-        <div class="muted" data-testid="healthrun-holdout">includes {num(h.holdout)} for the holdout</div>
+        <div class="muted" data-testid="healthrun-holdout">pool includes up to {num(h.holdout)} for the holdout</div>
       )}
     </td>
   );

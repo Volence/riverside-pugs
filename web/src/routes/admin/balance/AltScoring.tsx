@@ -319,7 +319,8 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                   {h.recalculated === true && <span class="muted"> recalculated</span>}
                   {h.recalculated === null && <span class="muted"> map length unknown</span>}
                   {h.cfgBad && <span class="error" title="The server sent rule numbers the site could not read; the half is checked with the defaults"> bad settings</span>}
-                  {h.cfg && <span class="muted" title={`Scored with these rule numbers: ${h.cfg}`} data-testid="alt-cfg"> own settings</span>}
+                  {h.cfgOffSite && <span class="error" title={`Scored with rule numbers other than the site's: ${h.cfg ?? ''}`} data-testid="alt-cfg"> own settings</span>}
+                  {h.holdBad && <span class="error" title="The server sent a holdout length the site could not use; the half is read as not a hold finale"> bad holdout</span>}
                 </td>
                 <td class="num">{h.hr1Total}</td>
                 {m.healthRun && <td class="num">{h.stock == null ? '-' : h.stock}</td>}
@@ -453,12 +454,18 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
           That usually means a stripper change. Refresh the table in src/altMapLengths.ts so old matches recalculate right.
         </p>
       )}
-      {((summary.cfgMixedMatches ?? 0) > 0 || (summary.cfgNonDefaultMatches ?? 0) > 0 || (summary.cfgBadHalves ?? 0) > 0) && (
+      {((summary.cfgMixedMatches ?? 0) > 0 || (summary.cfgOffSiteMatches ?? 0) > 0 || (summary.cfgBadHalves ?? 0) > 0) && (
         <p class="error" data-testid="alt-cfg-summary">
-          Rule numbers: {summary.cfgNonDefaultMatches ?? 0} match(es) scored with numbers other than the site's defaults,{' '}
+          Rule numbers: {summary.cfgOffSiteMatches ?? 0} match(es) scored with numbers other than the site's rules,{' '}
           {summary.cfgMixedMatches ?? 0} finished match(es) whose halves used different numbers, and{' '}
           {summary.cfgBadHalves ?? 0} half(s) with numbers the site could not read. Check the servers' l4d_score_hr_*
           settings if that was not on purpose.
+        </p>
+      )}
+      {(summary.holdBadHalves ?? 0) > 0 && (
+        <p class="error" data-testid="alt-hold-summary">
+          {summary.holdBadHalves} half(s) sent a holdout length the site could not use (not below the map length). They
+          are read as not a hold finale, which points at a bug in the game server's scoring.
         </p>
       )}
 
@@ -530,7 +537,7 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
                     {m.healthRun && <span class="chip" title="Played under health-run scoring: the score is the health-run total" data-testid={`alt-hr-${m.id}`}> HR</span>}
                     {scoringOff(m) && <span class="error" title={`Set up for ${m.scoringRule}, the server reported ${m.scoringSeen}`}> rule?</span>}
                     {m.cfgMixed && <span class="error" title="The halves of this match were scored with different rule numbers" data-testid={`alt-cfgmixed-${m.id}`}> settings differ</span>}
-                    {m.cfgNonDefault && <span class="error" title="Scored with rule numbers other than the site's defaults (check the server's l4d_score_hr_* settings)" data-testid={`alt-cfgnondefault-${m.id}`}> settings?</span>}
+                    {m.cfgOffSite && <span class="error" title="Scored with rule numbers other than the site's rules (check the server's l4d_score_hr_* settings)" data-testid={`alt-cfgoffsite-${m.id}`}> settings?</span>}
                   </td>
                   <td>{fmtDate(m.endedAt) || '-'}</td>
                   <td>{campaignName(m.campaign)}</td>

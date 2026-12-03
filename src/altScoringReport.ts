@@ -4,8 +4,8 @@
 import { completedPug } from './matchKinds.js';
 import type { DB } from './db.js';
 import {
-  ALT_RULE, compareMatch, recalcHr2FromHr1, halfParts, halfPartsHr2, halfMaximaHr2, holdPointsOf, HR1, HR2, HR2_RULE,
-  HR_CONFIG_DEFAULT, HR_CONFIG_DEFAULT_TOKEN, hrConfigOf, parseHrConfig, walkPoolHr2, type AltRaw, type HrConfig,
+  ALT_RULE, compareMatch, recalcHr2FromHr1, halfParts, halfPartsHr2, halfMaximaHr2, HR1, HR2, HR2_RULE,
+  HR_CONFIG_DEFAULT, hrConfigOf, hrConfigToken, parseHrConfig, walkPoolHr2, type AltRaw, type HrConfig,
 } from './altScore.js';
 import { altMapLength } from './altMapLengths.js';
 import { parseAltCurve } from './logParse.js';
@@ -97,6 +97,7 @@ interface AltRow extends AltRaw {
   holdUnits: number | null;
   cfg: string | null;
   cfgBad: number | null;
+  holdBad: number | null;
   /** The half's stock score from ROUND_PARTS stock= (pug-match 0.3.53), sent
    *  only for a half the server scored under health-run scoring; else null. */
   stock: number | null;
@@ -201,7 +202,7 @@ const ALT_ROW_SELECT = `SELECT a.match_id AS matchId, a.ordinal, a.half, a.rule,
             a.tank_pct AS tankPct, a.tank_by AS tankBy, a.tanks, a.survivors_in AS survivorsIn,
             a.curve, a.tank_open AS tankOpen, a.tank_close AS tankClose,
             a.map_len AS mapLen, a.walk_pool AS walkPool, a.tank_dmg AS tankDmg, a.tank_dmg_pts AS tankDmgPts,
-            a.hold_units AS holdUnits, a.cfg, a.cfg_bad AS cfgBad,
+            a.hold_units AS holdUnits, a.cfg, a.cfg_bad AS cfgBad, a.hold_bad AS holdBad,
             COALESCE(
               (SELECT mm.map FROM match_maps mm WHERE mm.match_id = a.match_id AND mm.ordinal = a.ordinal),
               (SELECT ml.map FROM match_live_maps ml WHERE ml.match_id = a.match_id AND ml.ordinal = a.ordinal LIMIT 1),
@@ -367,6 +368,12 @@ export interface AltReportHalfHr2 {
   cfg: string | null;
   /** A cfg= was sent but failed validation. */
   cfgBad: boolean;
+  /** The half sent a valid cfg= other than the site's rules (siteHrRules):
+   *  a server set up differently, perhaps by mistake. */
+  cfgOffSite: boolean;
+  /** A hold= was sent but was not valid (negative, malformed, or not below
+   *  len=), so the half is read as not a hold finale. */
+  holdBad: boolean;
 }
 
 export interface AltReportMatchHr2 {
@@ -408,9 +415,9 @@ export interface AltReportMatchHr2 {
   /** A completed match whose server-computed halves do not all carry the
    *  same rule numbers (a half without cfg= counts as its own value). */
   cfgMixed: boolean;
-  /** Some half carries rule numbers other than the site's defaults (a
-   *  server set up differently, perhaps by mistake). */
-  cfgNonDefault: boolean;
+  /** Some server-computed half carries rule numbers other than the site's
+   *  rules (siteHrRules). */
+  cfgOffSite: boolean;
   halves: AltReportHalfHr2[];
 }
 
@@ -428,7 +435,7 @@ export interface AltMapRowHr2 {
    *  when none did (and 0 off a hold finale). */
   holdUnits: number | null;
   /** The walking pool for that length plus the horde ground, under the
-   *  newest rule numbers seen (currentHrRules); null with no length. */
+   *  site's rules (siteHrRules); null with no length. */
   walkPool: number | null;
   avgWalk: number;
   avgTotal: number;
@@ -455,11 +462,13 @@ export interface AltReportHr2 {
     /** Server-computed halves whose sent length is more than 3% off the site table. */
     lengthDiffersHalves: number;
     /** pug-match 0.3.54 rule numbers: completed matches whose halves differ
-     *  (cfgMixed), matches with a set other than the defaults (cfgNonDefault)
-     *  and halves whose cfg= failed validation. */
+     *  (cfgMixed), matches with a set other than the site's rules
+     *  (cfgOffSite), halves whose cfg= failed validation, and halves whose
+     *  hold= failed validation. */
     cfgMixedMatches: number;
-    cfgNonDefaultMatches: number;
+    cfgOffSiteMatches: number;
     cfgBadHalves: number;
+    holdBadHalves: number;
     recalculated: AltSummaryCounts;
     /** Matches played under health-run scoring (the real score is the hr2
      *  total). They are left out of the counts above, whose "different
@@ -496,7 +505,7 @@ export function ownLength(r: { mapLen: number | null; holdUnits: number | null }
  *  is one (it always wins), else one recalculated from the hr1 row of the
  *  same half. `dmg` is the survivors' tank damage per `match:ordinal:half`;
  *  a half with no entry has no tank_damage rows at all. In play order. */
-function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>): Map<number, Hr2Half[]> {
+function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>, siteToken: string): Map<number, Hr2Half[]> {
   const key = (r: { matchId: number; ordinal: number; half: number }) => `${r.matchId}:${r.ordinal}:${r.half}`;
   const lenSplit = splitLengths(real);
   const out = new Map<number, Hr2Half[]>();
@@ -511,7 +520,8 @@ function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>):
     const rules = rulesOfRow(r);
     const cfg = parseHrConfig(r.cfg) === null ? null : r.cfg;
     add({
-      ...halfBase(r), row: r, rules, cfg, cfgBad: r.cfgBad === 1, holdUnits: r.holdUnits, recalculated: false,
+      ...halfBase(r), row: r, rules, cfg, cfgBad: r.cfgBad === 1, cfgOffSite: cfg !== null && cfg !== siteToken,
+      holdBad: r.holdBad === 1, holdUnits: r.holdUnits, recalculated: false,
       walk: r.walk, tank: r.tank, door: r.door, total: r.walk + r.tank + r.door,
       tankDmgPts: r.tankDmgPts, tankHealthPts: r.tankDmgPts === null ? null : r.tank - r.tankDmgPts,
       damageShare: r.tankDmg, mapLen: r.mapLen, walkPool: r.walkPool,
@@ -526,7 +536,8 @@ function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>):
     // so null: unknown, never 0.
     const e = recalcHr2FromHr1(rawOf(r), mapLen, r.tank, r.tanks, dmg.get(key(r)) ?? null);
     add({
-      ...halfBase(r), row: r, rules: HR2, cfg: null, cfgBad: false, holdUnits: null, recalculated: e === null ? null : true,
+      ...halfBase(r), row: r, rules: HR2, cfg: null, cfgBad: false, cfgOffSite: false, holdBad: false, holdUnits: null,
+      recalculated: e === null ? null : true,
       walk: e?.walk ?? null, tank: e?.tank ?? null, door: e?.door ?? null, total: e?.total ?? null,
       tankDmgPts: e?.tankDmg ?? null, tankHealthPts: e?.tankHealth ?? null, damageShare: e?.damageShare ?? null,
       mapLen, walkPool: e?.walkPool ?? null, hr1Total: r.walk + r.tank + r.door, mismatch: false, lengthDiffers: false,
@@ -538,14 +549,15 @@ function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>):
 
 /** Every match's hr2 halves, for the admin report (whole-table reads). */
 function hr2HalvesAll(db: DB): { halves: Map<number, Hr2Half[]>; matchRows: MatchRow[] } {
-  const halves = hr2HalvesFrom(rowsOfRule(db, HR2_RULE), rowsOfRule(db, ALT_RULE), tankDamageAll(db));
+  const halves = hr2HalvesFrom(rowsOfRule(db, HR2_RULE), rowsOfRule(db, ALT_RULE), tankDamageAll(db), hrConfigToken(siteHrRules(db)));
   return { halves, matchRows: matchRowsFor(db, [HR2_RULE, ALT_RULE]) };
 }
 
 /** The same for a few matches, by id: primary key searches only. */
 function hr2HalvesByIds(db: DB, ids: number[]): Map<number, Hr2Half[]> {
   const rows = altRowsByIds(db, ids);
-  return hr2HalvesFrom(rows.filter((r) => r.rule === HR2_RULE), rows.filter((r) => r.rule === ALT_RULE), tankDamageByIds(db, ids));
+  return hr2HalvesFrom(rows.filter((r) => r.rule === HR2_RULE), rows.filter((r) => r.rule === ALT_RULE), tankDamageByIds(db, ids),
+    hrConfigToken(siteHrRules(db)));
 }
 
 function halfBase(r: AltRow) {
@@ -618,11 +630,11 @@ function scoreMatchHr2(m: MatchRow, halves: Hr2Half[]) {
   // a recalculated half is always the defaults and says nothing about a server.
   const stored = halves.filter((h) => h.recalculated === false);
   const cfgMixed = m.state === 'completed' && new Set(stored.map((h) => h.cfg ?? '')).size > 1;
-  const cfgNonDefault = stored.some((h) => h.cfg !== null && h.cfg !== HR_CONFIG_DEFAULT_TOKEN);
+  const cfgOffSite = stored.some((h) => h.cfgOffSite);
   return {
     altA, altB, altWinner, hr1A, hr1B, hr1Winner, complete, differs, rulesDiffer, recalculated, counted,
     healthRun, scoringRule: m.scoringRule, scoringSeen: m.scoringSeen, otherA, otherB, otherWinner,
-    cfgMixed, cfgNonDefault,
+    cfgMixed, cfgOffSite,
   };
 }
 
@@ -646,8 +658,9 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   let mismatchedHalves = 0;
   let lengthDiffersHalves = 0;
   let cfgMixedMatches = 0;
-  let cfgNonDefaultMatches = 0;
+  let cfgOffSiteMatches = 0;
   let cfgBadHalves = 0;
+  let holdBadHalves = 0;
   const healthRun = { matches: 0, complete: 0, differentWinner: 0 };
   const countedHalves: Hr2Half[] = [];
   const matches: AltReportMatchHr2[] = [];
@@ -668,8 +681,9 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
     mismatchedHalves += halves.filter((h) => h.mismatch).length;
     lengthDiffersHalves += halves.filter((h) => h.lengthDiffers).length;
     if (s.cfgMixed) cfgMixedMatches++;
-    if (s.cfgNonDefault) cfgNonDefaultMatches++;
+    if (s.cfgOffSite) cfgOffSiteMatches++;
     cfgBadHalves += halves.filter((h) => h.cfgBad).length;
+    holdBadHalves += halves.filter((h) => h.holdBad).length;
     if (s.counted) {
       if (stockScale) {
         sum.complete++;
@@ -697,10 +711,10 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   return {
     rule: 'hr2',
     summary: {
-      ...finish(realSum), mismatchedHalves, lengthDiffersHalves, cfgMixedMatches, cfgNonDefaultMatches, cfgBadHalves,
+      ...finish(realSum), mismatchedHalves, lengthDiffersHalves, cfgMixedMatches, cfgOffSiteMatches, cfgBadHalves, holdBadHalves,
       recalculated: finish(recalcSum), healthRun,
     },
-    maps: mapTableHr2(countedHalves, latestReportedLengths(db), currentHrRules(db).rules),
+    maps: mapTableHr2(countedHalves, latestReportedLengths(db), siteHrRules(db)),
     matches,
   };
 }
@@ -742,7 +756,7 @@ export function latestReportedLengths(db: DB, maps: readonly string[] | null = n
      FROM match_round_alt a
      JOIN matches m ON m.id = a.match_id
      JOIN match_maps mm ON mm.match_id = a.match_id AND mm.ordinal = a.ordinal
-     WHERE a.rule = ? AND a.map_len > 0 AND ${completedPug('m')} AND m.voided_at IS NULL
+     WHERE a.rule = ? AND a.map_len - COALESCE(a.hold_units, 0) > 0 AND ${completedPug('m')} AND m.voided_at IS NULL
      ORDER BY a.match_id DESC
      LIMIT ?`,
   ).iterate(HR2_RULE, LATEST_LENGTH_ROWS) as IterableIterator<{ map: string; mapLen: number }>;
@@ -865,8 +879,10 @@ export interface PublicHealthRunHalf {
    *  half's walking pool rounded. Null when the walking pool is not known
    *  (a half that could not be worked out). */
   max: { walk: number; tank: number; door: number; total: number } | null;
-  /** Hold finales: the walking points the holdout adds to the pool (250 per
-   *  horde section by default). Absent off a hold finale. */
+  /** Hold finales: how much of the walking pool the holdout adds, under the
+   *  half's own rules and the cap: round(pool(len) - pool(len - hold)), 250
+   *  per horde section by default when the cap is not reached. Absent off a
+   *  hold finale (or when the cap leaves it nothing). */
   holdout?: number;
 }
 
@@ -923,26 +939,22 @@ function maximaOf(h: Hr2Half): PublicHealthRunHalf['max'] {
   return m;
 }
 
-/** The rule numbers in force as far as the site can tell: the cfg= of the
- *  newest server-computed half of a completed, unvoided PUG that sent one,
- *  else the built-in defaults. Bounded: walks the (rule, match_id) index
- *  backwards and stops at the first row with a valid cfg (at most
- *  LATEST_LENGTH_ROWS rows). */
-export function currentHrRules(db: DB): { rules: HrConfig; defaults: HrConfig; latest: HrConfig | null; latestMatchId: number | null } {
-  const rows = db.prepare(
-    `SELECT a.match_id AS matchId, a.cfg
-     FROM match_round_alt a
-     JOIN matches m ON m.id = a.match_id
-     WHERE a.rule = ? AND a.cfg IS NOT NULL AND ${completedPug('m')} AND m.voided_at IS NULL
-     ORDER BY a.match_id DESC
-     LIMIT ?`,
-  ).iterate(HR2_RULE, LATEST_LENGTH_ROWS) as IterableIterator<{ matchId: number; cfg: string }>;
-  for (const r of rows) {
-    const cfg = parseHrConfig(r.cfg);
-    if (cfg === null) continue;
-    return { rules: cfg, defaults: hrConfigOf(HR_CONFIG_DEFAULT), latest: cfg, latestMatchId: r.matchId };
-  }
-  return { rules: HR2, defaults: hrConfigOf(HR_CONFIG_DEFAULT), latest: null, latestMatchId: null };
+/** The walking points the holdout adds to a half's pool, under its own rules
+ *  and the cap: pool(effective length) - pool(own length). { holdout } when
+ *  above 0, else nothing. */
+function holdoutOf(h: Hr2Half): { holdout?: number } {
+  if (h.holdUnits === null || !(h.holdUnits > 0) || h.mapLen === null || !(h.mapLen > h.holdUnits)) return {};
+  const holdout = Math.round(walkPoolHr2(h.mapLen, h.rules) - walkPoolHr2(h.mapLen - h.holdUnits, h.rules));
+  return holdout > 0 ? { holdout } : {};
+}
+
+/** The site's own hr2 rule numbers: what the public pages explain and what
+ *  the admin report checks the servers' cfg= against. For now the built-in
+ *  defaults; the one place to change when it becomes an admin setting pushed
+ *  to the servers. Never taken from a server's line: one misconfigured box
+ *  must not rewrite the public page. */
+export function siteHrRules(_db: DB): HrConfig {
+  return hrConfigOf(HR_CONFIG_DEFAULT);
 }
 
 function publicOf(m: MatchRow, halves: Hr2Half[]): PublicHealthRun {
@@ -956,7 +968,7 @@ function publicOf(m: MatchRow, halves: Hr2Half[]): PublicHealthRun {
       hadTank: h.row.tanks > 0, survivorsIn: h.survivorsIn, recalculated: h.recalculated !== false,
       ...(s.healthRun && h.stock !== null ? { stock: h.stock } : {}),
       max: maximaOf(h),
-      ...(h.holdUnits !== null && h.holdUnits > 0 ? { holdout: Math.round(holdPointsOf(h.holdUnits, h.rules)) } : {}),
+      ...holdoutOf(h),
     };
     const last = maps[maps.length - 1];
     if (last && last.ordinal === h.ordinal) last.halves.push(half);

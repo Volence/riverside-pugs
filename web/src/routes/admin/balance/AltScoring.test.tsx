@@ -466,27 +466,32 @@ describe('AltScoring, hr2 rule numbers and hold finales (pug-match 0.3.54)', () 
     const m = hr2Report.matches[0];
     mockAdmin.altScoringHr2.mockResolvedValue({
       ...hr2Report,
-      summary: { ...hr2Report.summary, cfgMixedMatches: 1, cfgNonDefaultMatches: 1, cfgBadHalves: 1 },
+      summary: { ...hr2Report.summary, cfgMixedMatches: 1, cfgOffSiteMatches: 1, cfgBadHalves: 1, holdBadHalves: 1 },
       maps: [{ ...hr2Report.maps[0], map: 'l4d2_diescraper4_top_361', mapLen: 8619, holdUnits: 6579, walkPool: 577.5 }],
       matches: [{
-        ...m, cfgMixed: true, cfgNonDefault: true,
+        ...m, cfgMixed: true, cfgOffSite: true,
         halves: [
-          { ...m.halves[0], mapLen: 15198, holdUnits: 6579, cfg: '40,1100,700,150,250,400,0.5,0.5,50,250,75' },
-          { ...m.halves[1], cfgBad: true, cfg: null },
+          { ...m.halves[0], mapLen: 15198, holdUnits: 6579, cfg: '40,1100,700,150,250,400,0.5,0.5,50,250,75', cfgOffSite: true },
+          { ...m.halves[1], cfgBad: true, cfg: null, holdBad: true },
+          { ...m.halves[2], cfg: '38,1100,700,100,200,500,0.25,0.25,50,250,75', cfgOffSite: false },
         ],
       }],
     });
     const { container } = render(<AltScoring />);
     await waitFor(() => expect(screen.getByTestId('alt-cfg-summary')).toBeTruthy());
-    expect(screen.getByTestId('alt-cfg-summary').textContent).toMatch(/1 match\(es\) scored with numbers other than the site's defaults, 1 finished match\(es\) whose halves used different numbers, and 1 half\(s\) with numbers the site could not read/);
+    expect(screen.getByTestId('alt-cfg-summary').textContent).toMatch(/1 match\(es\) scored with numbers other than the site's rules, 1 finished match\(es\) whose halves used different numbers, and 1 half\(s\) with numbers the site could not read/);
     expect(screen.getByTestId('alt-cfgmixed-950')).toBeTruthy();
-    expect(screen.getByTestId('alt-cfgnondefault-950')).toBeTruthy();
+    expect(screen.getByTestId('alt-cfgoffsite-950')).toBeTruthy();
+    expect(screen.getByTestId('alt-hold-summary').textContent).toMatch(/^1 half\(s\) sent a holdout length the site could not use/);
     expect(screen.getByTestId('alt-maps').querySelector('tbody > tr')!.querySelectorAll('td')[3].textContent).toBe('8619+ 6579 holdout');
     fireEvent.click(container.querySelector('[data-testid="alt-matches"] tbody > tr')!);
-    const [first, second] = screen.getByTestId('alt-halves-950').querySelectorAll('tbody > tr');
+    const [first, second, third] = screen.getByTestId('alt-halves-950').querySelectorAll('tbody > tr');
     expect(first.querySelectorAll('td')[4].textContent).toBe('15198incl. 6579 holdout');
     expect(first.textContent).toContain('own settings');
     expect(second.textContent).toContain('bad settings');
+    expect(second.textContent).toContain('bad holdout');
+    // The site's own set is not marked.
+    expect(third.textContent).not.toContain('own settings');
   });
 
   it('an older site (none of the new fields) shows no settings flags', async () => {

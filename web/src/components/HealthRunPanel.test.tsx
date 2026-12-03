@@ -102,7 +102,7 @@ describe('HealthRunPanel: maxima and hold finales (pug-match 0.3.54)', () => {
     const rows = screen.getByTestId('healthrun-table').querySelectorAll('tbody > tr');
     expect([...rows[0].querySelectorAll('td')].slice(2, 5).map((td) => td.textContent)).toEqual(['611of 611', '400 (150 damage + 250 health)of 400', '400of 400']);
     expect(rows[0].textContent).not.toContain('holdout');
-    expect([...rows[1].querySelectorAll('td')][2].textContent).toBe('578of 578includes 250 for the holdout');
+    expect([...rows[1].querySelectorAll('td')][2].textContent).toBe('578of 578pool includes up to 250 for the holdout');
     expect(screen.getAllByTestId('healthrun-holdout')).toHaveLength(1);
   });
 

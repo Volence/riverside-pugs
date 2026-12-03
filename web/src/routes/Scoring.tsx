@@ -128,10 +128,10 @@ export function RecentScoring({ data, error }: { data: RecentData | null; error:
   );
 }
 
-/** A match with a hold finale: its walking includes the holdout's points. */
+/** A match with a hold finale: its walking pool includes the holdout's points. */
 function Holdout({ m }: { m: RecentData['matches'][number] }) {
   if (!m.holdout || !(m.holdout > 0)) return null;
-  return <div class="muted" data-testid="scoring-recent-holdout">Finale walking includes {n(m.holdout)} for the holdout</div>;
+  return <div class="muted" data-testid="scoring-recent-holdout">Finale walking pool includes up to {n(m.holdout)} for the holdout</div>;
 }
 
 function RecentBothWays({ data }: { data: RecentData }) {
@@ -186,8 +186,8 @@ export function Scoring() {
   // The admin setting (src/healthRunMode.ts): 'all_pugs' when PUGs are scored
   // this way. Until the list loads, and on any error, the testing text shows.
   const real = recent.data?.mode === 'all_pugs';
-  // The rule numbers: the newest set a server sent, else the defaults (one
-  // helper, src: hooks/useHrRules.ts).
+  // The site's rule numbers (one helper: hooks/useHrRules.ts), the built-in
+  // ones until the list loads or when it fails.
   const rules = hrRulesOf(recent.data);
   const ex = examplesOf(rules);
   const weights = rules.pills === rules.revives
@@ -263,8 +263,9 @@ export function Scoring() {
               </p>
               <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
               <p data-testid="scoring-holdout">
-                On a finale where you hold out, each horde is worth {n(ex.hold)} more walking points, earned by
-                time: all of it after {ex.holdSecs} seconds of the horde, or when the horde ends.
+                On a finale where you hold out, each horde adds up to {n(ex.hold)} walking points. You earn them
+                by holding out: all of it after {ex.holdSecs} seconds of the horde, or when the horde ends. They
+                are paid at your health like other walking, and walking never goes above {n(rules.walkCap)}.
               </p>
             </li>
             <li>
@@ -326,8 +327,9 @@ export function Scoring() {
           </div>
           <p class="muted">
             Maps not listed here (custom campaigns) use the same {n(rules.walkRate)} points per
-            1,000 units, capped at {n(rules.walkCap)} walking points. On a finale where you hold out, the
-            length includes the hordes.
+            1,000 units, capped at {n(rules.walkCap)} walking points. The table shows each map's own
+            length. A finale where you hold out adds up to {n(ex.hold)} walking points per horde on top of
+            that, paid at your health like other walking, still within the cap.
           </p>
         </Panel>
 

@@ -316,7 +316,7 @@ describe('buildAltReportHr2', () => {
       rule: 'hr2',
       summary: {
         matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0,
-        lengthDiffersHalves: 0, cfgMixedMatches: 0, cfgNonDefaultMatches: 0, cfgBadHalves: 0,
+        lengthDiffersHalves: 0, cfgMixedMatches: 0, cfgOffSiteMatches: 0, cfgBadHalves: 0, holdBadHalves: 0,
         recalculated: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } },
         healthRun: { matches: 0, complete: 0, differentWinner: 0 },
       },
@@ -394,7 +394,7 @@ describe('buildAltReportHr2', () => {
       tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
       hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
       tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false, lengthDiffers: false,
-      curve: null, tankOpen: null, tankClose: null, stock: null, holdUnits: null, cfg: null, cfgBad: false,
+      curve: null, tankOpen: null, tankClose: null, stock: null, holdUnits: null, cfg: null, cfgBad: false, cfgOffSite: false, holdBad: false,
     });
     // The multipliers reach the hr1 total only.
     expect(h.hr1Total).toBe(613 + 129 + 230);

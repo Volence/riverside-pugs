@@ -11,9 +11,9 @@ export interface HrRules extends HrRuleNumbers {
   teamSize: number;
   /** A fresh survivor's points: 100 + pills x pillStore + revives x reviveStore (127.5 by default). */
   full: number;
-  /** 'server': the newest set a completed PUG's server sent; 'site': the
-   *  site's defaults; 'built-in': this build's own numbers (nothing loaded). */
-  source: 'server' | 'site' | 'built-in';
+  /** 'site': the site's own rule set (src/altScoringReport.ts siteHrRules);
+   *  'built-in': this build's own numbers (nothing loaded, or an older site). */
+  source: 'site' | 'built-in';
 }
 
 const KEYS: readonly (keyof HrRuleNumbers)[] = [
@@ -39,17 +39,14 @@ function usable(n: Partial<HrRuleNumbers> | null | undefined): HrRuleNumbers | n
   return n as HrRuleNumbers;
 }
 
-type RulesBody = { rules?: { defaults?: Partial<HrRuleNumbers> | null; latest?: Partial<HrRuleNumbers> | null } } | null | undefined;
+type RulesBody = { rules?: Partial<HrRuleNumbers> | null } | null | undefined;
 
-/** The rule numbers to show, from a /api/scoring/recent body: the newest set
- *  a server sent, else the site's defaults, else the built-in numbers (an
- *  older site, a failed load, or before it loads). */
+/** The rule numbers to show, from a /api/scoring/recent body: the site's own
+ *  set (never a server's line), else the built-in numbers (an older site, a
+ *  failed load, or before it loads). */
 export function hrRulesOf(body: RulesBody): HrRules {
-  const latest = usable(body?.rules?.latest);
-  if (latest) return withDerived(latest, 'server');
-  const defaults = usable(body?.rules?.defaults);
-  if (defaults) return withDerived(defaults, 'site');
-  return BUILT_IN_HR_RULES;
+  const site = usable(body?.rules);
+  return site ? withDerived(site, 'site') : BUILT_IN_HR_RULES;
 }
 
 /** The rule numbers in force, loaded on its own (one /api/scoring/recent

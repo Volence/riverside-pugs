@@ -48,12 +48,12 @@ const get = async (steamid?: string) => {
 
 describe('GET /api/scoring/recent', () => {
   it('is empty with no test scoring', async () => {
-    expect(await get()).toEqual({ matches: [], lengths: {}, mode: 'off', rules: { defaults: HR_CONFIG_DEFAULT, latest: null } });
+    expect(await get()).toEqual({ matches: [], lengths: {}, mode: 'off', rules: HR_CONFIG_DEFAULT });
   });
 
   it('has no complete match with only one half scored, but the half still reports its length', async () => {
     scored({}, 0);
-    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 }, mode: 'off', rules: { defaults: HR_CONFIG_DEFAULT, latest: null } });
+    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 }, mode: 'off', rules: HR_CONFIG_DEFAULT });
   });
 
   it('lists the newest ten complete public PUGs, newest first, with real and test totals', async () => {

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { DB } from '../db.js';
 import { completedPug } from '../matchKinds.js';
 import { viewerFor, visibleMatchesSql } from '../matchVisibility.js';
-import { currentHrRules, latestReportedLengths, publicHealthRuns } from '../altScoringReport.js';
+import { latestReportedLengths, publicHealthRuns, siteHrRules } from '../altScoringReport.js';
 import { HR_CONFIG_DEFAULT, hrConfigOf, type HrConfig } from '../altScore.js';
 import { STOCK_VERSUS_MAPS } from '../altMapLengthTable.js';
 import { healthRunRealMode, type HealthRunRealMode } from '../healthRunMode.js';
@@ -25,19 +25,12 @@ export interface ScoringRecentMatch {
   /** The scoring that did not decide the match; null when a half lacks it. */
   otherA: number | null;
   otherB: number | null;
-  /** Hold finales: the walking points the holdout added to a half's pool on
-   *  the match's hold finale (the largest when it has several). Absent when
-   *  no half was played on one. */
+  /** Hold finales: how much of a half's walking pool the holdout added on
+   *  the match's hold finale, within the cap (the largest when it has
+   *  several). Absent when no half was played on one. */
   holdout?: number;
 }
 
-/** hr2's rule numbers for the page: the built-in defaults and the newest set
- *  a completed PUG's server sent (ALT_ROUND cfg=, pug-match 0.3.54), null
- *  until one has. The page shows `latest ?? defaults`. */
-export interface ScoringRules {
-  defaults: HrConfig;
-  latest: HrConfig | null;
-}
 
 /** Rows on the public /scoring page. */
 export const SCORING_RECENT_LIMIT = 10;
@@ -60,8 +53,10 @@ export interface ScoringRecentBody {
   /** The admin setting (src/healthRunMode.ts): 'all_pugs' when new PUGs are
    *  scored with health-run scoring. Drives the page's wording. */
   mode?: HealthRunRealMode;
-  /** The rule numbers (absent from an older site: the page's built-in ones). */
-  rules?: ScoringRules;
+  /** The site's hr2 rule numbers (siteHrRules), which the page explains.
+   *  Never a server's cfg= line. Absent from an older site: the page's
+   *  built-in ones. */
+  rules?: HrConfig;
 }
 
 const STOCK_MAP_NAMES = STOCK_VERSUS_MAPS.flatMap((c) => c.maps);
@@ -127,7 +122,7 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
     // Each half fails alone: an empty list or no lengths, never a broken page.
     let matches: ScoringRecentMatch[] = [];
     let lengths: Record<string, number> = {};
-    let rules: ScoringRules = { defaults: hrConfigOf(HR_CONFIG_DEFAULT), latest: null };
+    let rules: HrConfig = hrConfigOf(HR_CONFIG_DEFAULT);
     try {
       matches = scoringRecent(db);
     } catch (err) {
@@ -139,8 +134,7 @@ export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }
       req.log.warn({ err }, 'scoring lengths failed');
     }
     try {
-      const r = currentHrRules(db);
-      rules = { defaults: r.defaults, latest: r.latest === null ? null : hrConfigOf(r.latest) };
+      rules = siteHrRules(db);
     } catch (err) {
       req.log.warn({ err }, 'scoring rules failed');
     }

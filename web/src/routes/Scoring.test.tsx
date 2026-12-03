@@ -209,13 +209,13 @@ describe('Scoring when health-run scoring is the real scoring', () => {
 });
 
 describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54)', () => {
-  const SERVER = {
+  const SITE = {
     walkRate: 40, walkCap: 1200, walkFallback: 700, tankDmgPool: 150, tankHealthPool: 250, doorPool: 400,
     pills: 0.5, revives: 0.5, pillStore: 50, holdPoints: 300, holdSecs: 90,
   };
 
-  it('uses the newest set a server sent for the text, the examples and the map table', async () => {
-    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { defaults: {}, latest: SERVER } });
+  it('uses the site\'s rule set for the text, the examples and the map table', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: SITE });
     const { container } = render(<Scoring />);
     await waitFor(() => expect(container.querySelector('#points')!.textContent).toContain('Every 1,000 units of map is worth 40 points'));
     const points = container.querySelector('#points')!.textContent!;
@@ -224,23 +224,25 @@ describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54
     expect(points).toContain('250 more for your team\'s health when it dies. Example: at 40% health that is 100.');
     expect(points).toContain('Saferoom. 400 points. Each survivor inside banks up to 100');
     expect(points).toContain('bank 120');
-    expect(points).toContain('each horde is worth 300 more walking points');
+    expect(points).toContain('each horde adds up to 300 walking points');
     expect(points).toContain('after 90 seconds');
+    expect(points).toContain('walking never goes above 1,200');
     expect(container.querySelector('#health')!.textContent).toContain('count for half of their value');
     expect(container.querySelector('#example')!.textContent).toContain('150 + 113 = 263');
     expect(container.querySelector('#maps')!.textContent).toContain('use the same 40 points per 1,000 units, capped at 1,200 walking points');
+    expect(container.querySelector('#maps')!.textContent).toContain('The table shows each map\'s own length. A finale where you hold out adds up to 300 walking points per horde on top of that, paid at your health like other walking, still within the cap.');
     // Dead Air 3 at 40 per 1,000: 1,039.
     const da3 = [...container.querySelectorAll('#maps tbody tr')].find((r) => r.querySelector('td')!.textContent!.startsWith('Dead Air 3'))!;
     expect(da3.querySelectorAll('td')[2].textContent).toBe('1,039');
   });
 
-  it('the defaults text is today\'s when the site sends only the defaults', async () => {
-    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { defaults: { ...SERVER, walkRate: 38, walkCap: 1100, tankDmgPool: 100, tankHealthPool: 200, doorPool: 500, pills: 0.25, revives: 0.25, holdPoints: 250, holdSecs: 75 }, latest: null } });
+  it('the defaults text is today\'s when the site sends the defaults', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { ...SITE, walkRate: 38, walkCap: 1100, tankDmgPool: 100, tankHealthPool: 200, doorPool: 500, pills: 0.25, revives: 0.25, holdPoints: 250, holdSecs: 75 } });
     const { container } = render(<Scoring />);
     await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
     const points = container.querySelector('#points')!.textContent!;
     expect(points).toContain('Tank. 300 points on every map.');
-    expect(points).toContain('each horde is worth 250 more walking points');
+    expect(points).toContain('each horde adds up to 250 walking points');
     expect(container.querySelector('#health')!.textContent).toContain('count for a quarter of their value');
   });
 
@@ -251,6 +253,6 @@ describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54
     ] });
     render(<Scoring />);
     await waitFor(() => expect(screen.getByTestId('scoring-recent')).toBeTruthy());
-    expect(screen.getAllByTestId('scoring-recent-holdout').map((e) => e.textContent)).toEqual(['Finale walking includes 250 for the holdout']);
+    expect(screen.getAllByTestId('scoring-recent-holdout').map((e) => e.textContent)).toEqual(['Finale walking pool includes up to 250 for the holdout']);
   });
 });

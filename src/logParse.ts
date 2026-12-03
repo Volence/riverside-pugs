@@ -162,9 +162,10 @@ export interface AltRoundFields {
   /** Hold finales (pug-match 0.3.54 with an l4dscores that has
    *  Score_GetAltHold): the horde ground in units inside `len=` (`hold=`, 0 off
    *  a hold finale), so the map's own length is mapLen - holdUnits. Null when
-   *  malformed or larger than len=; absent (undefined) when the line has no
-   *  hold=. */
+   *  malformed, negative, or not below len= (holdBad is then true); both
+   *  absent (undefined) when the line has no hold=. */
   holdUnits?: number | null;
+  holdBad?: boolean;
   /** The hr2 rule numbers the half was scored with (pug-match 0.3.54 with an
    *  l4dscores that has Score_GetHrConfig), normalized by hrConfigToken; null
    *  when absent or malformed. cfgBad is true when a `cfg=` was sent but
@@ -703,7 +704,11 @@ export function parseAltFields(kv: Record<string, string>): AltRoundFields | nul
   const tankAt = parseAltTankAt(kv.tankat);
   const tdp = intOf(kv.tdp);
   const mapLen = altRange(kv.len, 0, Infinity);
-  const holdUnits = altRange(kv.hold, 0, mapLen ?? Infinity);
+  // hold= is horde ground INSIDE len=, so the map's own length (len - hold)
+  // must stay above 0: 0 is fine (not a hold finale), anything at or above
+  // len=, negative or malformed is read as absent and flagged (holdBad).
+  const holdRaw = altRange(kv.hold, 0, Infinity);
+  const holdUnits = holdRaw !== null && (holdRaw === 0 || (mapLen !== null && holdRaw < mapLen)) ? holdRaw : null;
   const cfgParsed = parseHrConfig(kv.cfg);
   const rules = cfgParsed ?? HR2;
   return {
@@ -717,7 +722,7 @@ export function parseAltFields(kv: Record<string, string>): AltRoundFields | nul
     tankDmgPts: tdp !== null && tdp >= 0 && tdp <= Math.round(rules.tankDmgPool) ? tdp : null,
     // 0.3.54's fields are set only when the line carries them, so a record
     // from an older server is exactly what it was before.
-    ...(kv.hold !== undefined ? { holdUnits } : {}),
+    ...(kv.hold !== undefined ? { holdUnits, holdBad: holdUnits === null } : {}),
     ...(kv.cfg !== undefined ? { cfg: cfgParsed === null ? null : hrConfigToken(cfgParsed), cfgBad: cfgParsed === null } : {}),
   };
 }
