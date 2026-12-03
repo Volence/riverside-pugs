@@ -2,8 +2,8 @@ import { HR2, walkPoolHr2 } from '../../../../src/altScore';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../../src/altMapLengthTable';
 import { CountsBar, HaveBar } from './HealthBars';
 import { FRESH_SPLIT, GREEN_MAX, PRESETS, REVIVE_HEALTH, aboutPct, healthParts } from './healthModel';
-import { MAX_TOTAL, MAX_WALK, SCENARIOS, simulate } from './halfModel';
-import { SAFEROOM_TAKEAWAY, SaferoomVisual, TANK_CARD_TAKEAWAY, TankVisual, WALK_TAKEAWAY, WalkingVisual } from './PartVisuals';
+import { MAX_TOTAL, SCENARIOS, simulate } from './halfModel';
+import { SAFEROOM_TAKEAWAY, SaferoomVisual, TANK_TAKEAWAY, TankVisual, WALK_TAKEAWAY, WalkingVisual, walkResult } from './PartVisuals';
 import type { ComponentChildren } from 'preact';
 
 /** A still image of health-run scoring for Discord, 1600 x 900, for people
@@ -16,7 +16,9 @@ import type { ComponentChildren } from 'preact';
  *  a phone. */
 
 const n = (v: number) => v.toLocaleString('en-US');
-const WORDS = ['none', 'one', 'two', 'three', 'all four'];
+const WORDS = ['No', 'One', 'Two', 'Three', 'All four'];
+export const TESTING = 'Being tested. The real score has not changed.';
+export const OVERVIEW_IDEA = 'You earn points for staying healthy the whole map, not only for reaching the saferoom.';
 
 /** The 16 stock maps' average walking points (713 with the built-in lengths). */
 export function averageStockWalk(): number {
@@ -42,24 +44,25 @@ export function DiscordCard() {
     <div class="dcard svscore" data-testid="discord-card">
       <header class="dcard__head">
         <h1 class="dcard__title">Health-run scoring</h1>
-        <p class="dcard__sub">Being tested. The real score has not changed.</p>
+        <p class="dcard__idea">{OVERVIEW_IDEA}</p>
+        <p class="dcard__small2">{TESTING}</p>
         <p class="dcard__count">1 of {CARD_COUNT}</p>
       </header>
 
       <section class="dcard__health">
-        <h2 class="dcard__h">Your health <span class="dcard__hint">solid part = what counts</span></h2>
+        <p class="dcard__barlabel">What a fresh survivor has</p>
         <div class="dcard__bars">
           <div class="dcard__seglabels" aria-hidden="true">
             <span>Health {GREEN_MAX}</span><span>Pills {HR2.pillStore}</span><span>Revives 2 x {REVIVE_HEALTH}</span>
           </div>
           <HaveBar p={fresh} revivesLeft={2} />
-          <p class="dcard__legend">
-            <span><span class="hb__swatch hb__swatch--green" aria-hidden="true" />Green health counts in full.</span>
-            <span><span class="dcard__qswatch" aria-hidden="true" />Pills and revives are worth a quarter of green health, point for point.</span>
-          </p>
+          <div class="dcard__underlabels">
+            <span>Counts in full</span><span>Only a quarter counts</span>
+          </div>
+          <p class="dcard__barlabel dcard__arrow">What it counts as: 100%</p>
           <CountsBar p={fresh} />
           <p class="dcard__fresh" data-testid="discord-split">
-            Fresh survivor = 100%: green about {aboutPct(FRESH_SPLIT.green)}%, pills and revives the other {aboutPct(FRESH_SPLIT.extras)}%.
+            Green is about {aboutPct(FRESH_SPLIT.green)}% of it. Pills and revives are the other {aboutPct(FRESH_SPLIT.extras)}%.
           </p>
         </div>
       </section>
@@ -79,17 +82,14 @@ export function DiscordCard() {
       </section>
 
       <footer class="dcard__example">
-        <p class="dcard__exlabel">Example: a rough half on Dead Air 3, {WORDS[end.up]} in at {Math.round(end.health * 100)}% health</p>
-        <p class="dcard__sum" data-testid="discord-sum">
-          <span><small>Walking</small>{n(end.walk)}</span>
-          <span class="dcard__op">+</span>
-          <span><small>Tank</small>{n(end.tankDmg + end.tankHealth)}</span>
-          <span class="dcard__op">+</span>
-          <span><small>Saferoom</small>{n(end.door)}</span>
-          <span class="dcard__op">=</span>
-          <span class="dcard__total"><small>of {n(MAX_TOTAL)}</small>{n(end.total)}</span>
+        <p class="dcard__exlabel">
+          Example: a rough half on Dead Air 3. {end.up === 4 ? 'Everyone' : `${WORDS[end.up]} survivors`} made it, at {Math.round(end.health * 100)}% health.
         </p>
         <p class="dcard__url">{URL_TEXT}</p>
+        <p class="dcard__sum" data-testid="discord-sum">
+          Walking {n(end.walk)} + Tank {n(end.tankDmg + end.tankHealth)} + Saferoom {n(end.door)} = <strong>{n(end.total)}</strong>
+          <span class="dcard__perfect">A perfect half there is {n(MAX_TOTAL)}.</span>
+        </p>
       </footer>
     </div>
   );
@@ -99,20 +99,20 @@ export const CARD_COUNT = 4;
 const URL_TEXT = 'riversidepug.com/scoring';
 
 /** Cards 2 to 4: one way to earn each, the same header and URL as card 1. */
-function PartCard({ index, name, rule, children, takeaway }: {
-  index: number; name: string; rule: string; children: ComponentChildren; takeaway: string;
+function PartCard({ index, name, idea, children, foot }: {
+  index: number; name: string; idea: string; children: ComponentChildren; foot: ComponentChildren;
 }) {
   return (
     <div class="dcard dcard--part svscore" data-testid={`discord-card-${index}`}>
       <header class="dcard__phead">
-        <p class="dcard__eyebrow">Health-run scoring. Being tested, the real score has not changed.</p>
         <p class="dcard__count">{index} of {CARD_COUNT}</p>
         <h1 class="dcard__ptitle">{name}</h1>
-        <p class="dcard__prule">{rule}</p>
+        <p class="dcard__prule">{idea}</p>
+        <p class="dcard__small2">Health-run scoring. {TESTING}</p>
       </header>
       <div class="dcard__pbody">{children}</div>
       <footer class="dcard__pfoot">
-        <p class="dcard__takeaway">{takeaway}</p>
+        <div class="dcard__takeaway">{foot}</div>
         <p class="dcard__url">{URL_TEXT}</p>
       </footer>
     </div>
@@ -121,8 +121,8 @@ function PartCard({ index, name, rule, children, takeaway }: {
 
 export function WalkingCard() {
   return (
-    <PartCard index={2} name="Walking" takeaway={WALK_TAKEAWAY}
-      rule={`Paid as you move, at your health. A rough half on Dead Air 3, ${n(MAX_WALK)} walking points.`}>
+    <PartCard index={2} name="Walking" idea="Every step pays points, at the health you have when you take it."
+      foot={<><p>{walkResult()}</p><p>{WALK_TAKEAWAY}</p></>}>
       <WalkingVisual variant="card" />
     </PartCard>
   );
@@ -130,8 +130,8 @@ export function WalkingCard() {
 
 export function TankCard() {
   return (
-    <PartCard index={3} name="Tank" takeaway={TANK_CARD_TAKEAWAY}
-      rule={`${HR2.tankDmgPool + HR2.tankHealthPool} = ${HR2.tankDmgPool} for damage + ${HR2.tankHealthPool} for team health when it dies.`}>
+    <PartCard index={3} name="Tank" foot={<p>{TANK_TAKEAWAY}</p>}
+      idea={`Up to ${HR2.tankDmgPool} for hurting it, and up to ${HR2.tankHealthPool} for your team's health when it dies.`}>
       <TankVisual variant="card" />
     </PartCard>
   );
@@ -139,8 +139,8 @@ export function TankCard() {
 
 export function SaferoomCard() {
   return (
-    <PartCard index={4} name="Saferoom" takeaway={SAFEROOM_TAKEAWAY}
-      rule={`${HR2.doorPool}. Each survivor who gets in banks up to ${HR2.doorPool / HR2.teamSize}, at their own health.`}>
+    <PartCard index={4} name="Saferoom" foot={<p>{SAFEROOM_TAKEAWAY}</p>}
+      idea={`Each survivor who makes it in banks up to ${HR2.doorPool / HR2.teamSize}, at their own health. ${HR2.doorPool} in all.`}>
       <SaferoomVisual variant="card" />
     </PartCard>
   );

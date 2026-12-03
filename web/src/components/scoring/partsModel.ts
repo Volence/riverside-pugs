@@ -35,6 +35,8 @@ export interface WalkingPart {
   line: [number, number][];
   marks: WalkMark[];
   pool: number;
+  /** Where on the map the tank fight was (no walking paid while it is alive). */
+  tank: [from: number, to: number];
 }
 
 /** Walking on the rough run: earned against possible at each quarter of the map. */
@@ -47,7 +49,7 @@ export function walkingPart(): WalkingPart {
   }));
   // The line stops at the saferoom (the story's last frames hold still there).
   const line = healthPath(ROUGH, 1).filter(([p], i, all) => i === 0 || p !== all[i - 1][0] || p < 1);
-  return { line, marks, pool: Math.round(pool) };
+  return { line, marks, pool: Math.round(pool), tank: [ROUGH.frames[ROUGH.tank.from].pos, ROUGH.frames[ROUGH.tank.to].pos] };
 }
 
 export interface TankCase {
