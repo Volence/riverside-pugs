@@ -32,7 +32,7 @@ describe('HealthRunPanel', () => {
     expect([...rows[1].querySelectorAll('td')].map((td) => td.textContent)).toEqual(['', 'Team B', '247', '75', '0', '322', '0']);
     // No jargon.
     const text = document.body.textContent ?? '';
-    for (const w of [/hr1/i, /hr2/i, /shadow/i, /\braw\b/i, /—/]) expect(text).not.toMatch(w);
+    for (const w of [/hr1/i, /hr2/i, /shadow/i, /\braw\b/i, /\u2014/]) expect(text).not.toMatch(w);
   });
 
   it('says when the test scoring puts the other team ahead, neutrally', () => {
