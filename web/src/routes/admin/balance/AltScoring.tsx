@@ -1,5 +1,7 @@
 import { useState } from 'preact/hooks';
-import { adminApi, type AltReportHalf, type AltReportMatch } from '../../../api';
+import {
+  adminApi, type AltReportHalf, type AltReportHalfHr2, type AltReportMatch, type AltReportMatchHr2, type AltRule,
+} from '../../../api';
 import { useFetch } from '../../../hooks/useFetch';
 import { Empty } from '../../../components/bits';
 import { campaignName, fmtDate, mapName } from '../../../format';
@@ -9,21 +11,21 @@ import { AltCurveChart } from './AltCurveChart';
 const TANK_BY: Record<string, string> = { surv: 'survivors killed it', other: 'died another way', gone: 'tank left the game' };
 
 /** The winner column: same or different winner, incomplete, or a dash while undecided. */
-export function winnerMark(m: AltReportMatch): string {
+export function winnerMark(m: Pick<AltReportMatch, 'complete' | 'differs'>): string {
   if (!m.complete) return 'incomplete';
   if (m.differs === null) return '-';
   return m.differs ? 'different' : 'same';
 }
 
-function tankEnd(h: AltReportHalf): string {
+function tankEnd(h: Pick<AltReportHalf, 'tankPct' | 'tankBy'>): string {
   if (h.tankPct === null) return '-';
   const by = h.tankBy ? TANK_BY[h.tankBy] ?? h.tankBy : null;
   return by ? `${h.tankPct}% (${by})` : `${h.tankPct}%`;
 }
 
 /** The match's halves grouped by map (round ordinal), in play order. */
-function byMap(halves: AltReportHalf[]): { ordinal: number; map: string; halves: AltReportHalf[] }[] {
-  const out: { ordinal: number; map: string; halves: AltReportHalf[] }[] = [];
+function byMap<H extends AltReportHalf>(halves: H[]): { ordinal: number; map: string; halves: H[] }[] {
+  const out: { ordinal: number; map: string; halves: H[] }[] = [];
   for (const h of halves) {
     const last = out[out.length - 1];
     if (last && last.ordinal === h.ordinal) last.halves.push(h);
@@ -77,28 +79,46 @@ function HalvesTable({ m }: { m: AltReportMatch }) {
   );
 }
 
+const RULES: { rule: AltRule; label: string }[] = [
+  { rule: 'hr2', label: 'hr2 (now)' },
+  { rule: 'hr1', label: 'hr1 (until 2026-12-02)' },
+];
+
 /** Health-run scoring in shadow mode (src/altScoringReport.ts): each match's
- *  alt score beside its real one, and per-map walking for tuning the walk
- *  multipliers. Nothing on this page changes a real score. */
+ *  alt score beside its real one, under the current rule (hr2) or the first
+ *  one (hr1, kept as history). Nothing on this page changes a real score. */
 export function AltScoring() {
+  const [rule, setRule] = useState<AltRule>('hr2');
+  return (
+    <div class="stack">
+      <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>
+      <div class="admin-sections" role="group" aria-label="Scoring rule">
+        {RULES.map((r) => (
+          <button key={r.rule} type="button" class={`chip${rule === r.rule ? ' is-on' : ''}`} aria-pressed={rule === r.rule} onClick={() => setRule(r.rule)}>
+            {r.label}
+          </button>
+        ))}
+      </div>
+      {/* Keyed, so a switch starts a fresh load and never draws one rule's data with the other's table. */}
+      {rule === 'hr2' ? <Hr2Report key="hr2" onShowHr1={() => setRule('hr1')} /> : <Hr1Report key="hr1" />}
+    </div>
+  );
+}
+
+/** Rule hr1, the shadow data from 2026-11-18 until the hr2 plugins: per-map
+ *  walking for tuning the walk multipliers. */
+function Hr1Report() {
   const { data, error } = useFetch((s) => adminApi.altScoring(s), []);
   const [open, setOpen] = useState<number | null>(null);
   if (error) return <Empty>Could not load the alt scoring report.</Empty>;
   if (!data) return <p class="muted">Loading...</p>;
   const { summary, maps, matches } = data;
-  const intro = <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>;
   if (summary.matchesWithData === 0) {
-    return (
-      <div class="stack">
-        {intro}
-        <Empty>No match has reported alt scores yet. They start once the servers run the new scoring plugin.</Empty>
-      </div>
-    );
+    return <Empty>No match has reported alt scores yet. They start once the servers run the new scoring plugin.</Empty>;
   }
   const { share } = summary;
   return (
     <div class="stack">
-      {intro}
       <p class="muted">
         The alt score is what a match would have scored under the new health-run scoring. It splits each half into
         three parts: walking (700 points, for ground covered while healthy), tank (300, for health left when the tank
@@ -193,6 +213,203 @@ export function AltScoring() {
         Incomplete: some halves of the match have a real score but no alt score (for example a forfeit, or a server that
         was not running the new scoring yet), so it is left out of the totals above. Not counted: not a ranked PUG,
         voided, or not finished yet.
+      </p>
+    </div>
+  );
+}
+
+function tankSplit(h: AltReportHalfHr2): string {
+  if (h.tankDmgPts === null || h.tankHealthPts === null) return '-';
+  return `${h.tankDmgPts} damage + ${h.tankHealthPts} health`;
+}
+
+function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
+  return (
+    <div class="stack">
+      <div class="table-wrap">
+        <table class="admin-table admin-table--fit" data-testid={`alt-halves-${m.id}`}>
+          <thead>
+            <tr>
+              <th>Map</th><th class="num">Half</th><th>Survivors</th><th class="num">Real</th>
+              <th class="num" title="Map length in units, as the game reports it">Length</th>
+              <th class="num" title="Walking points for the whole map at full health">Walk pool</th>
+              <th class="num">Walking</th><th class="num">Tank</th>
+              <th title="Points for damage done to the tank, and for team health when it went">Tank split</th>
+              <th class="num">Saferoom</th><th class="num">Total</th>
+              <th class="num" title="The same half under hr1">hr1 total</th>
+              <th title="Team health % when the tank fight ended">Health after tank</th>
+              <th class="num" title="Survivors in saferoom">In saferoom</th>
+            </tr>
+          </thead>
+          <tbody>
+            {m.halves.map((h) => (
+              <tr key={`${h.ordinal}-${h.half}`}>
+                <td>{h.map ? mapName(h.map) : '-'}</td>
+                <td class="num">{h.half}</td>
+                <td>Team {h.survTeam.toUpperCase()}</td>
+                <td class="num">{h.real === null ? '-' : h.real}</td>
+                <td class="num">{h.mapLen === null ? '-' : Math.round(h.mapLen)}</td>
+                <td class="num">{h.walkPool === null ? '-' : Math.round(h.walkPool)}</td>
+                <td class="num">{h.walk}</td>
+                <td class="num">{h.tank}</td>
+                <td>{tankSplit(h)}</td>
+                <td class="num">{h.door}</td>
+                <td class="num">
+                  {h.total}
+                  {h.mismatch && <span class="error"> mismatch</span>}
+                </td>
+                <td class="num">{h.hr1Total}</td>
+                <td>{tankEnd(h)}</td>
+                <td class="num">{h.survivorsIn}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {byMap(m.halves).map((g) => <AltCurveChart key={g.ordinal} map={g.map} halves={g.halves} />)}
+    </div>
+  );
+}
+
+/** hr1 against hr2 for one match: same or different winner, or a dash when incomplete. */
+function rulesMark(m: AltReportMatchHr2): string {
+  if (m.rulesDiffer === null) return '-';
+  return m.rulesDiffer ? 'different' : 'same';
+}
+
+/** Rule hr2, what the servers compute now: walking by map length, the tank
+ *  pool split into damage and health, and no map multiplier. */
+function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
+  const { data, error } = useFetch((s) => adminApi.altScoringHr2(s), []);
+  const [open, setOpen] = useState<number | null>(null);
+  if (error) return <Empty>Could not load the alt scoring report.</Empty>;
+  if (!data) return <p class="muted">Loading...</p>;
+  const { summary, maps, matches } = data;
+  if (summary.matchesWithData === 0) {
+    return (
+      <div class="stack" data-testid="alt-hr2-empty">
+        <Empty>No match has reported hr2 scores yet. They start once the servers run the hr2 scoring plugin.</Empty>
+        <p class="muted">
+          The scores from before are under hr1.{' '}
+          <button type="button" class="btn btn--ghost btn--sm" onClick={onShowHr1}>Show hr1</button>
+        </p>
+      </div>
+    );
+  }
+  const { share } = summary;
+  return (
+    <div class="stack">
+      <p class="muted">
+        The alt score is what a match would have scored under health-run scoring. Each half has three parts. Walking:
+        38 points for every 1,000 units of map (so longer maps have more, up to 1,100), paid for ground covered while
+        healthy. Tank: 300, of which 100 pay for the damage done to the tank and 200 for team health when it dies or
+        leaves the game, if a survivor is still standing. Saferoom: 500, for survivors who make it in healthy. No part is
+        scaled per map.
+      </p>
+      <p class="muted">
+        The hr1 columns are the same halves under the first rule, worked out from the same data, so the two can be
+        compared. The list shows the most recent 100 matches. The totals count only ranked PUGs that finished, were not
+        voided and have an alt score for every half.
+      </p>
+      <table class="admin-table admin-table--fit" data-testid="alt-summary">
+        <tbody>
+          <tr><th>Matches with data</th><td class="num">{summary.matchesWithData}</td></tr>
+          <tr><th>Complete matches counted</th><td class="num">{summary.complete}</td></tr>
+          <tr><th>Different winner from the real score</th><td class="num">{summary.differentWinner} of {summary.complete}</td></tr>
+          <tr><th>hr1 and hr2 pick different winners</th><td class="num">{summary.rulesDiffer} of {summary.complete}</td></tr>
+          <tr><th>Share of points</th><td>Walking {pct(share.walk)}, tank {pct(share.tank)}, saferoom {pct(share.door)}</td></tr>
+        </tbody>
+      </table>
+      {summary.mismatchedHalves > 0 && (
+        <p class="error" data-testid="alt-mismatch">
+          {summary.mismatchedHalves === 1
+            ? '1 half has a stored score that does not match its own breakdown or map length.'
+            : `${summary.mismatchedHalves} halves have a stored score that does not match their own breakdown or map length.`}{' '}
+          That points at a bug in the game server's scoring, not in the match.
+        </p>
+      )}
+
+      <h3>Walking by map</h3>
+      <p class="muted">
+        Each map's length as the game reports it and the walking points it is worth, then, over halves in counted
+        matches, the average walking earned, the average half total and how often at least one survivor made the
+        saferoom.
+      </p>
+      <div class="table-wrap">
+        <table class="admin-table admin-table--fit" data-testid="alt-maps">
+          <thead>
+            <tr>
+              <th>Map</th><th class="num">Halves</th><th class="num">Length</th><th class="num">Walk pool</th>
+              <th class="num">Avg walking</th><th class="num">Avg half total</th><th class="num">Made saferoom</th>
+            </tr>
+          </thead>
+          <tbody>
+            {maps.map((r) => (
+              <tr key={r.map}>
+                <td>{mapName(r.map)} <span class="muted">{r.map}</span></td>
+                <td class="num">{r.halves}</td>
+                <td class="num">{r.mapLen === null ? '-' : Math.round(r.mapLen)}</td>
+                <td class="num">{r.walkPool === null ? '-' : Math.round(r.walkPool)}</td>
+                <td class="num">{Math.round(r.avgWalk)}</td>
+                <td class="num">{Math.round(r.avgTotal)}</td>
+                <td class="num">{pct(r.makeRate)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Matches</h3>
+      <p class="muted">Click a match to see its halves and, for each map, how the team health went as the map went on.</p>
+      <div class="table-wrap">
+        <table class="admin-table" data-testid="alt-matches">
+          <thead>
+            <tr>
+              <th>Match</th><th>Ended (UTC)</th><th>Campaign</th><th class="num">Real (A - B)</th>
+              <th class="num">hr2 (A - B)</th><th>Winner</th><th class="num">hr1 (A - B)</th><th>hr1 vs hr2</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matches.flatMap((m) => {
+              const toggle = () => setOpen(open === m.id ? null : m.id);
+              const row = (
+                <tr
+                  key={m.id}
+                  class="is-clickable"
+                  tabIndex={0}
+                  aria-expanded={open === m.id}
+                  onClick={toggle}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.key === ' ') e.preventDefault();
+                      toggle();
+                    }
+                  }}
+                >
+                  <td><a href={`/match/${m.id}`} onClick={(e) => e.stopPropagation()}>#{m.id}</a></td>
+                  <td>{fmtDate(m.endedAt) || '-'}</td>
+                  <td>{campaignName(m.campaign)}</td>
+                  <td class="num">{m.realA} - {m.realB}</td>
+                  <td class="num">{m.altA} - {m.altB}</td>
+                  <td>
+                    {winnerMark(m)}
+                    {m.complete && !m.counted && <span class="muted"> (not counted)</span>}
+                  </td>
+                  <td class="num">{m.hr1A} - {m.hr1B}</td>
+                  <td>{rulesMark(m)}</td>
+                </tr>
+              );
+              return open === m.id
+                ? [row, <tr key={`${m.id}-halves`} class="alt-expand"><td colSpan={8}><HalvesHr2 m={m} /></td></tr>]
+                : [row];
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">
+        Winner compares hr2 with the real score; hr1 vs hr2 compares the two rules. Incomplete: some halves of the match
+        have a real score but no alt score (for example a forfeit, or a server that was not running the new scoring
+        yet), so it is left out of the totals above. Not counted: not a ranked PUG, voided, or not finished yet.
       </p>
     </div>
   );

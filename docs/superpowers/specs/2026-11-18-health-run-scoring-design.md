@@ -2,6 +2,11 @@
 
 Date: 2026-11-18. Author: Malevolence (with Claude). Status: draft for owner approval.
 
+**Superseded 2026-12-02 by rule hr2:** `2026-12-02-health-run-scoring-hr2-design.md`. The rule here (hr1) ran in
+shadow from 2026-11-18; its `rule = 'hr1'` rows stay in `match_round_alt` as history and the admin page still shows
+them. Everything hr2 does not restate (health stores, the ledge clamp, the tank window, shadow isolation) is still
+as written here.
+
 Explainer for players (same idea, no implementation detail): https://claude.ai/artifact/E6jCXJRzE4pWHqaVDp7Dix
 
 ## Intent

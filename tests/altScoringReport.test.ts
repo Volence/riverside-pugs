@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb } from '../src/db.js';
-import { buildAltReport } from '../src/altScoringReport.js';
+import { buildAltReport, buildAltReportHr2 } from '../src/altScoringReport.js';
+import { halfParts, halfPartsHr2, walkPoolHr2, type AltRaw } from '../src/altScore.js';
 
 type DB = ReturnType<typeof openDb>;
 
@@ -271,5 +272,222 @@ describe('buildAltReport', () => {
     const r = buildAltReport(db);
     expect(r.matches.filter((m) => m.counted).map((m) => m.id)).toEqual([1]);
     expect(r.maps).toEqual([{ map: 'm1', halves: 1, avgWalkRaw: 350, suggestedWalkMult: null }]);
+  });
+});
+
+interface Hr2 {
+  ordinal: number; half: number; surv: 'a' | 'b';
+  raw?: Partial<AltRaw>;
+  /** undefined: the Garage length; null: not sent. */
+  mapLen?: number | null; walkPool?: number | null; tankDmg?: number | null; tankDmgPts?: number | null;
+  /** Stored parts; by default the rule's own for the raw, so no mismatch. */
+  walk?: number; tank?: number; door?: number;
+  wm?: number; dm?: number; survivorsIn?: number;
+}
+
+const GARAGE = 25983;
+const ZERO: AltRaw = { ws: 0, wt: 0, wr: 0, ts: 0, tt: 0, tr: 0, ds: 0, dt: 0, dr: 0 };
+
+function hr2(db: DB, id: number, r: Hr2): void {
+  const raw = { ...ZERO, ...r.raw };
+  const mapLen = r.mapLen === undefined ? GARAGE : r.mapLen;
+  const tankDmg = r.tankDmg === undefined ? 0 : r.tankDmg;
+  const p = halfPartsHr2(raw, mapLen, tankDmg);
+  const walkPool = r.walkPool === undefined ? (mapLen === null ? null : Math.round(p.walkPool * 100) / 100) : r.walkPool;
+  const tankDmgPts = r.tankDmgPts === undefined ? (tankDmg === null ? null : p.tankDmg) : r.tankDmgPts;
+  db.prepare(`INSERT INTO match_round_alt (match_id, ordinal, half, rule, surv_team, walk, tank, door, walk_mult, door_mult,
+      ws, wt, wr, ts, tt, tr, ds, dt, dr, tank_pct, tank_by, tanks, survivors_in, source, map_len, walk_pool, tank_dmg, tank_dmg_pts)
+    VALUES (?, ?, ?, 'hr2', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, 'dump', ?, ?, ?, ?)`)
+    .run(id, r.ordinal, r.half, r.surv, r.walk ?? p.walk, r.tank ?? p.tank, r.door ?? p.door, r.wm ?? 1, r.dm ?? 1,
+      raw.ws, raw.wt, raw.wr, raw.ts, raw.tt, raw.tr, raw.ds, raw.dt, raw.dr, r.survivorsIn ?? 0, mapLen, walkPool, tankDmg, tankDmgPts);
+}
+
+describe('buildAltReportHr2', () => {
+  let db: DB;
+  beforeEach(() => {
+    db = openDb(':memory:');
+    db.prepare("INSERT INTO seasons (name) VALUES ('t')").run();
+  });
+
+  it('an empty database gives zeros and empty arrays', () => {
+    expect(buildAltReportHr2(db)).toEqual({
+      rule: 'hr2',
+      summary: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
+      maps: [],
+      matches: [],
+    });
+  });
+
+  it('reads only hr2 rows, and the hr1 report only hr1 rows', () => {
+    match(db, 1);
+    alt(db, 1, { ordinal: 0, half: 1, surv: 'a', walk: 350, tank: 0, door: 0, ws: 255 });
+    match(db, 2);
+    hr2(db, 2, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
+    expect(buildAltReportHr2(db).matches.map((m) => m.id)).toEqual([2]);
+    expect(buildAltReport(db).matches.map((m) => m.id)).toEqual([1]);
+  });
+
+  it('lists each half with the tank split, length, walking pool and the hr1 total of the same row', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage']);
+    // A paid tank at 43% team health: 100 + 86. Walk half the map at full health: 494. Three in at 35%.
+    const raw = { ws: 255, ts: 219.3, ds: 3 * 0.35 * 127.5 };
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw, tankDmg: 1, wm: 1.75, dm: 1.75, survivorsIn: 3 });
+    db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (1, 0, 1, 'a', 512)").run();
+    const h = buildAltReportHr2(db).matches[0].halves[0];
+    expect(h).toEqual({
+      ordinal: 0, half: 1, map: 'l4d_vs_airport03_garage', survTeam: 'a', real: 512,
+      walk: 494, tank: 186, door: 131, total: 811,
+      tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
+      hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
+      tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false,
+      curve: null, tankOpen: null, tankClose: null,
+    });
+    // The multipliers reach the hr1 total only.
+    expect(h.hr1Total).toBe(613 + 129 + 230);
+  });
+
+  it('a half sent without the four fields is listed with nulls and not flagged', () => {
+    match(db, 1);
+    // Stored parts the rule cannot check without a length or a share.
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: null, walkPool: null, tankDmg: null, tankDmgPts: null, walk: 300, tank: 77 });
+    const h = buildAltReportHr2(db).matches[0].halves[0];
+    expect(h).toMatchObject({ walk: 300, tank: 77, mapLen: null, walkPool: null, damageShare: null, tankDmgPts: null, tankHealthPts: null, mismatch: false });
+  });
+
+  it('flags each mismatch condition, and only those', () => {
+    const cases: [string, Omit<Hr2, 'ordinal' | 'half' | 'surv'>, boolean][] = [
+      ['clean', { raw: { ws: 255, ts: 100, ds: 200 }, tankDmg: 0.5 }, false],
+      ['walk off by 1 is rounding', { raw: { ws: 255 }, walk: 495 }, false],
+      ['walk off by 2', { raw: { ws: 255 }, walk: 496 }, true],
+      ['tank off by 2', { raw: { ts: 100 }, tankDmg: 0.5, tank: 91 }, true],
+      ['tank damage points off by 2', { raw: { ts: 100 }, tankDmg: 0.5, tankDmgPts: 52 }, true],
+      ['tank health off with no share sent', { raw: { ts: 100 }, tankDmg: null, tankDmgPts: 50, tank: 50 }, true],
+      ['tank health right with no share sent', { raw: { ts: 100 }, tankDmg: null, tankDmgPts: 50, tank: 89 }, false],
+      ['door off by 2', { raw: { ds: 200 }, door: 198 }, true],
+      // The versus multiplier must not reach the door: 1.75 or 0.80, the same stored door is right.
+      ['door multiplier ignored (1.75)', { raw: { ds: 200 }, dm: 1.75 }, false],
+      ['door with the multiplier applied', { raw: { ds: 200 }, dm: 1.75, door: Math.round(1.75 * halfPartsHr2({ ...ZERO, ds: 200 }, GARAGE, 0).door) }, true],
+      ['walking pool not the length\'s', { raw: { ws: 255 }, walkPool: 990 }, true],
+      ['walking pool printed to 2 places', { raw: { ws: 255 }, walkPool: 987.36 }, false],
+      ['no length: the 700 fallback', { raw: { ws: 255 }, mapLen: 0, walkPool: 700, walk: 350 }, false],
+    ];
+    cases.forEach(([, r], i) => {
+      match(db, i + 1);
+      hr2(db, i + 1, { ordinal: 0, half: 1, surv: 'a', ...r });
+    });
+    const byId = new Map(buildAltReportHr2(db).matches.map((m) => [m.id, m.halves[0].mismatch]));
+    cases.forEach(([name, , want], i) => expect(byId.get(i + 1), name).toBe(want));
+    expect(buildAltReportHr2(db).summary.mismatchedHalves).toBe(cases.filter(([, , w]) => w).length);
+  });
+
+  it('flags both halves of a map sent with different lengths, and not a half with none', () => {
+    match(db, 1);
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: 25983 });
+    hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 }, mapLen: 25000 });
+    hr2(db, 1, { ordinal: 1, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: 25983 });
+    hr2(db, 1, { ordinal: 1, half: 2, surv: 'b', raw: { ws: 255 }, mapLen: null, walkPool: null, walk: 1 });
+    expect(buildAltReportHr2(db).matches[0].halves.map((h) => h.mismatch)).toEqual([true, true, false, false]);
+  });
+
+  describe('a match the two rules call differently', () => {
+    beforeEach(() => {
+      // Greenhouse (short, door 1.75 under hr1 in this fixture): team a walks it all, team b makes the saferoom.
+      // hr1 pays walking 700 on every map, so b's door x 1.75 loses to a's walk; hr2 pays a's walk by length (394).
+      match(db, 1, { winner: 'b', a: 300, b: 500 });
+      maps(db, 1, 'match_maps', ['l4d_vs_airport01_greenhouse']);
+      hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 510 }, mapLen: 10362, dm: 1.75 });
+      hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255, ds: 510 }, mapLen: 10362, dm: 1.75, survivorsIn: 4 });
+      realForAlt(db, 1);
+    });
+
+    it('carries both totals and winners per match, and counts the disagreement', () => {
+      const r = buildAltReportHr2(db);
+      const m = r.matches[0];
+      // hr2: a 394; b 197 + 500. hr1: a 700; b 350 + 875.
+      expect(m).toMatchObject({
+        realA: 300, realB: 500, realWinner: 'b',
+        altA: 394, altB: 697, altWinner: 'b', hr1A: 700, hr1B: 350 + 875, hr1Winner: 'b',
+        complete: true, differs: false, rulesDiffer: false, counted: true,
+      });
+      expect(r.summary).toMatchObject({ matchesWithData: 1, complete: 1, differentWinner: 0, rulesDiffer: 0 });
+    });
+
+    it('rulesDiffer when hr1 and hr2 pick different winners', () => {
+      // Without the door multiplier b's saferoom is worth 500 under hr1 too, then a's 700 walk wins hr1.
+      db.prepare("UPDATE match_round_alt SET door_mult = 1, ds = 255 WHERE match_id = 1 AND half = 2").run();
+      db.prepare("UPDATE match_round_alt SET door = 250 WHERE match_id = 1 AND half = 2").run();
+      const m = buildAltReportHr2(db).matches[0];
+      // hr2: a 394, b 197 + 250 = 447 (b). hr1: a 700, b 350 + 250 = 600 (a).
+      expect(m).toMatchObject({ altWinner: 'b', hr1Winner: 'a', rulesDiffer: true, differs: false });
+      expect(buildAltReportHr2(db).summary).toMatchObject({ complete: 1, differentWinner: 0, rulesDiffer: 1 });
+    });
+
+    it('differentWinner is hr2 against the real score', () => {
+      db.prepare("UPDATE matches SET winner = 'a' WHERE id = 1").run();
+      expect(buildAltReportHr2(db).summary).toMatchObject({ differentWinner: 1, rulesDiffer: 0 });
+    });
+
+    it('an incomplete match has both comparisons null and is not counted', () => {
+      db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (1, 1, 1, 'a', 0)").run();
+      const r = buildAltReportHr2(db);
+      expect(r.matches[0]).toMatchObject({ complete: false, differs: null, rulesDiffer: null, counted: false });
+      expect(r.summary).toMatchObject({ matchesWithData: 1, complete: 0, rulesDiffer: 0 });
+      expect(r.maps).toEqual([]);
+    });
+  });
+
+  it('shares are the stored hr2 parts over counted matches', () => {
+    match(db, 1);
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255, ts: 255, ds: 255 }, tankDmg: 1 });
+    realForAlt(db, 1);
+    match(db, 2, { kind: 'scrim' });
+    hr2(db, 2, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 510 } });
+    realForAlt(db, 2);
+    // Match 1 only: walk 494, tank 100 + 100, door 250.
+    const { share } = buildAltReportHr2(db).summary;
+    expect(share.walk).toBeCloseTo(494 / 944, 9);
+    expect(share.tank).toBeCloseTo(200 / 944, 9);
+    expect(share.door).toBeCloseTo(250 / 944, 9);
+  });
+
+  it('the per-map table: halves, length, pool, average walk and total, make rate, counted matches only', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage', 'l4d_vs_airport01_greenhouse']);
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255, ds: 255 }, survivorsIn: 2 });
+    hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 127.5 } });
+    hr2(db, 1, { ordinal: 1, half: 1, surv: 'a', raw: { ws: 510 }, mapLen: 10362, survivorsIn: 4 });
+    hr2(db, 1, { ordinal: 1, half: 2, surv: 'b', raw: { ws: 510 }, mapLen: null, walkPool: null, survivorsIn: 1 });
+    realForAlt(db, 1);
+    // A voided match on Garage does not count.
+    match(db, 2, { voided: true });
+    maps(db, 2, 'match_maps', ['l4d_vs_airport03_garage']);
+    hr2(db, 2, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 510 }, mapLen: 1000 });
+    realForAlt(db, 2);
+    const rows = buildAltReportHr2(db).maps;
+    expect(rows).toEqual([
+      // The half sent without a length was paid from the 700 fallback; the map's length is the one sent.
+      { map: 'l4d_vs_airport01_greenhouse', halves: 2, mapLen: 10362, walkPool: walkPoolHr2(10362), avgWalk: (394 + 700) / 2, avgTotal: (394 + 700) / 2, makeRate: 1 },
+      { map: 'l4d_vs_airport03_garage', halves: 2, mapLen: GARAGE, walkPool: walkPoolHr2(GARAGE), avgWalk: (494 + 247) / 2, avgTotal: (494 + 250 + 247) / 2, makeRate: 0.5 },
+    ]);
+    expect(rows[0]).not.toHaveProperty('suggestedWalkMult');
+  });
+
+  it('a map with no length sent has a null length and pool', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['m1']);
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: null, walkPool: null, walk: 350 });
+    realForAlt(db, 1);
+    expect(buildAltReportHr2(db).maps).toEqual([{ map: 'm1', halves: 1, mapLen: null, walkPool: null, avgWalk: 350, avgTotal: 350, makeRate: 0 }]);
+  });
+
+  it('honours the match limit, newest first, with the summary over every match', () => {
+    for (const id of [1, 2, 3]) {
+      match(db, id);
+      hr2(db, id, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
+    }
+    const r = buildAltReportHr2(db, { limit: 2 });
+    expect(r.matches.map((m) => m.id)).toEqual([3, 2]);
+    expect(r.summary.matchesWithData).toBe(3);
   });
 });

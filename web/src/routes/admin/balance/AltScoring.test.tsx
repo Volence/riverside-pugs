@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AltReport, AltReportHalf } from '../../../api';
+import type { AltReport, AltReportHalf, AltReportHalfHr2, AltReportHr2 } from '../../../api';
 import { parseAdminPath } from '../adminRoutes';
 
-const { mockAdmin } = vi.hoisted(() => ({ mockAdmin: { altScoring: vi.fn() } }));
+const { mockAdmin } = vi.hoisted(() => ({ mockAdmin: { altScoring: vi.fn(), altScoringHr2: vi.fn() } }));
 vi.mock('../../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api')>();
   return { ...actual, adminApi: { ...actual.adminApi, ...mockAdmin } };
@@ -12,7 +12,22 @@ const { AltScoring } = await import('./AltScoring');
 afterEach(() => {
   cleanup();
   mockAdmin.altScoring.mockReset();
+  mockAdmin.altScoringHr2.mockReset();
 });
+
+const EMPTY_HR2: AltReportHr2 = {
+  rule: 'hr2',
+  summary: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
+  maps: [], matches: [],
+};
+
+/** The page opens on hr2; the hr1 tests switch to it first. */
+async function renderHr1() {
+  if (!mockAdmin.altScoringHr2.getMockImplementation()) mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
+  const r = render(<AltScoring />);
+  fireEvent.click(screen.getByRole('button', { name: /^hr1/ }));
+  return r;
+}
 
 const half = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, tank: number, door: number): AltReportHalf => ({
   ordinal, half: h, map: 'l4d_vs_hospital01_apartment', survTeam, real: 400 + walk, walk, tank, door,
@@ -43,7 +58,7 @@ const report: AltReport = {
 describe('AltScoring', () => {
   it('shows the summary, the map table and the match list, and opens a match to its halves', async () => {
     mockAdmin.altScoring.mockResolvedValue(report);
-    const { container } = render(<AltScoring />);
+    const { container } = await renderHr1();
     await waitFor(() => expect(screen.getByText(/Health-run scoring, computed in the background/)).toBeTruthy());
 
     const summary = screen.getByTestId('alt-summary').textContent ?? '';
@@ -115,7 +130,7 @@ describe('AltScoring', () => {
         ],
       }],
     });
-    const { container } = render(<AltScoring />);
+    const { container } = await renderHr1();
     await waitFor(() => expect(screen.getByTestId('alt-matches')).toBeTruthy());
     expect(screen.queryByTestId('alt-curve')).toBeNull();
     fireEvent.click(container.querySelectorAll('[data-testid="alt-matches"] tbody > tr')[0]);
@@ -182,7 +197,7 @@ describe('AltScoring', () => {
       summary: { ...report.summary, mismatchedHalves: 3 },
       matches: [{ ...report.matches[0], halves: [half(0, 1, 'a', 601, 0, 600), bad] }],
     });
-    const { container } = render(<AltScoring />);
+    const { container } = await renderHr1();
     await waitFor(() => expect(screen.getByTestId('alt-mismatch')).toBeTruthy());
     expect(screen.getByTestId('alt-mismatch').textContent).toBe(
       "3 halves have a stored score that does not match their own breakdown. That points at a bug in the game server's scoring, not in the match.",
@@ -195,7 +210,7 @@ describe('AltScoring', () => {
 
   it('words the mismatch line for a single half', async () => {
     mockAdmin.altScoring.mockResolvedValue({ ...report, summary: { ...report.summary, mismatchedHalves: 1 } });
-    render(<AltScoring />);
+    await renderHr1();
     await waitFor(() => expect(screen.getByTestId('alt-mismatch')).toBeTruthy());
     expect(screen.getByTestId('alt-mismatch').textContent).toBe(
       "1 half has a stored score that does not match its own breakdown. That points at a bug in the game server's scoring, not in the match.",
@@ -207,7 +222,7 @@ describe('AltScoring', () => {
       summary: { matchesWithData: 0, complete: 0, differentWinner: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0 },
       maps: [], matches: [],
     });
-    render(<AltScoring />);
+    await renderHr1();
     await waitFor(() => expect(screen.getByText(/No match has reported alt scores yet/)).toBeTruthy());
     expect(screen.getByText(/new scoring plugin/)).toBeTruthy();
     expect(screen.queryByTestId('alt-summary')).toBeNull();
@@ -216,7 +231,7 @@ describe('AltScoring', () => {
   it('shows loading, then the error state', async () => {
     let fail: (e: Error) => void = () => {};
     mockAdmin.altScoring.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
-    render(<AltScoring />);
+    await renderHr1();
     expect(screen.getByText('Loading...')).toBeTruthy();
     fail(new Error('boom'));
     await waitFor(() => expect(screen.getByText('Could not load the alt scoring report.')).toBeTruthy());
@@ -224,5 +239,123 @@ describe('AltScoring', () => {
 
   it('is the alt tab on the Balance desk', () => {
     expect(parseAdminPath('/admin/balance/alt', { isAdmin: true })).toEqual({ desk: 'balance', section: 'alt', param: null });
+  });
+});
+
+const half2 = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, tankDmgPts: number | null, tankHealthPts: number | null, door: number): AltReportHalfHr2 => {
+  const tank = (tankDmgPts ?? 0) + (tankHealthPts ?? 0);
+  return {
+    ordinal, half: h, map: 'l4d_vs_airport03_garage', survTeam, real: 300, walk, tank, door, total: walk + tank + door,
+    tankDmgPts, tankHealthPts, damageShare: tankDmgPts === null ? null : tankDmgPts / 100, mapLen: 25983, walkPool: 987.35,
+    hr1Total: 777, tankPct: tankHealthPts ? 43 : null, tankBy: tankHealthPts ? 'surv' : null, survivorsIn: 3, mismatch: false,
+    curve: null, tankOpen: null, tankClose: null,
+  };
+};
+
+const hr2Report: AltReportHr2 = {
+  rule: 'hr2',
+  summary: { matchesWithData: 3, complete: 2, differentWinner: 1, rulesDiffer: 1, share: { walk: 0.6, tank: 0.15, door: 0.25 }, mismatchedHalves: 0 },
+  maps: [
+    { map: 'l4d_vs_airport03_garage', halves: 40, mapLen: 25983, walkPool: 987.354, avgWalk: 512.4, avgTotal: 801.6, makeRate: 0.345 },
+    { map: 'l4d_vs_hospital01_apartment', halves: 2, mapLen: null, walkPool: null, avgWalk: 300, avgTotal: 300, makeRate: 0 },
+  ],
+  matches: [
+    {
+      id: 950, endedAt: '2026-12-03 02:00:00', campaign: 'dead_air', realA: 500, realB: 640, realWinner: 'b',
+      altA: 1300, altB: 1100, altWinner: 'a', hr1A: 1000, hr1B: 1200, hr1Winner: 'b',
+      complete: true, differs: true, rulesDiffer: true, counted: true,
+      halves: [half2(0, 1, 'a', 494, 100, 86, 131), { ...half2(0, 2, 'b', 247, 75, 0, 0), mapLen: null, walkPool: null }, half2(1, 1, 'a', 300, null, null, 0)],
+    },
+    {
+      id: 949, endedAt: '2026-12-02 23:00:00', campaign: 'dead_air', realA: 10, realB: 0, realWinner: 'a',
+      altA: 50, altB: 0, altWinner: 'a', hr1A: 60, hr1B: 0, hr1Winner: 'a',
+      complete: false, differs: null, rulesDiffer: null, counted: false, halves: [],
+    },
+  ],
+};
+
+describe('AltScoring, rule hr2', () => {
+  it('opens on hr2 with its summary, map table and both rules per match', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(hr2Report);
+    const { container } = render(<AltScoring />);
+    expect(screen.getByRole('button', { name: /^hr2/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /^hr1/ }).getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(screen.getByTestId('alt-summary')).toBeTruthy());
+    expect(mockAdmin.altScoring).not.toHaveBeenCalled();
+
+    const summary = screen.getByTestId('alt-summary').textContent ?? '';
+    expect(summary).toMatch(/Matches with data\s*3/);
+    expect(summary).toMatch(/Different winner from the real score\s*1 of 2/);
+    expect(summary).toMatch(/hr1 and hr2 pick different winners\s*1 of 2/);
+    expect(summary).toMatch(/Walking 60%, tank 15%, saferoom 25%/);
+    expect(screen.getByText(/38 points for every 1,000 units of map/).textContent).toMatch(/100 pay for the damage done to the tank and 200 for team health/);
+    expect(screen.getByText(/38 points for every 1,000 units of map/).textContent).toMatch(/No part is scaled per map/);
+
+    const maps = screen.getByTestId('alt-maps');
+    expect(maps.querySelector('thead')!.textContent).toBe('MapHalvesLengthWalk poolAvg walkingAvg half totalMade saferoom');
+    expect(maps.textContent).not.toMatch(/multiplier/i);
+    const [garage, apartment] = maps.querySelectorAll('tbody > tr');
+    expect([...garage.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['40', '25983', '987', '512', '802', '35%']);
+    expect([...apartment.querySelectorAll('td')].slice(1).map((td) => td.textContent)).toEqual(['2', '-', '-', '300', '300', '0%']);
+
+    const rows = container.querySelectorAll('[data-testid="alt-matches"] tbody > tr');
+    expect(rows).toHaveLength(2);
+    expect([...rows[0].querySelectorAll('td')].slice(3).map((td) => td.textContent)).toEqual(['500 - 640', '1300 - 1100', 'different', '1000 - 1200', 'different']);
+    expect([...rows[1].querySelectorAll('td')].slice(5).map((td) => td.textContent)).toEqual(['incomplete', '60 - 0', '-']);
+
+    fireEvent.click(rows[0]);
+    const halves = screen.getByTestId('alt-halves-950');
+    expect(halves.querySelector('thead')!.textContent).toMatch(/LengthWalk poolWalkingTankTank splitSaferoomTotalhr1 total/);
+    const [paid, wipe, old] = halves.querySelectorAll('tbody > tr');
+    expect([...paid.querySelectorAll('td')].slice(4, 12).map((td) => td.textContent)).toEqual(['25983', '987', '494', '186', '100 damage + 86 health', '131', '811', '777']);
+    expect(paid.textContent).toMatch(/43%/);
+    // A wipe with the tank up: the damage alone, and a half sent without its length.
+    expect([...wipe.querySelectorAll('td')].slice(4, 9).map((td) => td.textContent)).toEqual(['-', '-', '247', '75', '75 damage + 0 health']);
+    // A half with no tank split sent.
+    expect(old.querySelectorAll('td')[8].textContent).toBe('-');
+    expect(screen.getAllByTestId('alt-curve-none')).toHaveLength(2);
+  });
+
+  it('words the mismatch line for hr2', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue({ ...hr2Report, summary: { ...hr2Report.summary, mismatchedHalves: 2 } });
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-mismatch')).toBeTruthy());
+    expect(screen.getByTestId('alt-mismatch').textContent).toBe(
+      "2 halves have a stored score that does not match their own breakdown or map length. That points at a bug in the game server's scoring, not in the match.",
+    );
+  });
+
+  it('with no hr2 data yet, says so and points at hr1, which one click shows', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
+    mockAdmin.altScoring.mockResolvedValue(report);
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-hr2-empty')).toBeTruthy());
+    expect(screen.getByTestId('alt-hr2-empty').textContent).toMatch(/No match has reported hr2 scores yet/);
+    expect(screen.getByTestId('alt-hr2-empty').textContent).toMatch(/The scores from before are under hr1/);
+    expect(screen.queryByTestId('alt-summary')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show hr1' }));
+    await waitFor(() => expect(screen.getByTestId('alt-summary').textContent).toMatch(/Different winner\s*1 of 1/));
+    expect(screen.getByRole('button', { name: /^hr1/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('alt-hr2-empty')).toBeNull();
+  });
+
+  it('switches between the rules with the chips, loading each afresh', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(hr2Report);
+    mockAdmin.altScoring.mockResolvedValue(report);
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-summary').textContent).toMatch(/hr1 and hr2 pick different winners/));
+    fireEvent.click(screen.getByRole('button', { name: /^hr1/ }));
+    await waitFor(() => expect(screen.getByTestId('alt-summary').textContent).not.toMatch(/hr1 and hr2/));
+    expect(screen.getByTestId('alt-maps').textContent).toMatch(/Suggested walk multiplier/);
+    fireEvent.click(screen.getByRole('button', { name: /^hr2/ }));
+    await waitFor(() => expect(screen.getByTestId('alt-maps').textContent).toMatch(/Walk pool/));
+    expect(mockAdmin.altScoringHr2).toHaveBeenCalledTimes(2);
+    expect(mockAdmin.altScoring).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the error state for hr2', async () => {
+    mockAdmin.altScoringHr2.mockRejectedValue(new Error('boom'));
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByText('Could not load the alt scoring report.')).toBeTruthy());
   });
 });

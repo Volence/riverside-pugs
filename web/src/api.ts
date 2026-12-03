@@ -1609,6 +1609,68 @@ export interface AltReport {
   maps: { map: string; halves: number; avgWalkRaw: number; suggestedWalkMult: number | null }[];
   matches: AltReportMatch[];
 }
+/** The alt scoring rule the report is over: hr2 (now) or hr1 (the history before it). */
+export type AltRule = 'hr1' | 'hr2';
+/** One half in the hr2 report. walk/tank/door are the stored hr2 parts (no
+ *  multipliers; tank includes the damage points). */
+export interface AltReportHalfHr2 {
+  ordinal: number;
+  half: number;
+  map: string;
+  survTeam: 'a' | 'b';
+  real: number | null;
+  walk: number;
+  tank: number;
+  door: number;
+  total: number;
+  /** The tank split: damage (0..100) and team health; null when not sent. */
+  tankDmgPts: number | null;
+  tankHealthPts: number | null;
+  /** Share of the tanks' health removed, 0..1; null when not sent. */
+  damageShare: number | null;
+  /** Map length (0: the game gave none) and walking pool; null when not sent. */
+  mapLen: number | null;
+  walkPool: number | null;
+  /** The same half under hr1. */
+  hr1Total: number;
+  tankPct: number | null;
+  tankBy: string | null;
+  survivorsIn: number;
+  mismatch: boolean;
+  curve: number[] | null;
+  tankOpen: number | null;
+  tankClose: number | null;
+}
+export interface AltReportMatchHr2 {
+  id: number;
+  endedAt: string | null;
+  campaign: string;
+  realA: number;
+  realB: number;
+  realWinner: string | null;
+  altA: number;
+  altB: number;
+  altWinner: string;
+  hr1A: number;
+  hr1B: number;
+  hr1Winner: string;
+  complete: boolean;
+  differs: boolean | null;
+  /** hr1's winner against hr2's; null when incomplete. */
+  rulesDiffer: boolean | null;
+  counted: boolean;
+  halves: AltReportHalfHr2[];
+}
+export interface AltReportHr2 {
+  rule: 'hr2';
+  summary: {
+    matchesWithData: number; complete: number; differentWinner: number; rulesDiffer: number;
+    share: { walk: number; tank: number; door: number };
+    mismatchedHalves: number;
+  };
+  maps: { map: string; halves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
+  matches: AltReportMatchHr2[];
+}
 
 export interface GameValues {
   /** Admin view only. */
@@ -3540,7 +3602,8 @@ export const adminApi = {
   gameValues: (signal?: AbortSignal) => get<GameValues>('/api/admin/balance/values', signal),
   looks: (days: number, signal?: AbortSignal) => get<LookStats>(`/api/admin/balance/looks?days=${days}`, signal),
   teamBalance: (signal?: AbortSignal) => get<TeamBalance>('/api/admin/balance/teams', signal),
-  altScoring: (signal?: AbortSignal) => get<AltReport>('/api/admin/balance/alt-scoring', signal),
+  altScoring: (signal?: AbortSignal) => get<AltReport>('/api/admin/balance/alt-scoring?rule=hr1', signal),
+  altScoringHr2: (signal?: AbortSignal) => get<AltReportHr2>('/api/admin/balance/alt-scoring?rule=hr2', signal),
   balancePatch: (id: number, signal?: AbortSignal) => get<PatchDetail>(`/api/admin/balance/patches/${id}`, signal),
   balanceDrift: (signal?: AbortSignal) => get<{ servers: DriftRow[] }>('/api/admin/balance/drift', signal),
   editBalancePatch: (id: number, body: { name?: string | null; notes?: string; reviewed?: boolean }) =>
