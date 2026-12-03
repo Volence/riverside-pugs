@@ -147,13 +147,13 @@ export function resumeLines(s: RestoreSnapshot): string[] {
     // so an unquoted roster arg reaches the plugin as a bare steamid and is
     // refused (as orchestrator.ts already quotes its own sm_pug_roster call).
     ...s.roster.filter((r) => /^\d{17}$/.test(r.steamid)).map((r) => `sm_pug_roster "${r.steamid}:${r.team}:${r.joinedMap}"`),
-    // pug-match 0.3.49: the series line in chat (carry or not); latches onto the
-    // pending match sm_pug_resume set up. An older plugin answers "Unknown command".
-    ...(s.series ? [seriesLine(s.matchId, s.series, (n) => quoted(consoleText(n, 32)))] : []),
     // Health-run scoring real mode: a recovered srcds starts at its default
     // (0), so the match's mode is set again before the replayed map loads.
     // An l4dscores without the cvar answers "Unknown command", which is harmless.
     scoreModeLine(s.scoringRule ?? 'std'),
+    // pug-match 0.3.49: the series line in chat (carry or not); latches onto the
+    // pending match sm_pug_resume set up. An older plugin answers "Unknown command".
+    ...(s.series ? [seriesLine(s.matchId, s.series, (n) => quoted(consoleText(n, 32)))] : []),
     'sm_pug_resume_commit',
   ];
 }

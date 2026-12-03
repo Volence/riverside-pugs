@@ -213,8 +213,8 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
      raised, and `l4d_score_mode 0` is sent. Otherwise it sends `l4d_score_mode 1`. If that reply is
      `Unknown command "l4d_score_mode"` (an old l4dscores), the match is also set to `std` with an alert.
      A match is only ever moved down, and always before it goes live.
-   - Crash restore: `resumeLines` puts `l4d_score_mode 0|1` (from `scoring_rule`) just before
-     `sm_pug_resume_commit`.
+   - Crash restore: `resumeLines` puts `l4d_score_mode 0|1` (from `scoring_rule`) after the roster
+     lines, before the series line and `sm_pug_resume_commit`.
    - `CLEAR_LINES` ends with `l4d_score_mode 0`.
 4. Parsers. MATCH_END carries `scoring` when the field is std|hr2|mixed, and drops it on any other value
    without losing the result. The dump `scoring` is null when absent. ROUND_PARTS gets an optional
@@ -286,3 +286,12 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
   alone.
 - The l4dscores side (riverside12) is built on the deploy branch by another agent. These lines only do
   something once it exposes the four natives and `l4d_score_mode`.
+
+### Verification
+
+`npm run typecheck` clean; `npm run build` OK. The full suite was run once, memory-capped
+(`systemd-run --user --scope -p MemoryMax=10G npm test`): 13271 passed, 7 failed. Five of those are
+master's known failures: db "creates all tables", matchKindGuard on src/db.ts, and three in streamsApi.
+presenceWiring failed under load and passes alone (3/3). carry.test's resume-line order was the one
+real failure. Fixed by putting `l4d_score_mode` before the series line; carry, bookingRestore,
+bookingRunner and healthRunReal then pass (219/219).
