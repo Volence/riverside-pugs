@@ -15,7 +15,8 @@
 //    In mode 1 with no hr2 half held at all the engine score stands and
 //      SCORE_NOTE kind=hr2_missing map=<map> half=<h> engine=<n>
 //    goes out instead;
-//  - ROUND_PARTS rule=hr2 with stock=<n> (Score_GetStockHalf) in mode 1;
+//  - ROUND_PARTS rule=hr2 with stock=<n> (Score_GetStockHalf) in mode 1, and
+//    (0.3.54) the parts from Score_GetStockParts when l4dscores has it;
 //  - scoring=std|hr2|mixed on MATCH_END and the dump END line, from the modes
 //    of the halves this server scored (absent when it scored none);
 //  - the !gg / abandon ceiling and LIVEHUD sc=hr2: in mode 1.
@@ -43,6 +44,23 @@ void RealScore_MarkOptional()
 	MarkNativeAsOptional("Score_GetStockHalf");
 	MarkNativeAsOptional("Score_GetLiveHealthRun");
 	MarkNativeAsOptional("Score_GetHalfCeiling");
+	MarkNativeAsOptional("Score_GetStockParts");
+}
+
+/** ROUND_PARTS in mode 1 (0.3.54): overwrite the netprop parts with
+ *  Score_GetStockParts', the engine's own stock breakdown (the health bonus
+ *  netprop may show the team health % there). Leaves them alone in stock mode
+ *  or when l4dscores lacks the native. */
+void RealScore_StockParts(int &comp, int &dist, int &hb, int &mult)
+{
+	if (g_iRealHalfMode != 1) return;
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetStockParts") != FeatureStatus_Available) return;
+	int c, d, h, m;
+	if (!Score_GetStockParts(c, d, h, m)) return;
+	comp = c;
+	dist = d;
+	hb = h;
+	mult = m;
 }
 
 /** The effective mode for the current map: 1 health-run, else 0 (stock), and

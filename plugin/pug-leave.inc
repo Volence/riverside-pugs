@@ -56,6 +56,8 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max
 	MarkNativeAsOptional("Score_GetAltHalf");
 	MarkNativeAsOptional("Score_GetAltCurve");
 	MarkNativeAsOptional("Score_GetAltHalf2");
+	MarkNativeAsOptional("Score_GetAltHold");
+	MarkNativeAsOptional("Score_GetHrConfig");
 	RealScore_MarkOptional();
 	// REST in Pawn is optional: see pug-livepush.inc.
 	LivePushMarkOptional();

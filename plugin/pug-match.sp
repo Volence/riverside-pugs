@@ -66,8 +66,18 @@ native bool Score_GetLiveHealthRun(int &walk, int &tank, int &door, int &banked,
 // The most a survivor half on the current map can score in the effective
 // mode: round(walkPool) + 800 in mode 1, -1 in stock mode.
 native int Score_GetHalfCeiling();
+// l4dscores riverside12 (later build), all optional, marked in AskPluginLoad2
+// and feature-checked. The engine's own stock breakdown of the current half in
+// either mode (in mode 1 the health bonus netprop may hold the team health %):
+native bool Score_GetStockParts(int &completion, int &distance, int &healthBonus, int &survivors);
+// The held half's hold finale horde ground: sections, holdUnits (the part of
+// Score_GetAltHalf2's mapLength that is horde ground) and sections covered.
+native bool Score_GetAltHold(int &sections, float &holdUnits, float &covered);
+// hr2's rule numbers (the held half's set while one is held) and the same 11
+// values as the wire's cfg= token.
+native bool Score_GetHrConfig(float values[11], char[] token, int maxlen);
 
-#define PLUGIN_VERSION "0.3.53"
+#define PLUGIN_VERSION "0.3.54"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who
@@ -5004,7 +5014,10 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
  *  rule=hr2 stock=<n> instead (stock= absent when l4dscores cannot give it):
  *  score= is the hr2 total, the parts stay the engine's stock netprops and
  *  stock= is what they scored, and the site checks score= against the half's
- *  ALT_ROUND instead of the formula. One UDP datagram, not
+ *  ALT_ROUND instead of the formula. 0.3.54: in mode 1 the four parts are
+ *  Score_GetStockParts' (the engine's own stock numbers, which l4dscores keeps
+ *  when the board shows the team health % in the health bonus netprop), the
+ *  netprops when l4dscores lacks it. One UDP datagram, not
  *  match-critical: a lost one costs only the check. */
 void EmitRoundParts(int half, int score)
 {
@@ -5012,6 +5025,10 @@ void EmitRoundParts(int half, int score)
 	int dist = GameRules_GetProp("m_iVersusDistance");
 	int hb = GameRules_GetProp("m_iVersusHealthBonus");
 	int mult = GameRules_GetProp("m_iVersusSurvivalMultiplier");
+	// 0.3.54: in mode 1 the health bonus netprop can hold the team health %
+	// (l4d_score_board_health), so the parts come from l4dscores' own copy of
+	// the engine's stock breakdown when it has one.
+	RealScore_StockParts(comp, dist, hb, mult);
 	char mm[64];
 	float f;
 	if (Gg_CurrentModifier(f))

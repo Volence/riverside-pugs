@@ -27,19 +27,44 @@
 // line carries what the site needs to work out both rules. Without the native,
 // or when it returns false, the line is exactly the rule=hr1 line above.
 //
+// Hold finales and settings (0.3.54): on a rule=hr2 line, after tdp= and
+// before curve=, two more fields, each only when l4dscores has its native
+// (checked on its own):
+//   hold=<horde ground in units, %.1f>   (Score_GetAltHold; 0.0 off a hold
+//                                         finale; len= is then the effective
+//                                         length, the map's own plus this)
+//   cfg=<the 11 hr2 rule numbers>       (Score_GetHrConfig's token, as is:
+//                                         walk_rate,walk_cap,walk_fallback,
+//                                         tank_damage,tank_health,door,
+//                                         temp_weight,revive_weight,pills_value,
+//                                         hold_points,hold_secs)
+// An older site ignores both (its key=value parser skips unknown keys).
+//
 // The line format is pinned by src/logParse.ts parseAltFields (UDP ALT_ROUND)
 // and src/dumpParse.ts (dump ALT), which share the fields after the verb.
 
 #define ALT_SLOTS 64
-// The longest body is 575 characters: a 63 character map, every int at 11
+// The longest body is 699 characters: a 63 character map, every int at 11
 // characters (-2147483648), every raw float at 14 (-2147483648.00, far beyond
 // any real store), curve and tankat at their widest (21 x "100", "100,100",
 // 105 characters with their spaces), and hr2's four fields at their widest
 // (" len=" + 13, " wp=" + 14, " td=" + 15, " tdp=" + 11: 71 more, the rule name
-// is the same length). 640 leaves room; the UDP line is "ALT_ROUND " + body (at
-// most 585 of EmitPug's 768) and the dump line "ALT " + body (at most 579 of
-// DumpLine's 1024).
-#define ALT_BODY_LEN 640
+// is the same length), then 0.3.54's " hold=" + 13 (19) and " cfg=" + a token
+// of at most 99 (l4dscores documents 98; AltCfgField cuts it at
+// ALT_CFG_TOKEN_LEN - 1 = 99 anyway): 105. 720 leaves room; the UDP line is
+// "ALT_ROUND " + body (at most 709 of EmitPug's 768; PugLog then adds
+// "PUG " + a 64 character token + " ", 778 of its 976) and the dump line
+// "ALT " + body (at most 703 of DumpLine's 1024). The asserts below fail the
+// build if a buffer here or there shrinks past that.
+#define ALT_BODY_LEN 720
+#define ALT_BODY_MAX 699
+#define ALT_CFG_TOKEN_LEN 100
+// EmitPug's and DumpLine's buffers (pug-match.sp), restated for the asserts.
+#define ALT_EMITPUG_LEN 768
+#define ALT_DUMPLINE_LEN 1024
+#assert ALT_BODY_MAX < ALT_BODY_LEN
+#assert ALT_BODY_LEN + 10 <= ALT_EMITPUG_LEN
+#assert ALT_BODY_LEN + 4 <= ALT_DUMPLINE_LEN
 #define ALT_CURVE_POINTS 21
 
 // One record per finished half for the whole match, in the order played: the
@@ -110,6 +135,43 @@ void AltHr2Fields(int &walk, int &tank, int &door, char[] out, int maxlen)
 	tank = tank2;
 	door = door2;
 	FormatEx(out, maxlen, " len=%.1f wp=%.2f td=%.3f tdp=%d", mapLength, walkPool, damageShare, tankDmgPts);
+	AltHoldField(out, maxlen);
+	AltCfgField(out, maxlen);
+}
+
+/** Appends " hold=<units>" (0.3.54) when l4dscores has Score_GetAltHold and it
+ *  returns true: the horde ground inside the len= just sent, 0.0 off a hold
+ *  finale. Nothing otherwise, as an older site expects. */
+void AltHoldField(char[] out, int maxlen)
+{
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetAltHold") != FeatureStatus_Available) return;
+	int sections;
+	float holdUnits, covered;
+	if (!Score_GetAltHold(sections, holdUnits, covered)) return;
+	if (holdUnits < 0.0) holdUnits = 0.0;
+	char f[32];
+	FormatEx(f, sizeof(f), " hold=%.1f", holdUnits);
+	StrCat(out, maxlen, f);
+}
+
+/** Appends " cfg=<token>" (0.3.54) when l4dscores has Score_GetHrConfig: its
+ *  token as is (the 11 rule numbers the held half was scored with). A token
+ *  that is empty or holds anything but digits, '.', '-' and ',' is not sent,
+ *  so it can never break the key=value line. */
+void AltCfgField(char[] out, int maxlen)
+{
+	if (GetFeatureStatus(FeatureType_Native, "Score_GetHrConfig") != FeatureStatus_Available) return;
+	float values[11];
+	char token[ALT_CFG_TOKEN_LEN];
+	Score_GetHrConfig(values, token, sizeof(token));
+	if (token[0] == '\0') return;
+	for (int i = 0; token[i] != '\0'; i++)
+	{
+		int c = token[i];
+		if (!(IsCharNumeric(c) || c == '.' || c == '-' || c == ',')) return;
+	}
+	StrCat(out, maxlen, " cfg=");
+	StrCat(out, maxlen, token);
 }
 
 /** A half has ended: read its alt numbers now, while l4dscores still holds
@@ -140,7 +202,7 @@ void AltScore_Capture(int half, const char[] surv)
 
 	// hr2 replaces walk, tank and door only; the multipliers and raw components
 	// above stay hr1's, so the site can work out hr1 from the same line.
-	char hr2Fields[96];
+	char hr2Fields[224];
 	AltHr2Fields(walk, tank, door, hr2Fields, sizeof(hr2Fields));
 
 	char body[ALT_BODY_LEN];
