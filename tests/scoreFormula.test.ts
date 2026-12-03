@@ -114,8 +114,12 @@ describe('ROUND_PARTS parsing (pug-match 0.3.51)', () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../plugin/pug-match.sp'), 'utf8');
     const fmt = /EmitPug\(\s*"(ROUND_PARTS[^"]*)"/.exec(src);
     expect(fmt).not.toBeNull();
-    for (const key of ['map', 'half', 'score', 'comp', 'dist', 'hb', 'mult', 'rule']) expect(fmt![1]).toContain(`${key}=`);
+    for (const key of ['map', 'half', 'score', 'comp', 'dist', 'hb', 'mult']) expect(fmt![1]).toContain(`${key}=`);
     expect(src).toContain('mapmult=%.4f mapbits=%d');
+    // 0.3.53: the rule (and in health-run mode stock=) comes from pug-realscore.inc.
+    const real = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../plugin/pug-realscore.inc'), 'utf8');
+    expect(real).toContain('" rule=std"');
+    expect(real).toContain('" rule=hr2 stock=%d"');
     // Both score-read success paths send it straight after their ROUND_END.
     expect(src.match(/EmitRoundEnd\(half, survEnd, mine, alive\);\n\s*EmitRoundParts\(half, score\);/g)).toHaveLength(2);
   });

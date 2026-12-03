@@ -345,11 +345,20 @@ bool Gg_TeamCeiling(int team, int &best, char[] why, int whyLen)
 			return false;
 		}
 		else remaining = true;                                                  // half 1 not over
-		if (remaining) total += ceiling * g_fGgMod[g_iGgCurIdx];
+		// Health-run mode (0.3.53): l4dscores' own ceiling for this map's half.
+		int real = RealScore_CurrentCeiling();
+		if (remaining) total += (real >= 0) ? float(real) : ceiling * g_fGgMod[g_iGgCurIdx];
 	}
 
+	// Later maps: in health-run mode each could score up to the rule's maximum
+	// (1900), or more under the stock rule should the mode change; take the
+	// larger, so "decided" fires less often, never wrongly.
+	bool realNow = RealScore_Mode() == 1;
 	for (int i = g_iGgCurIdx + 1; i <= last; i++)
-		total += ceiling * g_fGgMod[i];
+	{
+		float stockMax = ceiling * g_fGgMod[i];
+		total += (realNow && float(REAL_HR2_HALF_MAX) > stockMax) ? float(REAL_HR2_HALF_MAX) : stockMax;
+	}
 
 	best = RoundToCeil(total);
 	return true;

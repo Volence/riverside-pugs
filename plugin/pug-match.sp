@@ -52,8 +52,22 @@ native bool Score_GetAltCurve(int curve[21], int &tankOpen, int &tankClose);
 // is held. Optional, marked in AskPluginLoad2 and feature-checked on its own,
 // read only by pug-altscore.inc.
 native bool Score_GetAltHalf2(int &walk, int &tank, int &door, int &tankDmgPts, float &mapLength, float &walkPool, float &damageShare);
+// l4dscores riverside12, health-run scoring as the real score (l4d_score_mode).
+// All optional, marked in AskPluginLoad2 and feature-checked, read only by
+// pug-realscore.inc. The effective mode for the current map, 0 stock or 1
+// health-run (latched per map):
+native int Score_GetScoreMode();
+// In mode 1, the stock score the engine computed for the held half. False in
+// stock mode or with no held half.
+native bool Score_GetStockHalf(int &score);
+// In mode 1, the live half under hr2: the parts so far, banked, the total if
+// they finish now, and the score to beat. False in stock mode.
+native bool Score_GetLiveHealthRun(int &walk, int &tank, int &door, int &banked, int &ifFinish, int &toBeat);
+// The most a survivor half on the current map can score in the effective
+// mode: round(walkPool) + 800 in mode 1, -1 in stock mode.
+native int Score_GetHalfCeiling();
 
-#define PLUGIN_VERSION "0.3.52"
+#define PLUGIN_VERSION "0.3.53"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who
@@ -482,6 +496,7 @@ int g_iRplPushRound;
 #include "pug-livepush.inc"
 // Health-run scoring, shadow only: ALT_ROUND lines and the dump's ALT lines.
 #include "pug-altscore.inc"
+#include "pug-realscore.inc"
 
 // Staging knobs. Both default to production behaviour; they exist so the plugin
 // can be exercised on a test instance without eight people in the server.
@@ -2740,7 +2755,9 @@ void EndMatchNow(const char[] why)
 	Gg_ForfeitTail(ff, sizeof(ff));
 	char ab[48];
 	LeaveAbandonTail(ab, sizeof(ab));
-	EmitPug("MATCH_END a=%d b=%d winner=%s%s%s", a, b, winner, ff, ab);
+	char sm[24];
+	RealScore_EndTail(sm, sizeof(sm));
+	EmitPug("MATCH_END a=%d b=%d winner=%s%s%s%s", a, b, winner, ff, ab, sm);
 	PugDebug("ended (%s): a=%d b=%d winner=%s", why, a, b, winner);
 
 	char teamName[96], quitter[MAX_NAME_LENGTH];
@@ -3533,6 +3550,7 @@ void ResetMatchState()
 	g_bHasBoomLanded = false;
 	g_iMapCount = 0;
 	AltScore_Reset();
+	RealScore_Reset();
 	g_iHalfScoreA = 0;
 	g_iHalfScoreB = 0;
 	g_iRound1Logical = 0;
@@ -4014,7 +4032,9 @@ public Action Timer_LiveHud(Handle timer)
 
 	char sc[96];
 	sc[0] = '\0';
-	if (GetFeatureStatus(FeatureType_Native, "Score_GetLiveScores") == FeatureStatus_Available)
+	// Mode 1 (0.3.53): the live half under hr2, never the stock numbers.
+	if (RealScore_Mode() == 1) RealScore_LiveHud(sc, sizeof(sc));
+	else if (GetFeatureStatus(FeatureType_Native, "Score_GetLiveScores") == FeatureStatus_Available)
 	{
 		int dist, bonus, alive, wiped, made, gap;
 		float mult, hbPct, pillsPct;
@@ -4918,9 +4938,12 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 
 	if (second) CaptureNextMapOrder(survPug);
 
+	// Health-run mode and its hr2 total, read now while l4dscores holds them.
+	RealScore_CaptureHalf();
 	int score = TryReadRoundScore(second);
 	if (score >= 0)
 	{
+		score = RealScore_Settle(half, score);
 		AttributeScore(survPug, score, second);
 
 		// The survivor team's own score for this half. g_iHalfScoreA/B are
@@ -4972,8 +4995,11 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
  *  redo the float rounding exactly; mapmult=unknown (and no mapbits) when the
  *  map is in no mission file or two files disagree. score= is the raw number
  *  read for this half, never the running total ROUND_END carries. rule=std
- *  names that formula; another rule (health-run scoring) gets another name
- *  and the site skips the formula check for it. One UDP datagram, not
+ *  names that formula. 0.3.53: on a health-run map (l4d_score_mode 1) it is
+ *  rule=hr2 stock=<n> instead (stock= absent when l4dscores cannot give it):
+ *  score= is the hr2 total, the parts stay the engine's stock netprops and
+ *  stock= is what they scored, and the site checks score= against the half's
+ *  ALT_ROUND instead of the formula. One UDP datagram, not
  *  match-critical: a lost one costs only the check. */
 void EmitRoundParts(int half, int score)
 {
@@ -4989,8 +5015,10 @@ void EmitRoundParts(int half, int score)
 		Format(mm, sizeof(mm), "mapmult=%.4f mapbits=%d", f + 0.00005, view_as<int>(f));
 	}
 	else strcopy(mm, sizeof(mm), "mapmult=unknown");
-	EmitPug("ROUND_PARTS map=%s half=%d score=%d comp=%d dist=%d hb=%d mult=%d %s rule=std",
-		g_sCurrentMap, half, score, comp, dist, hb, mult, mm);
+	char rule[40];
+	RealScore_PartsTail(rule, sizeof(rule));
+	EmitPug("ROUND_PARTS map=%s half=%d score=%d comp=%d dist=%d hb=%d mult=%d %s%s",
+		g_sCurrentMap, half, score, comp, dist, hb, mult, mm, rule);
 }
 
 /** One read attempt of the current half's survivor round score. Returns the
@@ -5156,6 +5184,7 @@ public Action Timer_ReadScore(Handle timer, DataPack pack)
 		return Plugin_Stop;
 	}
 
+	score = RealScore_Settle(half, score);
 	AttributeScore(survPug, score, second);
 	g_bScoreReadPending = false;
 	int mine = (survEnd[0] != '\0') ? (StrEqual(survEnd, "a") ? g_iHalfScoreA : g_iHalfScoreB) : 0;
@@ -5954,7 +5983,9 @@ void WriteDump(const char[] nonce)
 	char ab[48];
 	LeaveAbandonTail(ab, sizeof(ab));
 	AltScore_WriteDump();
-	DumpLine("END winner=%s a=%d b=%d%s%s%s", winner, a, b, ff, ab, tail);
+	char sm[24];
+	RealScore_EndTail(sm, sizeof(sm));
+	DumpLine("END winner=%s a=%d b=%d%s%s%s%s", winner, a, b, ff, ab, sm, tail);
 }
 
 /** choke_start: the smoker has stopped dragging and started choking. The
