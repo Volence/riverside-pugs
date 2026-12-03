@@ -277,11 +277,12 @@ describe('loadHistories', () => {
 
 describe('mirror roll', () => {
   const all = new Set(MIRROR_OF.values());
-  it('maps every mirror to its original, and Dead Center to Crash Center\'s mirror', () => {
+  it('maps every mirror to its original and back', () => {
     expect(familyOf('dead_air_mirror')).toBe('dead_air');
     expect(familyOf('dead_air')).toBe('dead_air');
     expect(MIRROR_OF.get('dead_air')).toBe('dead_air_mirror');
-    expect(MIRROR_OF.get('dead_center')).toBe('crash_center_mirror');
+    expect(MIRROR_OF.get('dead_center')).toBe('dead_center_mirror');
+    expect(familyOf('dead_center_mirror')).toBe('dead_center');
     expect(MIRROR_OF.get('crash_center')).toBe('crash_center_mirror');
   });
   it('rolls under the chance, and never for a campaign with no runnable mirror', () => {

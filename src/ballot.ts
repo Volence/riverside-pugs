@@ -76,13 +76,10 @@ export function familyOf(slug: string): string {
   return MIRROR_CAMPAIGNS[slug]?.original ?? slug;
 }
 
-/** Original -> its mirror. Dead Center has no mirror of its own: Crash
- *  Center's (Dead Center's chapters 1-3 with Crash Course's Alleys) stands in
- *  for it (owner, 2026-12-02). */
-export const MIRROR_OF: ReadonlyMap<string, string> = new Map([
-  ...Object.entries(MIRROR_CAMPAIGNS).map(([slug, c]) => [c.original, slug] as [string, string]),
-  ['dead_center', 'crash_center_mirror'],
-]);
+/** Original -> its mirror. */
+export const MIRROR_OF: ReadonlyMap<string, string> = new Map(
+  Object.entries(MIRROR_CAMPAIGNS).map(([slug, c]) => [c.original, slug] as [string, string]),
+);
 
 /** The mirror roll chance, 0-100; 25 unless set. */
 export function mirrorRollPct(db: DB): number {

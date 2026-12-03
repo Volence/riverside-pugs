@@ -55,9 +55,18 @@ export const MIRROR_CAMPAIGNS: Record<string, { name: string; original: string; 
     name: 'Tsevrah Doolb', original: 'blood_harvest',
     maps: ['l4d_vs_mfarm01_hilltop', 'l4d_vs_mfarm02_traintunnel', 'l4d_vs_mfarm03_bridge', 'l4d_vs_mfarm04_barn', 'l4d_vs_farm05_cornfield'],
   },
+  // Dead Center flipped (owner, 2026-12-02): the same flipped maps as Crash
+  // Center's mirror below, whose garage mission chains them in game; the site
+  // stops it after Mall just as it stops Dead Center. Listed before Crash
+  // Center's so the flipped maps keep resolving to Crash Center's mirror (a
+  // later entry wins in MIRROR_BY_MAP), as they did before this entry.
+  dead_center_mirror: {
+    name: 'Retnec Daed', original: 'dead_center',
+    maps: ['mc1m1_hotel', 'mc1m2_streets', 'mc1m3_mall', 'c1m4_atrium'],
+  },
   // The garage mission: Dead Center's first three chapters and Crash Course's
-  // Alleys, so it mirrors Crash Center. There is no separate Dead Center
-  // mirror (a map can belong to one mission only). The site title is Crash
+  // Alleys, so it mirrors Crash Center. A map can belong to one mission
+  // only, so Dead Center's mirror above has no mission of its own. The site title is Crash
   // Center backwards (owner 11-03); the mission file inside the pack still
   // says Retnec Daed until the next map-pack update.
   crash_center_mirror: {
