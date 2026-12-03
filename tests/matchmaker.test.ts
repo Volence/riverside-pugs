@@ -111,6 +111,21 @@ describe('Matchmaker', () => {
     expect(st.match?.teamA).toHaveLength(4);
   });
 
+  it('a new queue PUG takes the health-run scoring setting at creation (std by default)', () => {
+    fillQueue();
+    for (const id of IDS) mm.ready(id);
+    for (const id of IDS) mm.vote(id, 'dead_air');
+    expect(db.prepare('SELECT scoring_rule, scoring_seen FROM matches').get()).toEqual({ scoring_rule: 'std', scoring_seen: null });
+  });
+
+  it('with the setting on, a new queue PUG is created for health-run scoring', () => {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'all_pugs')").run();
+    fillQueue();
+    for (const id of IDS) mm.ready(id);
+    for (const id of IDS) mm.vote(id, 'dead_air');
+    expect(db.prepare('SELECT scoring_rule FROM matches').get()).toEqual({ scoring_rule: 'hr2' });
+  });
+
   it('broadcasts refresh again once setup settles, so browsers see the match go live', async () => {
     fillQueue();
     for (const id of IDS) mm.ready(id);

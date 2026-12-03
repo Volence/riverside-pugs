@@ -261,6 +261,32 @@ describe('score check at the call sites', () => {
     } finally { stop(); }
   });
 
+  it('completeMatch stores the dump END scoring= and alerts when it is not the rule; none sent leaves it null', () => {
+    const run = (scoring: Dump['scoring'], rule: string) => {
+      db = openDb(':memory:');
+      const id = seedLive();
+      db.prepare('UPDATE matches SET scoring_rule = ? WHERE id = ?').run(rule, id);
+      playHalf(M1, 1, 'a', 100, A);
+      playHalf(M1, 2, 'b', 150, B);
+      recordMapResult(db, TOKEN, M1, 100, 150);
+      const dump: Dump = {
+        matchId: id, maps: [{ map: M1, a: 100, b: 150 }],
+        players: [...A, ...B].map((steamid, i) => ({ steamid, team: i < 4 ? 'a' : 'b', sidmg: 0, sikill: 0, ck: 0, ff: 0, rev: 0 })),
+        skillDetect: false, skills: [], winner: 'b', totalA: 100, totalB: 150, scoring,
+      };
+      const { events, stop } = collect();
+      try {
+        expect(completeMatch(db, id, dump)).toBe(true);
+        return { seen: (db.prepare('SELECT scoring_seen FROM matches WHERE id = ?').get(id) as { scoring_seen: string | null }).scoring_seen, events };
+      } finally { stop(); }
+    };
+    expect(run(undefined, 'std')).toEqual({ seen: null, events: [] });
+    expect(run('std', 'std')).toEqual({ seen: 'std', events: [] });
+    const bad = run('mixed', 'hr2');
+    expect(bad.seen).toBe('mixed');
+    expect(bad.events.map((e) => (e as { text: string }).text).filter((t) => t.includes('some maps with health-run scoring'))).toHaveLength(1);
+  });
+
   it('completeMatch: a dump disagreeing with MAP_RESULT is raised, and missing data is one notice', () => {
     const id = seedLive();
     const { events, stop } = collect();
