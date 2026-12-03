@@ -1,6 +1,7 @@
 // Admin report for health-run scoring in shadow mode: each match's alt score
 // beside its real one, and per-map walking (to tune walk multipliers under
 // hr1, by map length under hr2). Read only; nothing here writes a table.
+import { completedPug } from './matchKinds.js';
 import type { DB } from './db.js';
 import {
   ALT_RULE, compareMatch, recalcHr2FromHr1, halfParts, halfPartsHr2, HR1, HR2_RULE, walkPoolHr2, type AltRaw,
@@ -610,7 +611,7 @@ export function latestReportedLengths(db: DB, maps: readonly string[] | null = n
      FROM match_round_alt a
      JOIN matches m ON m.id = a.match_id
      JOIN match_maps mm ON mm.match_id = a.match_id AND mm.ordinal = a.ordinal
-     WHERE a.rule = ? AND a.map_len > 0 AND m.state = 'completed' AND m.voided_at IS NULL
+     WHERE a.rule = ? AND a.map_len > 0 AND ${completedPug('m')} AND m.voided_at IS NULL
      ORDER BY a.match_id DESC
      LIMIT ?`,
   ).iterate(HR2_RULE, LATEST_LENGTH_ROWS) as IterableIterator<{ map: string; mapLen: number }>;
