@@ -244,14 +244,35 @@ describe('hr2', () => {
 });
 
 describe('altMapLength', () => {
-  it('has the 44 stock lengths and reads a mirror as its original', () => {
-    expect(Object.keys(ALT_MAP_LENGTHS)).toHaveLength(44);
+  it('is the live servers\' lengths, a missing mirror falling back to its original', () => {
+    expect(Object.keys(ALT_MAP_LENGTHS)).toHaveLength(104);
     expect(altMapLength('l4d_vs_airport03_garage')).toBe(25983);
     expect(altMapLength('L4D_VS_AIRPORT01_GREENHOUSE')).toBe(10362);
-    expect(altMapLength('l4d_vs_mairport03_garage')).toBe(25983);
-    expect(altMapLength('c2m3_coaster')).toBe(34412.1);
+    // Corrected from the September table.
+    expect(altMapLength('l4d_vs_hospital01_apartment')).toBe(14148);
+    expect(altMapLength('l4d_vs_farm04_barn')).toBe(16414);
+    expect(altMapLength('l4d_vs_smalltown03_ranchhouse')).toBe(19567);
+    expect(altMapLength('l4d_vs_hospital02_subway')).toBe(20355);
+    // Mirrors with their own navs have their own readings.
+    expect(altMapLength('l4d_vs_mfarm04_barn')).toBe(16774);
+    expect(altMapLength('mc4m1_milltown_a')).toBe(17842);
+    // A mirror not seen live takes its original's.
+    expect(altMapLength('l4d_vs_mhospital05_rooftop')).toBe(6227);
+    // Not seen live: kept from the September table.
+    expect(altMapLength('c1m1_hotel')).toBe(16991.6);
+    expect(altMapLength('c2m3_coaster')).toBe(34412);
     expect(altMapLength('l4d_vs_madeup01')).toBeNull();
     expect(altMapLength('')).toBeNull();
+  });
+
+  it('traintunnel: 19240 for a match that ended before the 2026-11-29 nav change, 20568 from then', () => {
+    expect(altMapLength('l4d_vs_farm02_traintunnel')).toBe(20568);
+    expect(altMapLength('l4d_vs_farm02_traintunnel', '2026-11-28 23:59:59')).toBe(19240);
+    expect(altMapLength('l4d_vs_farm02_traintunnel', '2026-11-29 00:00:00')).toBe(20568);
+    expect(altMapLength('l4d_vs_farm02_traintunnel', null)).toBe(20568);
+    // The mirror has its own nav and reading, not dated.
+    expect(altMapLength('l4d_vs_mfarm02_traintunnel', '2026-11-01 00:00:00')).toBe(19238);
+    expect(altMapLength('l4d_vs_airport03_garage', '2026-11-01 00:00:00')).toBe(25983);
   });
 });
 

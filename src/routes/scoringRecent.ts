@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { DB } from '../db.js';
 import { completedPug } from '../matchKinds.js';
 import { viewerFor, visibleMatchesSql } from '../matchVisibility.js';
-import { publicHealthRuns } from '../altScoringReport.js';
+import { latestReportedLengths, publicHealthRuns } from '../altScoringReport.js';
+import { STOCK_VERSUS_MAPS } from '../altMapLengthTable.js';
 
 export interface ScoringRecentMatch {
   id: number;
@@ -28,7 +29,22 @@ const CANDIDATES = 40;
 const CACHE_MS = 60_000;
 const CACHE_EMPTY_MS = 10_000;
 
-const cache = new WeakMap<DB, { until: number; matches: ScoringRecentMatch[] }>();
+const cache = new WeakMap<DB, { until: number; body: ScoringRecentBody }>();
+
+export interface ScoringRecentBody {
+  matches: ScoringRecentMatch[];
+  /** The servers' latest reported length per stock map, where one exists; the
+   *  page shows its built-in length for a map left out. */
+  lengths: Record<string, number>;
+}
+
+const STOCK_MAP_NAMES = STOCK_VERSUS_MAPS.flatMap((c) => c.maps);
+
+/** The 16 stock maps' latest server-reported lengths (bounded and indexed:
+ *  latestReportedLengths stops once all 16 are found). */
+export function stockLengths(db: DB): Record<string, number> {
+  return Object.fromEntries(latestReportedLengths(db, STOCK_MAP_NAMES));
+}
 
 /** The newest completed, unvoided, unforfeited ranked PUGs any visitor may
  *  see (the public match list's own predicate, for a signed-out viewer) whose
@@ -59,17 +75,24 @@ export function scoringRecent(db: DB): ScoringRecentMatch[] {
 /** Public: the recent matches table on /scoring. */
 export async function scoringRecentRoutes(app: FastifyInstance, opts: { db: DB }): Promise<void> {
   const { db } = opts;
-  app.get('/api/scoring/recent', async (req) => {
+  app.get('/api/scoring/recent', async (req): Promise<ScoringRecentBody> => {
     const hit = cache.get(db);
-    if (hit && Date.now() < hit.until) return { matches: hit.matches };
+    if (hit && Date.now() < hit.until) return hit.body;
+    // Each half fails alone: an empty list or no lengths, never a broken page.
     let matches: ScoringRecentMatch[] = [];
+    let lengths: Record<string, number> = {};
     try {
       matches = scoringRecent(db);
     } catch (err) {
-      // A test feature: an empty list, never a broken page.
       req.log.warn({ err }, 'scoring recent failed');
     }
-    cache.set(db, { until: Date.now() + (matches.length > 0 ? CACHE_MS : CACHE_EMPTY_MS), matches });
-    return { matches };
+    try {
+      lengths = stockLengths(db);
+    } catch (err) {
+      req.log.warn({ err }, 'scoring lengths failed');
+    }
+    const body = { matches, lengths };
+    cache.set(db, { until: Date.now() + (matches.length > 0 ? CACHE_MS : CACHE_EMPTY_MS), body });
+    return body;
   });
 }

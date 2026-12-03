@@ -9,6 +9,7 @@ vi.mock('../api', async (importOriginal) => {
   return { ...actual, api: { ...actual.api, ...mockApi } };
 });
 const { Scoring, STOCK_MAP_LENGTHS, walkingPoints } = await import('./Scoring');
+const { ALT_MAP_LENGTHS } = await import('../../../src/altMapLengthTable');
 
 afterEach(() => {
   cleanup();
@@ -46,10 +47,27 @@ describe('Scoring (health-run scoring explainer)', () => {
     expect(container.querySelector('#maps')!.textContent).toContain('capped at 1,100 walking points');
   });
 
+  it('shows every stock map at its built-in length (the table the server recalculates with) when the servers report none', () => {
+    const { container } = render(<Scoring />);
+    const shown = [...container.querySelectorAll('#maps tbody tr')].map((r) => [...r.querySelectorAll('td')].slice(1).map((td) => td.textContent));
+    // Walking points by hand, from the live servers' lengths on 2026-12-02.
+    expect(shown.map(([, pts]) => Number(pts))).toEqual([
+      394, 829, 987, 906, // Dead Air
+      613, 574, 744, 912, // Death Toll
+      538, 773, 690, 832, // No Mercy
+      536, 782, 677, 624, // Blood Harvest
+    ]);
+    const all = STOCK_MAP_LENGTHS.flatMap((c) => c.maps);
+    for (const [i, [map, length]] of all.entries()) {
+      expect(length).toBe(ALT_MAP_LENGTHS[map]);
+      expect(shown[i]).toEqual([Math.round(length).toLocaleString('en-US'), String(Math.round(38 * length / 1000))]);
+    }
+  });
+
   it('keeps the worked examples right', () => {
     const { container } = render(<Scoring />);
     const points = container.querySelector('#points')!.textContent!;
-    expect(points).toContain('Dead Air 3 has 987 walking points');
+    expect(points).toContain('on a map with 987 walking points');
     expect(points).toContain('the team earns 494');
     expect(points).toContain('At half health, 247');
     expect(points).toContain('at 40% health that is 80');
@@ -111,6 +129,34 @@ describe('Scoring: recent matches under this scoring', () => {
     mockApi.scoringRecent.mockResolvedValue({ matches: [] });
     const { container } = render(<Scoring />);
     await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
+  });
+
+  const pointsOf = (container: Element, label: string) => {
+    const row = [...container.querySelectorAll('#maps tbody tr')].find((r) => r.querySelector('td')!.textContent!.startsWith(label))!;
+    return [...row.querySelectorAll('td')].slice(1).map((td) => td.textContent);
+  };
+
+  it('shows the servers\' latest reported length for a map in place of the built-in one, and only that map', async () => {
+    // Dead Air 4 made longer by a stripper blocker.
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], lengths: { l4d_vs_airport04_terminal: 25000 } });
+    const { container } = render(<Scoring />);
+    expect(pointsOf(container, 'Dead Air 4')).toEqual(['23,851', '906']);
+    await waitFor(() => expect(pointsOf(container, 'Dead Air 4')).toEqual(['25,000', '950']));
+    expect(pointsOf(container, 'Dead Air 3')).toEqual(['25,983', '987']);
+    // The worked examples are an illustration and do not move.
+    expect(container.querySelector('#example')!.textContent).toContain('A map with 987 walking points.');
+  });
+
+  it('keeps the built-in lengths with no lengths field, or when the load fails', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [] });
+    const a = render(<Scoring />);
+    await waitFor(() => expect(a.container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
+    expect(pointsOf(a.container, 'Dead Air 4')).toEqual(['23,851', '906']);
+    a.unmount();
+    mockApi.scoringRecent.mockRejectedValue(new Error('boom'));
+    const b = render(<Scoring />);
+    await waitFor(() => expect(b.container.querySelector('#recent')!.textContent).toContain('Could not load'));
+    expect(pointsOf(b.container, 'No Mercy 1')).toEqual(['14,148', '538']);
   });
 
   it('a failed load shows only in that section; the rest of the page still renders', async () => {

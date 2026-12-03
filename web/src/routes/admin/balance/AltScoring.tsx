@@ -260,6 +260,7 @@ function HalvesHr2({ m }: { m: AltReportMatchHr2 }) {
                 <td class="num">
                   {dash(h.total)}
                   {h.mismatch && <span class="error"> mismatch</span>}
+                  {h.lengthDiffers && <span class="error"> length changed</span>}
                   {h.recalculated === true && <span class="muted"> recalculated</span>}
                   {h.recalculated === null && <span class="muted"> map length unknown</span>}
                 </td>
@@ -349,6 +350,14 @@ function Hr2Report({ onShowHr1 }: { onShowHr1: () => void }) {
             ? '1 half has a stored score that does not match its own breakdown or map length.'
             : `${summary.mismatchedHalves} halves have a stored score that does not match their own breakdown or map length.`}{' '}
           That points at a bug in the game server's scoring, not in the match.
+        </p>
+      )}
+      {summary.lengthDiffersHalves > 0 && (
+        <p class="error" data-testid="alt-lendiff">
+          {summary.lengthDiffersHalves === 1
+            ? '1 half was played on a map whose length has changed from the site\'s table (more than 3%).'
+            : `${summary.lengthDiffersHalves} halves were played on maps whose length has changed from the site's table (more than 3%).`}{' '}
+          That usually means a stripper change. Refresh the table in src/altMapLengths.ts so old matches recalculate right.
         </p>
       )}
 

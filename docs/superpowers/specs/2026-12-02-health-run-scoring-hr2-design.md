@@ -220,14 +220,14 @@ the claims):
 >
 > 1. *Walking.* Every 1,000 units of map is worth 38 points, the same on every map, so a longer map has more
 >    walking points. Each survivor earns for the ground they cover themselves, at the health they have when they
->    cover it. Dead Air 3 has 987 walking points: walk half of it at full health and the team earns 494; at half
+>    cover it. On a map with 987 walking points, walk half of it at full health and the team earns 494; at half
 >    health, 247. Walking is paused while a tank is alive and paid once it is gone.
 > 2. *Tank.* 300 points on every map. 100 for the damage you do to it: kill it for all 100, wipe with it at a
 >    quarter health for 75. 200 more for your team's health when it dies: at 40% health that is 80.
 > 3. *Saferoom.* 500 points. Each survivor inside banks up to 125, by their health. Four inside at 30% health
 >    is 150.
 >
-> **One half, start to finish** (Dead Air 3, 987 walking points): the team reaches the tank 40% of the way in at
+> **One half, start to finish** (a map with 987 walking points): the team reaches the tank 40% of the way in at
 > 90% health (355), kills it and comes out at 45% (100 + 90 = 190), covers the rest at about 40% (237), and three
 > survivors make the saferoom at 35% (131). Total 913.
 >
@@ -240,9 +240,11 @@ the claims):
 > real score. Tell us what you think in the feedback thread on Discord.
 
 Worked numbers, for the builder to keep right: the page table is `round(38 x length / 1000)` per map, the same
-formula the plugin and site use, from the stock lengths in the deploy repo
-(`tools/boss-realflow-test/maxflow-final.txt`). Dead Air 1 is 10,362 units = 394. Dead Air 3 is 25,983 units =
-987. (The 2026-12-02 analysis scaled by the 16-map average and showed 988; the rule is exactly 38 per 1000.)
+formula the plugin and site use, from the site's map length table (see "Map lengths (as built)"), with the
+servers' latest reported length in place of a map's table value where there is one. Dead Air 1 is 10,362 units =
+394. Dead Air 3 is 25,983 units = 987. (The 2026-12-02 analysis scaled by the 16-map average and showed 988; the
+rule is exactly 38 per 1000.) The worked examples are an illustration on "a map with 987 walking points", fixed
+text, so they stay true whatever a real map's length becomes.
 
 ### Recalculated hr2 for hr1-era matches (as built)
 
@@ -251,8 +253,9 @@ tank damage share. The site works hr2 out for them on the fly (`recalcHr2FromHr1
 written and the schema is unchanged. They are called "recalculated", not estimated: every part is computed from
 recorded data.
 
-- Map length: `src/altMapLengths.ts`, the 44 lengths from the deploy repo's
-  `tools/boss-realflow-test/maxflow-final.txt`; a mirror (`l4d_vs_mX`) uses its original's length. A map not in
+- Map length: `altMapLength` in `src/altMapLengths.ts` over the table in `src/altMapLengthTable.ts` (see "Map
+  lengths (as built)"), at the length the map had when the match ended; a mirror (`l4d_vs_mX`) not in the table
+  uses its original's length. A map not in
   the table cannot be recalculated: its half has null parts (`recalculated: null`) and the match is incomplete. It
   never falls back to 700.
 - Walking and door: `halfPartsHr2` on the raw components and that length, exactly as for an hr2 row.
@@ -274,6 +277,40 @@ recorded data.
   (a lost ROUND_STAT datagram; the dump does not carry the stat), is unavailable like an unknown length, not 0; a
   half with some rows uses them as they are. "Paid" stays hr1's stored tank above 0, so a tank paid at near-zero
   health that rounded to 0 falls back to the damage stats.
+
+### Map lengths (as built)
+
+The server-sent length (`len=` on an hr2 line) is authoritative for a new match. The site's table
+(`src/altMapLengthTable.ts`, shared by the server and the /scoring page) serves recalculation of hr1-era halves,
+the admin check below and the public page's fallback.
+
+- Source: the live servers' `[realflow] <map> maxflow N` log lines, collected from all five servers on 2026-12-02
+  (470 readings; the modal reading per map, 93 maps). Mirrors and L4D2 ports have their own navs and their own
+  readings. 11 maps never seen live keep the September `tools/boss-realflow-test/maxflow-final.txt` value.
+  Refresh: grep the servers' logs for `[realflow]`, take each map's most common maxflow, regenerate the table, and
+  add a dated entry for any map whose nav changed.
+- Stale-table finding: the September table was off on five stock maps. The live readings agree across servers but
+  differ from it on No Mercy 1 (14,148, table 12,266), Blood Harvest 4 (16,414, table 13,862), Death Toll 3
+  (19,567, table 19,705), No Mercy 2 (20,355, table 20,227) and Blood Harvest 2. The owner's explanation: stripper
+  configs add blockers that force longer paths, and they change from time to time.
+- Boot-to-boot noise: the same nav's max flow varies about 1% from server boot to boot (2026-11-29, farm02:
+  19,240.8 vs 19,407.5 on one nav, 20,428.5 vs 20,553.5 on another). The two halves of one map still carry exactly
+  the same length (the plugin caches one reading per map load), and that check stays exact.
+- Blood Harvest 2 (`l4d_vs_farm02_traintunnel`) changed length with a nav change on 2026-11-29: 19,240 before,
+  20,568 since. `ALT_MAP_LENGTH_BEFORE` carries `{ before: '2026-11-29', length: 19240 }`, used when the match
+  ended (UTC) before that date. Its mirror has its own nav and reading and is not dated.
+- Live lengths: `latestReportedLengths` (`src/altScoringReport.ts`) gives each map the most recent `map_len` above
+  0 from an hr2 row of a completed, unvoided match. It walks the index `idx_match_round_alt_rule (rule, match_id)`
+  newest first, joining matches and match_maps by primary key, at most 5,000 rows (stopping early once all the
+  asked-for maps are found). `GET /api/scoring/recent` carries it for the 16 stock maps as `lengths` (same
+  cache); the /scoring page shows that length and its points in place of the table's for those maps, and the
+  table's exactly as before with no reported length or a failed load. The admin per-map table uses it too when the
+  map has one, else the length most of its halves carry.
+- Admin flag: a server-computed half whose sent length differs from the table's (at the match's date) by more than
+  3% is `lengthDiffers`, counted as `summary.lengthDiffersHalves` and marked "length changed" on the admin page,
+  which says the map's length has changed from the site's table (usually a stripper change) and the table should
+  be refreshed for recalculating old matches. 3%, not 1%, because of the boot-to-boot noise above. A map not in the
+  table is never flagged. Separate from `mismatch`, which is about the server's own arithmetic.
 
 ### Public match view (as built)
 
@@ -303,7 +340,8 @@ saferoom, total and survivors in. A half with no length shows dashes and the tot
 `GET /api/scoring/recent` (`src/routes/scoringRecent.ts`, public) returns the 10 newest matches that are completed,
 unvoided, unforfeited ranked PUGs, visible to a signed-out viewer (`visibleMatchesSql` for an anonymous viewer, the public match
 list's predicate, so the list is the same for everyone), and whose every half has a test score:
-`{ matches: [{ id, endedAt, campaign, realA, realB, testA, testB, otherAhead }] }`. It looks at the 40 newest
+`{ matches: [{ id, endedAt, campaign, realA, realB, testA, testB, otherAhead }], lengths: { <map>: <units> } }`
+(`lengths`: see "Map lengths (as built)"). It looks at the 40 newest
 candidates at most, reading their rows in one keyed lookup per table, and is cached for 60 seconds (an empty or
 failed list for 10). The match page and this list read by match id only (primary key searches), so their cost does
 not grow with the number of matches stored. The /scoring page shows them after "See it in game" as "Recent

@@ -66,6 +66,8 @@ const SUGGEST_MIN_HALVES = 100;
 interface AltRow extends AltRaw {
   matchId: number;
   rule: string;
+  /** The match's ended_at, for a map whose length changed over time. */
+  endedAt: string | null;
   ordinal: number;
   half: number;
   survTeam: 'a' | 'b';
@@ -185,7 +187,8 @@ const ALT_ROW_SELECT = `SELECT a.match_id AS matchId, a.ordinal, a.half, a.rule,
               (SELECT mm.map FROM match_maps mm WHERE mm.match_id = a.match_id AND mm.ordinal = a.ordinal),
               (SELECT ml.map FROM match_live_maps ml WHERE ml.match_id = a.match_id AND ml.ordinal = a.ordinal LIMIT 1),
               '') AS map,
-            r.score AS real
+            r.score AS real,
+            (SELECT me.ended_at FROM matches me WHERE me.id = a.match_id) AS endedAt
      FROM match_round_alt a
      LEFT JOIN match_rounds r ON r.match_id = a.match_id AND r.ordinal = a.ordinal AND r.half = a.half`;
 
@@ -321,6 +324,11 @@ export interface AltReportHalfHr2 {
    *  the map's two halves carry different lengths. A part whose input was not
    *  sent is not checked. Always false for a recalculated half. */
   mismatch: boolean;
+  /** Stored hr2 rows only: the length the server sent differs from the site
+   *  table's (src/altMapLengthTable.ts) by more than 3%: the map changed
+   *  (usually stripper blockers) and the table wants refreshing for
+   *  recalculation. False for a map not in the table. */
+  lengthDiffers: boolean;
   curve: number[] | null;
   tankOpen: number | null;
   tankClose: number | null;
@@ -357,8 +365,9 @@ export interface AltMapRowHr2 {
   halves: number;
   /** How many of those halves are recalculated from hr1 rows. */
   recalculatedHalves: number;
-  /** The length most halves of the map carry (stored, or from the table for
-   *  a recalculated half); null when none is known. */
+  /** The servers' latest reported length for the map (latestReportedLengths),
+   *  else the length most of its halves carry (stored, or from the table for a
+   *  recalculated half); null when none is known. */
   mapLen: number | null;
   /** The walking pool for that length; null with no length. */
   walkPool: number | null;
@@ -382,7 +391,12 @@ export interface AltReportHr2 {
    *  complete counted matches, except matchesWithData and mismatchedHalves
    *  (every match). `recalculated` is the same counts over matches with any
    *  recalculated half, kept apart so the two are never mixed into one number. */
-  summary: AltSummaryCounts & { mismatchedHalves: number; recalculated: AltSummaryCounts };
+  summary: AltSummaryCounts & {
+    mismatchedHalves: number;
+    /** Server-computed halves whose sent length is more than 3% off the site table. */
+    lengthDiffersHalves: number;
+    recalculated: AltSummaryCounts;
+  };
   /** Counted halves, stored and recalculated, per map. */
   maps: AltMapRowHr2[];
   matches: AltReportMatchHr2[];
@@ -416,11 +430,12 @@ function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>):
       tankDmgPts: r.tankDmgPts, tankHealthPts: r.tankDmgPts === null ? null : r.tank - r.tankDmgPts,
       damageShare: r.tankDmg, mapLen: r.mapLen, walkPool: r.walkPool,
       hr1Total: halfParts(rawOf(r), r.walkMult, r.doorMult, HR1).total, mismatch: isMismatchHr2(r, lenSplit),
+      lengthDiffers: lengthDiffers(r),
     });
   }
   for (const r of old) {
     if (have.has(key(r))) continue;
-    const mapLen = r.map ? altMapLength(r.map) : null;
+    const mapLen = r.map ? altMapLength(r.map, r.endedAt) : null;
     // No tank_damage rows at all is a lost ROUND_STAT datagram (the stat is never filled from the dump),
     // so null: unknown, never 0.
     const e = recalcHr2FromHr1(rawOf(r), mapLen, r.tank, r.tanks, dmg.get(key(r)) ?? null);
@@ -428,7 +443,7 @@ function hr2HalvesFrom(real: AltRow[], old: AltRow[], dmg: Map<string, number>):
       ...halfBase(r), row: r, recalculated: e === null ? null : true,
       walk: e?.walk ?? null, tank: e?.tank ?? null, door: e?.door ?? null, total: e?.total ?? null,
       tankDmgPts: e?.tankDmg ?? null, tankHealthPts: e?.tankHealth ?? null, damageShare: e?.damageShare ?? null,
-      mapLen, walkPool: e?.walkPool ?? null, hr1Total: r.walk + r.tank + r.door, mismatch: false,
+      mapLen, walkPool: e?.walkPool ?? null, hr1Total: r.walk + r.tank + r.door, mismatch: false, lengthDiffers: false,
     });
   }
   for (const list of out.values()) list.sort((x, y) => x.ordinal - y.ordinal || x.half - y.half);
@@ -519,6 +534,7 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   const realSum = zero();
   const recalcSum = zero();
   let mismatchedHalves = 0;
+  let lengthDiffersHalves = 0;
   const countedHalves: Hr2Half[] = [];
   const matches: AltReportMatchHr2[] = [];
   for (const m of matchRows) {
@@ -527,6 +543,7 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
     const sum = s.recalculated ? recalcSum : realSum;
     sum.matchesWithData++;
     mismatchedHalves += halves.filter((h) => h.mismatch).length;
+    lengthDiffersHalves += halves.filter((h) => h.lengthDiffers).length;
     if (s.counted) {
       sum.complete++;
       if (s.differs) sum.differentWinner++;
@@ -551,8 +568,8 @@ export function buildAltReportHr2(db: DB, opts: { limit?: number } = {}): AltRep
   };
   return {
     rule: 'hr2',
-    summary: { ...finish(realSum), mismatchedHalves, recalculated: finish(recalcSum) },
-    maps: mapTableHr2(countedHalves),
+    summary: { ...finish(realSum), mismatchedHalves, lengthDiffersHalves, recalculated: finish(recalcSum) },
+    maps: mapTableHr2(countedHalves, latestReportedLengths(db)),
     matches,
   };
 }
@@ -576,6 +593,49 @@ function splitLengths(rows: AltRow[]): Set<string> {
 /** The stored hr2 parts against halfPartsHr2 on the same raw, length and
  *  damage share. Walking is checked only with a length and the tank only with
  *  a share, since without them the rule cannot be recomputed. */
+/** At most this many hr2 rows are read looking for each map's latest length. */
+const LATEST_LENGTH_ROWS = 5000;
+
+/**
+ * The most recent length the servers reported (an hr2 row with map_len > 0 of
+ * a completed, unvoided match) for each map, newest match first. With `maps`,
+ * only those, stopping once all are found. Bounded: walks the (rule, match_id)
+ * index backwards over at most LATEST_LENGTH_ROWS rows, joining matches and
+ * match_maps by primary key. Stripper blockers change a map's real length
+ * from time to time, so this follows the servers where the checked-in table
+ * (src/altMapLengthTable.ts) cannot.
+ */
+export function latestReportedLengths(db: DB, maps: readonly string[] | null = null): Map<string, number> {
+  const want = maps === null ? null : new Set(maps.map((m) => m.toLowerCase()));
+  const out = new Map<string, number>();
+  const rows = db.prepare(
+    `SELECT LOWER(mm.map) AS map, a.map_len AS mapLen
+     FROM match_round_alt a
+     JOIN matches m ON m.id = a.match_id
+     JOIN match_maps mm ON mm.match_id = a.match_id AND mm.ordinal = a.ordinal
+     WHERE a.rule = ? AND a.map_len > 0 AND m.state = 'completed' AND m.voided_at IS NULL
+     ORDER BY a.match_id DESC
+     LIMIT ?`,
+  ).iterate(HR2_RULE, LATEST_LENGTH_ROWS) as IterableIterator<{ map: string; mapLen: number }>;
+  for (const r of rows) {
+    if (out.has(r.map) || (want !== null && !want.has(r.map))) continue;
+    out.set(r.map, r.mapLen);
+    if (want !== null && out.size === want.size) break;
+  }
+  return out;
+}
+
+/** More than 3% apart: the map's length has changed (usually a stripper
+ *  change). Not 1%: the same nav's max flow varies about 1% from server boot
+ *  to boot (farm02 2026-11-29: 19240.8 vs 19407.5, 20428.5 vs 20553.5). */
+const LENGTH_SLACK = 0.03;
+
+function lengthDiffers(h: AltRow): boolean {
+  if (h.mapLen === null || !h.map) return false;
+  const table = altMapLength(h.map, h.endedAt);
+  return table !== null && Math.abs(h.mapLen - table) > table * LENGTH_SLACK;
+}
+
 function isMismatchHr2(h: AltRow, lenSplit: Set<string>): boolean {
   if (lenSplit.has(`${h.matchId}:${h.ordinal}`)) return true;
   const p = halfPartsHr2(rawOf(h), h.mapLen, h.tankDmg);
@@ -592,7 +652,7 @@ function isMismatchHr2(h: AltRow, lenSplit: Set<string>): boolean {
 
 /** Per named map over counted halves: its length and walking pool, the
  *  average walk and half total, and how often a survivor made it in. */
-function mapTableHr2(rows: Hr2Half[]): AltMapRowHr2[] {
+function mapTableHr2(rows: Hr2Half[], latest: Map<string, number>): AltMapRowHr2[] {
   const perMap = new Map<string, { halves: number; est: number; walk: number; total: number; made: number; lens: Map<number, number> }>();
   for (const h of rows) {
     if (!h.map || h.total === null) continue;
@@ -607,12 +667,15 @@ function mapTableHr2(rows: Hr2Half[]): AltMapRowHr2[] {
   }
   return [...perMap.entries()]
     .map(([map, m]) => {
-      // The length most halves carry (the larger on a tie), so one odd
-      // reading cannot move the row.
-      let mapLen: number | null = null;
+      // The servers' latest reported length when there is one (it follows
+      // stripper changes), else the length most halves carry (the larger on a
+      // tie), so one odd reading cannot move the row.
+      let mapLen: number | null = latest.get(map.toLowerCase()) ?? null;
       let best = 0;
-      for (const [len, n] of m.lens) {
-        if (n > best || (n === best && mapLen !== null && len > mapLen)) { mapLen = len; best = n; }
+      if (mapLen === null) {
+        for (const [len, n] of m.lens) {
+          if (n > best || (n === best && mapLen !== null && len > mapLen)) { mapLen = len; best = n; }
+        }
       }
       return {
         map, halves: m.halves, recalculatedHalves: m.est, mapLen, walkPool: mapLen === null ? null : walkPoolHr2(mapLen),

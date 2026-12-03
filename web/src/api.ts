@@ -1685,6 +1685,8 @@ export interface AltReportHalfHr2 {
   tankBy: string | null;
   survivorsIn: number;
   mismatch: boolean;
+  /** The server-sent length is more than 3% off the site table's. */
+  lengthDiffers: boolean;
   curve: number[] | null;
   tankOpen: number | null;
   tankClose: number | null;
@@ -1718,7 +1720,7 @@ export interface AltSummaryCounts {
 export interface AltReportHr2 {
   rule: 'hr2';
   /** Server-computed matches; `recalculated` the same counts over matches recalculated from hr1 data. */
-  summary: AltSummaryCounts & { mismatchedHalves: number; recalculated: AltSummaryCounts };
+  summary: AltSummaryCounts & { mismatchedHalves: number; lengthDiffersHalves: number; recalculated: AltSummaryCounts };
   maps: { map: string; halves: number; recalculatedHalves: number; mapLen: number | null; walkPool: number | null; avgWalk: number; avgTotal: number; makeRate: number }[];
   matches: AltReportMatchHr2[];
 }
@@ -3921,7 +3923,8 @@ export const api = {
     get<{ entries: TimelineEntry[]; demo?: DemoSync | null }>(`/api/replays/timeline/${matchId}/${ordinal}/${half}`, signal),
   map: (map: string, signal?: AbortSignal) =>
     get<MapDetail>(`/api/maps/${encodeURIComponent(map)}`, signal),
-  scoringRecent: (signal?: AbortSignal) => get<{ matches: ScoringRecentMatch[] }>('/api/scoring/recent', signal),
+  scoringRecent: (signal?: AbortSignal) =>
+    get<{ matches: ScoringRecentMatch[]; lengths?: Record<string, number> }>('/api/scoring/recent', signal),
   match: (id: string, signal?: AbortSignal) =>
     get<MatchApiResult>(`/api/matches/${encodeURIComponent(id)}`, signal),
   endorseState: (matchId: number, signal?: AbortSignal) =>

@@ -4,6 +4,7 @@ import { Empty, Panel } from '../components/bits';
 import { PageHeader } from '../components/PageHeader';
 import { DocLayout, type DocSection } from '../components/DocLayout';
 import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
+import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../src/altMapLengthTable';
 
 /** Health-run scoring pays this many walking points per 1,000 units of map. */
 export const WALK_POINTS_PER_1000 = 38;
@@ -15,41 +16,18 @@ export function walkingPoints(length: number): number {
   return Math.round(WALK_POINTS_PER_1000 * length / 1000);
 }
 
-/** The 16 stock versus maps' lengths in units, by campaign in play order.
- *  From deploy/tools/boss-realflow-test/maxflow-final.txt; the walking points
- *  shown on the page are always computed from these, never typed in. */
-export const STOCK_MAP_LENGTHS: readonly { campaign: string; maps: readonly (readonly [map: string, length: number])[] }[] = [
-  { campaign: 'dead_air', maps: [
-    ['l4d_vs_airport01_greenhouse', 10362],
-    ['l4d_vs_airport02_offices', 21818],
-    ['l4d_vs_airport03_garage', 25983],
-    ['l4d_vs_airport04_terminal', 23851],
-  ] },
-  { campaign: 'death_toll', maps: [
-    ['l4d_vs_smalltown01_caves', 16144],
-    ['l4d_vs_smalltown02_drainage', 15105],
-    ['l4d_vs_smalltown03_ranchhouse', 19704.9],
-    ['l4d_vs_smalltown04_mainstreet', 24002],
-  ] },
-  { campaign: 'no_mercy', maps: [
-    ['l4d_vs_hospital01_apartment', 12266],
-    ['l4d_vs_hospital02_subway', 20226.6],
-    ['l4d_vs_hospital03_sewers', 18153],
-    ['l4d_vs_hospital04_interior', 21884],
-  ] },
-  { campaign: 'blood_harvest', maps: [
-    ['l4d_vs_farm01_hilltop', 14109],
-    ['l4d_vs_farm02_traintunnel', 19240],
-    ['l4d_vs_farm03_bridge', 17819],
-    ['l4d_vs_farm04_barn', 13862.2],
-  ] },
-];
+/** The 16 stock versus maps' built-in lengths in units, from the site's one
+ *  map length table (src/altMapLengthTable.ts). The page shows the servers'
+ *  latest reported length in place of one where it has it (stripper changes
+ *  move a map's length); the walking points are always computed, never typed. */
+export const STOCK_MAP_LENGTHS: readonly { campaign: string; maps: readonly (readonly [map: string, length: number])[] }[] =
+  STOCK_VERSUS_MAPS.map(({ campaign, maps }) => ({ campaign, maps: maps.map((map) => [map, ALT_MAP_LENGTHS[map]] as const) }));
 
 const FEEDBACK_URL = 'https://discord.com/channels/1539966341543633117/1575421039339507863';
 
-// The worked examples, computed from Dead Air 3's walking points so the copy
-// cannot drift from the table.
-const DA3 = walkingPoints(25983);
+// The worked examples: an illustration on a map of a fixed size, so they stay
+// true whatever a real map's length becomes.
+const DA3 = 987;
 const EX_HALF_FULL = Math.round(DA3 * 0.5);
 const EX_HALF_HALF = Math.round(DA3 * 0.5 * 0.5);
 const EX_TANK_HEALTH = Math.round(200 * 0.4);
@@ -77,8 +55,9 @@ const SECTIONS: DocSection[] = [
 /** The last ranked matches under the test scoring (src/routes/scoringRecent.ts),
  *  each linking to its match page for the breakdown. Its own load: a failure
  *  shows here only and the rest of the page is unaffected. */
-export function RecentScoring() {
-  const { data, error } = useFetch((s) => api.scoringRecent(s), []);
+type RecentData = Awaited<ReturnType<typeof api.scoringRecent>>;
+
+export function RecentScoring({ data, error }: { data: RecentData | null; error: Error | null }) {
   if (error) return <Empty>Could not load recent matches.</Empty>;
   if (!data) return <p class="muted">Loading...</p>;
   if (data.matches.length === 0) return <Empty>No matches yet.</Empty>;
@@ -119,6 +98,10 @@ export function RecentScoring() {
  *  words, and only the examples the design spec gives. Static apart from the
  *  recent matches section. */
 export function Scoring() {
+  // One load for the recent list and the servers' latest map lengths; a
+  // failure leaves the built-in lengths and shows only in the recent section.
+  const recent = useFetch((s) => api.scoringRecent(s), []);
+  const live = recent.data?.lengths ?? {};
   return (
     <div class="page page--list">
       <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
@@ -159,7 +142,7 @@ export function Scoring() {
               the same on every map, so a longer map has more walking points. Each survivor earns for
               the ground they cover themselves, at the health they have when they cover it.
               <p>
-                Example: Dead Air 3 has {n(DA3)} walking points. Walk half of it at full health and
+                Example: on a map with {n(DA3)} walking points, walk half of it at full health and
                 the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
               </p>
               <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
@@ -185,7 +168,7 @@ export function Scoring() {
 
         <Panel id="example">
           <h3>One half, start to finish</h3>
-          <p>Dead Air 3, which has {n(DA3)} walking points.</p>
+          <p>A map with {n(DA3)} walking points.</p>
           <ol class="howto">
             <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
             <li>They kill the tank and come out at 45% health: 100 + {RUN_TANK_HEALTH} = <strong>{RUN_TANK}</strong> tank points.</li>
@@ -207,7 +190,7 @@ export function Scoring() {
               </thead>
               {STOCK_MAP_LENGTHS.map(({ campaign, maps }) => (
                 <tbody key={campaign}>
-                  {maps.map(([map, length]) => (
+                  {maps.map(([map, builtIn]) => [map, live[map] > 0 ? live[map] : builtIn] as const).map(([map, length]) => (
                     <tr key={map}>
                       <td>
                         {campaignName(campaign)} {chapterOrdinal(map)}
@@ -245,7 +228,7 @@ export function Scoring() {
         <Panel id="recent">
           <h3>Recent matches under this scoring</h3>
           <p>The last ranked matches with both scores. Open one to see each half.</p>
-          <RecentScoring />
+          <RecentScoring data={recent.data} error={recent.error} />
         </Panel>
 
         <Panel id="test">

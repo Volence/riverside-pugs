@@ -7,7 +7,8 @@ import { loadConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
 import { authedCookie, stubOrchestrator } from './helpers.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
-import { scoringRecent } from '../src/routes/scoringRecent.js';
+import { scoringRecent, stockLengths } from '../src/routes/scoringRecent.js';
+import * as report from '../src/altScoringReport.js';
 
 let db: DB;
 let app: FastifyInstance;
@@ -41,13 +42,17 @@ const get = async (steamid?: string) => {
   const cookies = steamid ? await authedCookie(app, db, steamid) : undefined;
   const res = await app.inject({ method: 'GET', url: '/api/scoring/recent', cookies });
   expect(res.statusCode).toBe(200);
-  return res.json() as { matches: Record<string, unknown>[] };
+  return res.json() as { matches: Record<string, unknown>[]; lengths: Record<string, number> };
 };
 
 describe('GET /api/scoring/recent', () => {
   it('is empty with no test scoring', async () => {
+    expect(await get()).toEqual({ matches: [], lengths: {} });
+  });
+
+  it('has no complete match with only one half scored, but the half still reports its length', async () => {
     scored({}, 0);
-    expect(await get()).toEqual({ matches: [] });
+    expect(await get()).toEqual({ matches: [], lengths: { l4d_vs_airport03_garage: 25983 } });
   });
 
   it('lists the newest ten complete public PUGs, newest first, with real and test totals', async () => {
@@ -122,5 +127,54 @@ describe('GET /api/scoring/recent', () => {
     const known = mk('l4d_vs_airport03_garage');
     mk('l4d_custom_nowhere');
     expect((await get()).matches).toEqual([expect.objectContaining({ id: known, testA: 494, testB: 0, otherAhead: false })]);
+  });
+});
+
+describe('GET /api/scoring/recent lengths', () => {
+  const setLen = (id: number, len: number) => db.prepare('UPDATE match_round_alt SET map_len = ? WHERE match_id = ?').run(len, id);
+
+  it('gives each stock map the latest length a server reported, from completed unvoided matches only', () => {
+    const old = scored();
+    setLen(old, 25000);
+    const newer = scored();
+    setLen(newer, 26100);
+    // Newer still, but voided, live, or with no length: ignored.
+    const voided = scored();
+    setLen(voided, 1);
+    db.prepare("UPDATE matches SET voided_at = '2026-11-21 00:00:00' WHERE id = ?").run(voided);
+    const live = scored();
+    setLen(live, 2);
+    db.prepare("UPDATE matches SET state = 'live' WHERE id = ?").run(live);
+    setLen(scored(), 0);
+    // A custom map is not a stock map.
+    const custom = scored();
+    db.prepare("UPDATE match_maps SET map = 'l4d_custom_nowhere' WHERE match_id = ?").run(custom);
+    // hr1 rows carry no length.
+    expect(stockLengths(db)).toEqual({ l4d_vs_airport03_garage: 26100 });
+  });
+
+  it('rides on the cached response; a failure leaves the lengths empty and the list intact', async () => {
+    const id = scored();
+    const spy = vi.spyOn(report, 'latestReportedLengths').mockImplementation(() => { throw new Error('boom'); });
+    try {
+      const body = await get();
+      expect(body.lengths).toEqual({});
+      expect(body.matches.map((m) => m.id)).toEqual([id]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('walks the hr2 rows by index, newest first, without scanning the table', () => {
+    const seen: string[] = [];
+    const prepare = db.prepare.bind(db);
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => { seen.push(sql); return prepare(sql); }) as typeof db.prepare);
+    stockLengths(db);
+    spy.mockRestore();
+    expect(seen).toHaveLength(1);
+    const n = (seen[0].match(/\?/g) ?? []).length;
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${seen[0]}`).all(...Array(n).fill(1)) as { detail: string }[]).map((p) => p.detail);
+    expect(plan[0]).toBe('SEARCH a USING INDEX idx_match_round_alt_rule (rule=?)');
+    expect(plan.filter((d) => /^SCAN|TEMP B-TREE/.test(d))).toEqual([]);
   });
 });

@@ -304,6 +304,8 @@ function hr2(db: DB, id: number, r: Hr2): void {
 
 describe('buildAltReportHr2', () => {
   let db: DB;
+  const realRoundsOne = (id: number) =>
+    db.prepare("INSERT INTO match_rounds (match_id, ordinal, half, surv_team, score) VALUES (?, 0, 1, 'a', 1), (?, 0, 2, 'b', 1)").run(id, id);
   beforeEach(() => {
     db = openDb(':memory:');
     db.prepare("INSERT INTO seasons (name) VALUES ('t')").run();
@@ -314,11 +316,43 @@ describe('buildAltReportHr2', () => {
       rule: 'hr2',
       summary: {
         matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 }, mismatchedHalves: 0,
+        lengthDiffersHalves: 0,
         recalculated: { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } },
       },
       maps: [],
       matches: [],
     });
+  });
+
+  it('the per-map table shows the servers\' latest reported length over the most common one', () => {
+    for (const id of [1, 2, 3]) {
+      match(db, id);
+      maps(db, id, 'match_maps', ['l4d_vs_airport03_garage']);
+      realRoundsOne(id);
+    }
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
+    hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 } });
+    hr2(db, 2, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 } });
+    hr2(db, 2, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 } });
+    // The newest match, after a stripper change.
+    hr2(db, 3, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: 27500 });
+    hr2(db, 3, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 }, mapLen: 27500 });
+    const row = buildAltReportHr2(db).maps.find((m) => m.map === 'l4d_vs_airport03_garage')!;
+    expect(row).toMatchObject({ halves: 6, mapLen: 27500, walkPool: 1045 });
+  });
+
+  it('flags a server-sent length more than 3% off the site table, apart from the score mismatch', () => {
+    match(db, 1);
+    maps(db, 1, 'match_maps', ['l4d_vs_airport03_garage', 'l4d_custom_nowhere']);
+    // 4% longer than the table's 25983: flagged.
+    hr2(db, 1, { ordinal: 0, half: 1, surv: 'a', raw: { ws: 255 }, mapLen: 27022 });
+    // 2% off (boot-to-boot noise is about 1%): not flagged. The halves' lengths still differ exactly, a mismatch.
+    hr2(db, 1, { ordinal: 0, half: 2, surv: 'b', raw: { ws: 255 }, mapLen: 26503 });
+    // A map not in the table is never flagged.
+    hr2(db, 1, { ordinal: 1, half: 1, surv: 'b', raw: { ws: 255 }, mapLen: 99999 });
+    const r = buildAltReportHr2(db);
+    expect(r.matches[0].halves.map((h) => [h.lengthDiffers, h.mismatch])).toEqual([[true, true], [false, true], [false, false]]);
+    expect(r.summary.lengthDiffersHalves).toBe(1);
   });
 
   it('the hr1 report reads only hr1 rows; hr2 reads hr2 rows and recalculates hr1-only matches', () => {
@@ -344,7 +378,7 @@ describe('buildAltReportHr2', () => {
       walk: 494, tank: 186, door: 131, total: 811,
       tankDmgPts: 100, tankHealthPts: 86, damageShare: 1, mapLen: GARAGE, walkPool: 987.35,
       hr1Total: halfParts({ ...ZERO, ...raw }, 1.75, 1.75).total,
-      tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false,
+      tankPct: null, tankBy: null, survivorsIn: 3, mismatch: false, lengthDiffers: false,
       curve: null, tankOpen: null, tankClose: null,
     });
     // The multipliers reach the hr1 total only.
@@ -535,6 +569,20 @@ describe('buildAltReportHr2, halves recorded under hr1', () => {
       mapLen: 25983, walkPool: walkPoolHr2(25983), hr1Total: 833, mismatch: false,
     });
     expect(m.halves[1]).toMatchObject({ recalculated: true, walk: 247, tank: 75, tankDmgPts: 75, tankHealthPts: 0, damageShare: 0.75 });
+  });
+
+  it('recalculates traintunnel at its old length for a match that ended before the 2026-11-29 nav change', () => {
+    match(db, 1);
+    match(db, 2);
+    db.prepare("UPDATE matches SET ended_at = '2026-12-01 20:00:00' WHERE id = 2").run();
+    for (const id of [1, 2]) {
+      maps(db, id, 'match_maps', ['l4d_vs_farm02_traintunnel']);
+      hr1Row(id, 0, 1, 'a', { ws: 255 }, { walk: 1, tank: 0, door: 0 });
+    }
+    const len = (id: number) => buildAltReportHr2(db).matches.find((m) => m.id === id)!.halves[0];
+    // Match 1 ended 2026-11-17: 19240 (pool 731, half of it here); match 2: 20568 (pool 782).
+    expect(len(1)).toMatchObject({ mapLen: 19240, walkPool: 731.12, walk: 366 });
+    expect(len(2)).toMatchObject({ mapLen: 20568, walkPool: 781.584, walk: 391 });
   });
 
   it('a half with an unpaid tank and no tank_damage rows is unavailable; one with rows is used as is', () => {

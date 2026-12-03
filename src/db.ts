@@ -3358,6 +3358,9 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'match_round_alt', 'walk_pool', 'REAL');
   ensureColumn(db, 'match_round_alt', 'tank_dmg', 'REAL');
   ensureColumn(db, 'match_round_alt', 'tank_dmg_pts', 'INTEGER');
+  // The latest server-reported length per map (latestReportedLengths) walks
+  // one rule's rows newest first.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_match_round_alt_rule ON match_round_alt (rule, match_id)');
   // When this player was last seen live on Twitch while in a public Riverside
   // PUG (src/twitchPoll.ts). Drives the 14-day visibility window on /streams.
   // One-time seed on existing databases: players who both played a match and

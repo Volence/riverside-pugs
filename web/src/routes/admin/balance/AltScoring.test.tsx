@@ -18,7 +18,7 @@ afterEach(() => {
 const NO_COUNTS = { matchesWithData: 0, complete: 0, differentWinner: 0, rulesDiffer: 0, share: { walk: 0, tank: 0, door: 0 } };
 const EMPTY_HR2: AltReportHr2 = {
   rule: 'hr2',
-  summary: { ...NO_COUNTS, mismatchedHalves: 0, recalculated: NO_COUNTS },
+  summary: { ...NO_COUNTS, mismatchedHalves: 0, lengthDiffersHalves: 0, recalculated: NO_COUNTS },
   maps: [], matches: [],
 };
 
@@ -248,7 +248,7 @@ const half2 = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, ta
   return {
     ordinal, half: h, map: 'l4d_vs_airport03_garage', survTeam, real: 300, recalculated: false, walk, tank, door, total: walk + tank + door,
     tankDmgPts, tankHealthPts, damageShare: tankDmgPts === null ? null : tankDmgPts / 100, mapLen: 25983, walkPool: 987.35,
-    hr1Total: 777, tankPct: tankHealthPts ? 43 : null, tankBy: tankHealthPts ? 'surv' : null, survivorsIn: 3, mismatch: false,
+    hr1Total: 777, tankPct: tankHealthPts ? 43 : null, tankBy: tankHealthPts ? 'surv' : null, survivorsIn: 3, mismatch: false, lengthDiffers: false,
     curve: null, tankOpen: null, tankClose: null,
   };
 };
@@ -256,7 +256,7 @@ const half2 = (ordinal: number, h: number, survTeam: 'a' | 'b', walk: number, ta
 const hr2Report: AltReportHr2 = {
   rule: 'hr2',
   summary: {
-    matchesWithData: 3, complete: 2, differentWinner: 1, rulesDiffer: 1, share: { walk: 0.6, tank: 0.15, door: 0.25 }, mismatchedHalves: 0,
+    matchesWithData: 3, complete: 2, differentWinner: 1, rulesDiffer: 1, share: { walk: 0.6, tank: 0.15, door: 0.25 }, mismatchedHalves: 0, lengthDiffersHalves: 0,
     recalculated: { matchesWithData: 91, complete: 74, differentWinner: 20, rulesDiffer: 9, share: { walk: 0.7, tank: 0.1, door: 0.2 } },
   },
   maps: [
@@ -377,5 +377,30 @@ describe('AltScoring, rule hr2', () => {
     mockAdmin.altScoringHr2.mockRejectedValue(new Error('boom'));
     render(<AltScoring />);
     await waitFor(() => expect(screen.getByText('Could not load the alt scoring report.')).toBeTruthy());
+  });
+});
+
+describe('AltScoring, hr2 length check', () => {
+  it('marks a half whose sent length is off the table, with a count above', async () => {
+    const m = hr2Report.matches[0];
+    mockAdmin.altScoringHr2.mockResolvedValue({
+      ...hr2Report,
+      summary: { ...hr2Report.summary, lengthDiffersHalves: 1 },
+      matches: [{ ...m, halves: [{ ...m.halves[0], lengthDiffers: true }, ...m.halves.slice(1)] }],
+    });
+    const { container } = render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-lendiff')).toBeTruthy());
+    expect(screen.getByTestId('alt-lendiff').textContent).toMatch(/^1 half was played on a map whose length has changed from the site's table \(more than 3%\)\. That usually means a stripper change\. Refresh the table in src\/altMapLengths\.ts/);
+    fireEvent.click(container.querySelector('[data-testid="alt-matches"] tbody > tr')!);
+    const rows = screen.getByTestId('alt-halves-950').querySelectorAll('tbody > tr');
+    expect(rows[0].textContent).toMatch(/length changed/);
+    expect(rows[1].textContent).not.toMatch(/length changed/);
+  });
+
+  it('says nothing when every length matches', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(hr2Report);
+    render(<AltScoring />);
+    await waitFor(() => expect(screen.getByTestId('alt-summary')).toBeTruthy());
+    expect(screen.queryByTestId('alt-lendiff')).toBeNull();
   });
 });
