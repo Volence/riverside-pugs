@@ -13,7 +13,7 @@ const n = (v: number) => v.toLocaleString('en-US');
 const pctOf = (v: number) => `${Math.round(v * 100)}%`;
 
 export const WALK_TAKEAWAY = 'Same ground, fewer points once you are hurt.';
-export const WALK_TANK_NOTE = 'No walking points while a tank is alive. That ground is paid after it dies.';
+export const WALK_TANK_NOTE = 'No walking points while a tank is alive. That ground is paid when it dies, at your health then.';
 export const TANK_TAKEAWAY = 'Damage counts even on a wipe. Team health counts only if the tank dies.';
 export const SAFEROOM_TAKEAWAY = 'Everyone who gets in banks their own share, at their own health.';
 export const SAFEROOM_DOWN_NOTE = 'A survivor who is down when the round ends also banks 0.';
@@ -31,6 +31,16 @@ export function WalkingVisual({ variant = 'page' }: { variant?: Variant }) {
   const Y = (h: number) => 100 - h * 100;
   const pts = line.map(([p, h]) => `${X(p).toFixed(2)},${Y(h).toFixed(2)}`).join(' ');
   const end = line[line.length - 1];
+  // What is paid: ground covered with the tank up is paid when it dies, at the health
+  // then, so the paid area is flat across the band at the health the fight ended on.
+  const after = (line.find(([p]) => p >= tank[1]) ?? end)[1];
+  const paid: [number, number][] = [
+    ...line.filter(([p]) => p < tank[0]),
+    [tank[0], line.filter(([p]) => p <= tank[0]).pop()?.[1] ?? 1],
+    [tank[0], after],
+    ...line.filter(([p]) => p >= tank[1]),
+  ];
+  const paidPts = paid.map(([p, h]) => `${X(p).toFixed(2)},${Y(h).toFixed(2)}`).join(' ');
   return (
     <figure class={`pv pv-walk pv--${variant}`} data-testid="walk-visual">
       <p class="pv-walk__head">Points so far, out of the most possible so far</p>
@@ -47,8 +57,8 @@ export function WalkingVisual({ variant = 'page' }: { variant?: Variant }) {
         <div class="pv-walk__plot">
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
             aria-label={`Team health falls from 100% to ${pctOf(end[1])} across the map`}>
-            <polygon class="pv-walk__missed" points={`0,0 100,0 ${pts.split(' ').reverse().join(' ')}`} />
-            <polygon class="pv-walk__earned" points={`0,100 ${pts} 100,100`} />
+            <polygon class="pv-walk__missed" points={`0,0 100,0 ${paidPts.split(' ').reverse().join(' ')}`} />
+            <polygon class="pv-walk__earned" points={`0,100 ${paidPts} 100,100`} />
             <rect class="pv-walk__tank" x={X(tank[0])} width={X(tank[1]) - X(tank[0])} y="0" height="100" />
             <line class="pv-walk__full" x1="0" x2="100" y1="0.5" y2="0.5" vector-effect="non-scaling-stroke" />
             {marks.map((m) => (
