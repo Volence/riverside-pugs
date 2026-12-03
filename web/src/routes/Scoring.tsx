@@ -5,6 +5,8 @@ import { PageHeader } from '../components/PageHeader';
 import { DocLayout, type DocSection } from '../components/DocLayout';
 import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../src/altMapLengthTable';
+import { HealthBuilder } from '../components/scoring/HealthBuilder';
+import { HalfPlayback } from '../components/scoring/HalfPlayback';
 
 /** Health-run scoring pays this many walking points per 1,000 units of map. */
 export const WALK_POINTS_PER_1000 = 38;
@@ -43,9 +45,9 @@ const n = (v: number) => v.toLocaleString('en-US');
 
 const SECTIONS: DocSection[] = [
   { id: 'why', label: 'Why' },
-  { id: 'health', label: 'How health is counted' },
+  { id: 'health', label: 'Your health' },
+  { id: 'example', label: 'A half, played out' },
   { id: 'points', label: 'Three ways to earn points' },
-  { id: 'example', label: 'One half, start to finish' },
   { id: 'maps', label: 'Walking points by map' },
   { id: 'in-game', label: 'See it in game' },
   { id: 'recent', label: 'Recent matches' },
@@ -122,16 +124,45 @@ export function Scoring() {
         </Panel>
 
         <Panel id="health">
-          <h3>How health is counted</h3>
-          <p>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</p>
+          <h3>Your health</h3>
+          <p class="svlead">
+            Every point is paid at your health. Here is one survivor the way this scoring counts them. Tap a
+            survivor or move the sliders.
+          </p>
+          <HealthBuilder />
+          <h4 class="scoring-sub">In words</h4>
           <ul class="howto">
-            <li>Solid health counts in full.</li>
+            <li>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</li>
+            <li>Solid (green) health counts in full.</li>
             <li>Pills (held or eaten) and unused revives count for a quarter of their value.</li>
             <li>A survivor who is down counts no solid health.</li>
             <li>A dead survivor counts nothing.</li>
             <li>Team health is the four survivors averaged.</li>
           </ul>
           <p>Going down can never raise your score.</p>
+        </Panel>
+
+        <Panel id="example">
+          <h3>A half, played out</h3>
+          <p class="svlead">
+            One map, three ways it can go. Watch the three meters fill as the team moves from saferoom to
+            saferoom.
+          </p>
+          <HalfPlayback />
+          <details class="howto-more">
+            <summary>The same idea in numbers</summary>
+            <p>A map with {n(DA3)} walking points.</p>
+            <ol class="howto">
+              <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
+              <li>They kill the tank and come out at 45% health: 100 + {RUN_TANK_HEALTH} = <strong>{RUN_TANK}</strong> tank points.</li>
+              <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
+              <li>Three survivors make the saferoom at 35% health: <strong>{RUN_SAFEROOM}</strong> saferoom points.</li>
+            </ol>
+            <p>
+              Total: {RUN_WALK_1} + {RUN_TANK} + {RUN_WALK_2} + {RUN_SAFEROOM} ={' '}
+              <strong>{RUN_TOTAL}</strong>.
+            </p>
+          </details>
         </Panel>
 
         <Panel id="points">
@@ -164,21 +195,6 @@ export function Scoring() {
               <p>Example: four survivors inside at 30% health bank {EX_SAFEROOM}.</p>
             </li>
           </ol>
-        </Panel>
-
-        <Panel id="example">
-          <h3>One half, start to finish</h3>
-          <p>A map with {n(DA3)} walking points.</p>
-          <ol class="howto">
-            <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
-            <li>They kill the tank and come out at 45% health: 100 + {RUN_TANK_HEALTH} = <strong>{RUN_TANK}</strong> tank points.</li>
-            <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
-            <li>Three survivors make the saferoom at 35% health: <strong>{RUN_SAFEROOM}</strong> saferoom points.</li>
-          </ol>
-          <p>
-            Total: {RUN_WALK_1} + {RUN_TANK} + {RUN_WALK_2} + {RUN_SAFEROOM} ={' '}
-            <strong>{RUN_TOTAL}</strong>.
-          </p>
         </Panel>
 
         <Panel id="maps">

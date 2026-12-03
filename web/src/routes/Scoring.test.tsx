@@ -80,6 +80,17 @@ describe('Scoring (health-run scoring explainer)', () => {
     expect(half).toContain('100 + 90 = 190');
   });
 
+  it('puts the two visuals right after Why, before the rules in words, and the index follows', () => {
+    const { container } = render(<Scoring />);
+    const ids = [...container.querySelectorAll('section.panel')].map((p) => p.id);
+    expect(ids.slice(0, 4)).toEqual(['why', 'health', 'example', 'points']);
+    expect(container.querySelector('#health [data-testid="health-builder"]')).toBeTruthy();
+    expect(container.querySelector('#example [data-testid="half-playback"]')).toBeTruthy();
+    const toc = [...container.querySelectorAll('.doc__toc a')].map((a) => [a.getAttribute('href'), a.textContent]);
+    expect(toc.slice(0, 4)).toEqual([['#why', 'Why'], ['#health', 'Your health'], ['#example', 'A half, played out'], ['#points', 'Three ways to earn points']]);
+    for (const [href] of toc) expect(container.querySelector(href!)).toBeTruthy();
+  });
+
   it('shows the in-game commands and links the Discord feedback thread', () => {
     const { container } = render(<Scoring />);
     const cmds = container.querySelector('#in-game')!.textContent!;
