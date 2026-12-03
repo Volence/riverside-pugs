@@ -2,7 +2,7 @@ import type { DB } from './db.js';
 import { mapStatsFor } from './liveView.js';
 import { campaignRegistry, resolveCampaignForMap } from './campaignRegistry.js';
 import { unrecordedOrdinals } from './roundStats.js';
-import { completedPug, seasonFilter } from './matchKinds.js';
+import { completedPug, seasonFilter, stockScored } from './matchKinds.js';
 
 /** Which of a match's maps have a real score. Same rule as the match page's
  *  `recorded` flag (roundStats.ts). An unrecorded map still counts as played
@@ -342,12 +342,12 @@ export interface MapDetail {
 export function mapDetail(db: DB, map: string): MapDetail | null {
   const rows = db
     .prepare(
-      `SELECT mm.match_id, mm.ordinal, mm.team_a_score AS a, mm.team_b_score AS b
+      `SELECT mm.match_id, mm.ordinal, mm.team_a_score AS a, mm.team_b_score AS b, (${stockScored('m')}) AS stock
        FROM match_maps mm JOIN matches m ON m.id = mm.match_id
        WHERE mm.map = ? AND ${completedPug('m')}
        ORDER BY mm.match_id`,
     )
-    .all(map) as { match_id: number; ordinal: number; a: number; b: number }[];
+    .all(map) as { match_id: number; ordinal: number; a: number; b: number; stock: number }[];
   if (rows.length === 0) return null;
 
   const teamOf = db.prepare(
@@ -363,7 +363,9 @@ export function mapDetail(db: DB, map: string): MapDetail | null {
 
   for (const r of rows) {
     const isRecorded = recorded(r.match_id, r.ordinal);
-    if (isRecorded) {
+    // The average score keeps to the stock scale (stockScored, health-run
+    // scoring real mode); wins and games count every recorded playing.
+    if (isRecorded && r.stock === 1) {
       sumA += r.a;
       sumB += r.b;
       recordedCount++;
@@ -458,12 +460,12 @@ export function mapIndex(db: DB): MapIndexRow[] {
   // function in roundStats.ts and not a second copy of it in a query.
   const rows = db
     .prepare(
-      `SELECT mm.match_id, mm.ordinal, mm.map, mm.team_a_score AS a, mm.team_b_score AS b
+      `SELECT mm.match_id, mm.ordinal, mm.map, mm.team_a_score AS a, mm.team_b_score AS b, (${stockScored('m')}) AS stock
        FROM match_maps mm JOIN matches m ON m.id = mm.match_id
        WHERE ${completedPug('m')}
        ORDER BY mm.map`,
     )
-    .all() as { match_id: number; ordinal: number; map: string; a: number; b: number }[];
+    .all() as { match_id: number; ordinal: number; map: string; a: number; b: number; stock: number }[];
 
   const recorded = recordedFor(db);
   const acc = new Map<string, { played: number; n: number; sumA: number; sumB: number }>();
@@ -471,7 +473,8 @@ export function mapIndex(db: DB): MapIndexRow[] {
     let row = acc.get(r.map);
     if (!row) { row = { played: 0, n: 0, sumA: 0, sumB: 0 }; acc.set(r.map, row); }
     row.played++;
-    if (recorded(r.match_id, r.ordinal)) { row.n++; row.sumA += r.a; row.sumB += r.b; }
+    // avgScore on the stock scale only (stockScored).
+    if (recorded(r.match_id, r.ordinal) && r.stock === 1) { row.n++; row.sumA += r.a; row.sumB += r.b; }
   }
 
   // A campaign nobody has played yet contributes no match_maps rows, so it

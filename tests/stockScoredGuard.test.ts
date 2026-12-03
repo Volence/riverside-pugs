@@ -17,7 +17,12 @@ import { fileURLToPath } from 'node:url';
  *  2. The call sites the design names must keep their gate.
  *
  * Aggregates written in TypeScript over loaded rows cannot be found by a
- * regex; those live in the files of part 2.
+ * regex; those live in the files of part 2. Reviewed 2026-12-03 and left
+ * ungated on purpose (each sums ONE match's or one series' own halves):
+ * winProb.ts (finishedPlayed / storedInHalfPoints running totals),
+ * winLive/liveState.ts and winLive/finishedLine.ts (one match's running
+ * score), matchArchive.ts (one match), web event/room/seriesMath.ts (one
+ * Bo2 series, std-only in this build).
  */
 const ALLOWED: Record<string, number> = {
   'src/admin/liveBoard.ts': 2,     // one live match's own totals
@@ -38,6 +43,7 @@ const GATED: Record<string, RegExp> = {
   'src/seasonWrapped.ts': /stockScored\('m'\)[\s\S]*onStock\(/, // half and margin records, side averages
   'src/routes/stats.ts': /stockScored\('m'\)/,            // margin records
   'src/weeklyRecap.ts': /stockScored\(\)/,                // closest-match line
+  'src/playerStats.ts': /stockScored\('m'\)[\s\S]*isRecorded && r\.stock === 1[\s\S]*r\.stock === 1/, // map pages: mapDetail and mapIndex avgScore
 };
 
 const RAW = /(AVG|SUM|MAX|MIN|ABS)\s*\(\s*[a-z_.]*(team_a_score|team_b_score|\bscore)\b/g;

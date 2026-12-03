@@ -252,6 +252,19 @@ describe('mapDetail', () => {
     expect(d.avgScore).toBeNull();
   });
 
+  it('averages scores on the stock scale only; a health-run match still counts as played and for wins', () => {
+    seedMatch(db, 1, [{ map: 'airport01', a: 300, b: 100 }], {});
+    seedMatch(db, 2, [{ map: 'airport01', a: 1500, b: 1300 }], {});
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = 2").run();
+    seedMatch(db, 3, [{ map: 'airport01', a: 900, b: 1100 }], {});
+    db.prepare("UPDATE matches SET scoring_seen = 'mixed' WHERE id = 3").run();
+    const d = mapDetail(db, 'airport01')!;
+    expect(d.played).toBe(3);
+    expect(d.avgScore).toBe(200);
+    expect(d.players.find((p) => p.steamid === ME)).toMatchObject({ games: 3, wins: 2, losses: 1 });
+    expect(mapIndex(db).find((r) => r.map === 'airport01')).toMatchObject({ played: 3, avgScore: 200 });
+  });
+
   it('agrees with playerMapBreakdown for the same player and map', () => {
     // The two views share a source, so they must never disagree.
     seedMatch(db, 1, [{ map: 'airport01', a: 300, b: 100 }], { 0: { [ME]: { ck: 12, sidmg: 300 } } });
