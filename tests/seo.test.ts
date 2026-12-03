@@ -48,6 +48,7 @@ describe('resolvePageMeta & injectPageMeta', () => {
       ['/custom-campaigns', 'L4D2'],
       ['/how-to-play', 'How to Play'],
       ['/balance/values', 'Game Values'],
+      ['/scoring', 'Health-run Scoring'],
     ] as const) {
       const meta = resolvePageMeta(db, path, BASE);
       expect(meta.statusCode).toBe(200);

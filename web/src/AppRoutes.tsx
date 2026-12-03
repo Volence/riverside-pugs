@@ -22,6 +22,7 @@ import { ADMIN_ROUTE_PATHS } from './routes/admin/adminRoutes';
 import { HowToPlay } from './routes/HowToPlay';
 import { Appeal } from './routes/Appeal';
 import { HelpConsistency } from './routes/HelpConsistency';
+import { Scoring } from './routes/Scoring';
 import { Practice } from './routes/Practice';
 import { News, NewsPostPage, PatchNotes } from './routes/News';
 
@@ -162,6 +163,7 @@ export function AppRoutes(
       <Route path="/how-to-play" component={HowToPlay} session={session} />
       <Route path="/appeal" component={Appeal} />
       <Route path="/help/consistency" component={HelpConsistency} />
+      <Route path="/scoring" component={Scoring} />
       <Route path="/link/discord" component={LinkDiscord} session={session} refresh={refresh} />
       <Route path="/teams" component={Teams} session={session} />
       <Route path="/team/join/:token" component={TeamJoin} session={session} />

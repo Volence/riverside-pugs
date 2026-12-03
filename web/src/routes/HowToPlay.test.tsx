@@ -54,6 +54,7 @@ describe('HowToPlay facts', () => {
     expect(container.querySelector('#hud a[href="/autoexec"]')).toBeTruthy();
     expect(container.querySelector('#watching a[href="/clips"]')).toBeTruthy();
     expect(container.querySelector('#playing a[href="/balance/values"]')).toBeTruthy();
+    expect(container.querySelector('#commands a[href="/scoring"]')).toBeTruthy();
   });
 
   it('links signed-in streamers straight to their profile account and stream widgets', () => {

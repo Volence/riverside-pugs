@@ -110,6 +110,13 @@ describe('Nav', () => {
     expect(screen.queryByRole('link', { name: 'Moderation' })).toBeNull();
   });
 
+  it('marks How to play current on the scoring test page it links to', () => {
+    history.replaceState(null, '', '/scoring');
+    render(<LocationProvider><Nav session={{ kind: 'anonymous' }} state={null} /></LocationProvider>);
+    expect(screen.getByRole('link', { name: 'How to play' }).getAttribute('aria-current')).toBe('page');
+    history.replaceState(null, '', '/');
+  });
+
   it('offers Cast to a caster, and not to a player or an admin', () => {
     const caster = { steamid: '1', name: 'cas', avatar: null, status: 'active', isAdmin: false, isCaster: true };
     const { unmount } = render(

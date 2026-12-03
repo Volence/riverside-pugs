@@ -1,0 +1,214 @@
+import { Panel } from '../components/bits';
+import { PageHeader } from '../components/PageHeader';
+import { DocLayout, type DocSection } from '../components/DocLayout';
+import { campaignName, chapterOrdinal, mapName } from '../format';
+
+/** Health-run scoring pays this many walking points per 1,000 units of map. */
+export const WALK_POINTS_PER_1000 = 38;
+/** A custom campaign's map pays at most this many walking points. */
+export const WALK_POINTS_CAP = 1100;
+
+/** Walking points for a map of this length: the plugin's and site's formula. */
+export function walkingPoints(length: number): number {
+  return Math.round(WALK_POINTS_PER_1000 * length / 1000);
+}
+
+/** The 16 stock versus maps' lengths in units, by campaign in play order.
+ *  From deploy/tools/boss-realflow-test/maxflow-final.txt; the walking points
+ *  shown on the page are always computed from these, never typed in. */
+export const STOCK_MAP_LENGTHS: readonly { campaign: string; maps: readonly (readonly [map: string, length: number])[] }[] = [
+  { campaign: 'dead_air', maps: [
+    ['l4d_vs_airport01_greenhouse', 10362],
+    ['l4d_vs_airport02_offices', 21818],
+    ['l4d_vs_airport03_garage', 25983],
+    ['l4d_vs_airport04_terminal', 23851],
+  ] },
+  { campaign: 'death_toll', maps: [
+    ['l4d_vs_smalltown01_caves', 16144],
+    ['l4d_vs_smalltown02_drainage', 15105],
+    ['l4d_vs_smalltown03_ranchhouse', 19704.9],
+    ['l4d_vs_smalltown04_mainstreet', 24002],
+  ] },
+  { campaign: 'no_mercy', maps: [
+    ['l4d_vs_hospital01_apartment', 12266],
+    ['l4d_vs_hospital02_subway', 20226.6],
+    ['l4d_vs_hospital03_sewers', 18153],
+    ['l4d_vs_hospital04_interior', 21884],
+  ] },
+  { campaign: 'blood_harvest', maps: [
+    ['l4d_vs_farm01_hilltop', 14109],
+    ['l4d_vs_farm02_traintunnel', 19240],
+    ['l4d_vs_farm03_bridge', 17819],
+    ['l4d_vs_farm04_barn', 13862.2],
+  ] },
+];
+
+const FEEDBACK_URL = 'https://discord.com/channels/1539966341543633117/1575421039339507863';
+
+// The worked examples, computed from Dead Air 3's walking points so the copy
+// cannot drift from the table.
+const DA3 = walkingPoints(25983);
+const EX_HALF_FULL = Math.round(DA3 * 0.5);
+const EX_HALF_HALF = Math.round(DA3 * 0.5 * 0.5);
+const EX_TANK_HEALTH = Math.round(200 * 0.4);
+const EX_SAFEROOM = Math.round(4 * 125 * 0.3);
+const RUN_WALK_1 = Math.round(DA3 * 0.4 * 0.9);
+const RUN_TANK_HEALTH = Math.round(200 * 0.45);
+const RUN_TANK = 100 + RUN_TANK_HEALTH;
+const RUN_WALK_2 = Math.round(DA3 * 0.6 * 0.4);
+const RUN_SAFEROOM = Math.round(3 * 125 * 0.35);
+const RUN_TOTAL = RUN_WALK_1 + RUN_TANK + RUN_WALK_2 + RUN_SAFEROOM;
+
+const n = (v: number) => v.toLocaleString('en-US');
+
+const SECTIONS: DocSection[] = [
+  { id: 'why', label: 'Why' },
+  { id: 'health', label: 'How health is counted' },
+  { id: 'points', label: 'Three ways to earn points' },
+  { id: 'example', label: 'One half, start to finish' },
+  { id: 'maps', label: 'Walking points by map' },
+  { id: 'in-game', label: 'See it in game' },
+  { id: 'test', label: 'This is a test' },
+];
+
+/** Static. The public explainer for health-run scoring, which runs on the
+ *  servers next to the real score while it is tested. Written for players:
+ *  plain words, and only the examples the design spec gives. */
+export function Scoring() {
+  return (
+    <div class="page page--list">
+      <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
+      <p class="balance-banner">
+        A new way to score versus rounds that we are testing in the background.{' '}
+        <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
+        real score.
+      </p>
+      <DocLayout sections={SECTIONS}>
+        <Panel id="why">
+          <h3>Why</h3>
+          <p>
+            Today almost all of a map's points come from reaching the saferoom. A team can play a
+            strong map, wipe near the end and get almost nothing. A team that limps in on 1 health
+            gets nearly everything.
+          </p>
+          <p>Health-run scoring pays for staying healthy across the whole map.</p>
+        </Panel>
+
+        <Panel id="health">
+          <h3>How health is counted</h3>
+          <p>Every survivor is worth up to 100%.</p>
+          <ul class="howto">
+            <li>Solid health counts in full.</li>
+            <li>Pills (held or eaten) and unused revives count for a quarter of their value.</li>
+            <li>A survivor who is down counts no solid health.</li>
+            <li>A dead survivor counts nothing.</li>
+          </ul>
+          <p>Going down can never raise your score.</p>
+        </Panel>
+
+        <Panel id="points">
+          <h3>Three ways to earn points</h3>
+          <ol class="howto">
+            <li>
+              <strong>Walking.</strong> Every 1,000 units of map is worth {WALK_POINTS_PER_1000} points,
+              the same on every map, so a longer map has more walking points. Each survivor earns for
+              the ground they cover themselves, at the health they have when they cover it.
+              <p>
+                Example: Dead Air 3 has {n(DA3)} walking points. Walk half of it at full health and
+                the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
+              </p>
+              <p>Walking is paused while a tank is alive, and paid once it is gone.</p>
+            </li>
+            <li>
+              <strong>Tank.</strong> 300 points on every map.
+              <p>
+                100 for the damage you do to it: kill it for all 100, or wipe while it still has a
+                quarter of its health for 75.
+              </p>
+              <p>
+                200 more for your team's health when it dies. Example: at 40% health that is{' '}
+                {EX_TANK_HEALTH}.
+              </p>
+            </li>
+            <li>
+              <strong>Saferoom.</strong> 500 points. Each survivor inside banks up to 125, by their
+              health.
+              <p>Example: four survivors inside at 30% health bank {EX_SAFEROOM}.</p>
+            </li>
+          </ol>
+        </Panel>
+
+        <Panel id="example">
+          <h3>One half, start to finish</h3>
+          <p>Dead Air 3, which has {n(DA3)} walking points.</p>
+          <ol class="howto">
+            <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
+            <li>They kill the tank and come out at 45% health: 100 + {RUN_TANK_HEALTH} = <strong>{RUN_TANK}</strong> tank points.</li>
+            <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
+            <li>Three survivors make the saferoom at 35% health: <strong>{RUN_SAFEROOM}</strong> saferoom points.</li>
+          </ol>
+          <p>
+            Total: {RUN_WALK_1} + {RUN_TANK} + {RUN_WALK_2} + {RUN_SAFEROOM} ={' '}
+            <strong>{RUN_TOTAL}</strong>.
+          </p>
+        </Panel>
+
+        <Panel id="maps">
+          <h3>Walking points by map</h3>
+          <div class="table-wrap">
+            <table class="scoring-maps">
+              <thead>
+                <tr><th>Map</th><th class="num">Length</th><th class="num">Walking points</th></tr>
+              </thead>
+              {STOCK_MAP_LENGTHS.map(({ campaign, maps }) => (
+                <tbody key={campaign}>
+                  {maps.map(([map, length]) => (
+                    <tr key={map}>
+                      <td>
+                        {campaignName(campaign)} {chapterOrdinal(map)}
+                        <div class="muted">{mapName(map)}</div>
+                      </td>
+                      <td class="num">{n(Math.round(length))}</td>
+                      <td class="num">{n(walkingPoints(length))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              ))}
+            </table>
+          </div>
+          <p class="muted">
+            Maps not listed here (custom campaigns) use the same {WALK_POINTS_PER_1000} points per
+            1,000 units, capped at {n(WALK_POINTS_CAP)} walking points.
+          </p>
+        </Panel>
+
+        <Panel id="in-game">
+          <h3>See it in game</h3>
+          <p>Type these in game chat.</p>
+          <dl class="howto-cmds">
+            <dt><code>!newhealth</code></dt>
+            <dd>Turns on updates in chat during the round.</dd>
+            <dt><code>!healthalt</code></dt>
+            <dd>Shows your team's breakdown right now.</dd>
+            <dt><code>!scoresalt</code></dt>
+            <dd>Shows every round under this scoring.</dd>
+            <dt><code>!scoresalt full</code></dt>
+            <dd>The same, with each part of every round.</dd>
+          </dl>
+        </Panel>
+
+        <Panel id="test">
+          <h3>This is a test</h3>
+          <p>
+            It runs on every server next to the real score. <strong>The real score has not
+            changed.</strong> Wins, losses and ranks still come from the real score.
+          </p>
+          <p>
+            Tell us what you think in the{' '}
+            <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
+          </p>
+        </Panel>
+      </DocLayout>
+    </div>
+  );
+}

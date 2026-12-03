@@ -272,7 +272,7 @@ viewmodel_fov_override 70`}</code></pre>
             <dt><code>!tanks</code></dt>
             <dd>Who gets the tank on each map of the match.</dd>
             <dt><code>!scores</code> / <code>!bonus</code> (or <code>!health</code>)</dt>
-            <dd>The scores so far, and this round's health bonus.</dd>
+            <dd>The scores so far, and this round's health bonus. We are also testing a new way to score rounds next to the real score: see <a href="/scoring">Health-run scoring</a>.</dd>
             <dt><code>!cur</code> (or <code>!current</code>)</dt>
             <dd>Current survivor progress percentage on the map.</dd>
             <dt><code>!mvp</code> / <code>!kills</code></dt>

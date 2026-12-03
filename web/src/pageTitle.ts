@@ -24,6 +24,7 @@ const STATIC_TITLES: Record<string, string> = {
   '/teams': 'Competitive L4D1 Teams | Riverside',
   '/scrims': 'L4D1 Scrims | Riverside',
   '/help/consistency': 'Fixing L4D1 Consistency Errors | Riverside',
+  '/scoring': 'Health-run Scoring (in testing) | Riverside',
   '/wrapped': 'Season Wrapped | Riverside',
 };
 

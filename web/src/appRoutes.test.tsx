@@ -30,6 +30,11 @@ describe('the site route table', () => {
     await waitFor(() => expect(location.pathname).toBe('/balance/values'));
   });
 
+  it('serves the health-run scoring explainer at /scoring', async () => {
+    open('/scoring');
+    expect(await screen.findByText('Health-run scoring (in testing)')).toBeTruthy();
+  });
+
   it('mounts the panel below /admin, not the 404', async () => {
     open('/admin/people/bans');
     expect(await screen.findByText('Staff only.')).toBeTruthy();

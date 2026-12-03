@@ -197,6 +197,14 @@ export const STATIC_PUBLIC_PAGES: readonly StaticPageDef[] = [
     priority: '0.6',
     changefreq: 'monthly',
   },
+  {
+    path: '/scoring',
+    title: 'Health-run Scoring (in testing) | Riverside',
+    description:
+      'Health-run scoring, a new Left 4 Dead 1 versus scoring we are testing next to the real score: points for walking, the tank and the saferoom, paid by survivor health.',
+    priority: '0.5',
+    changefreq: 'monthly',
+  },
 ];
 
 const STATIC_BY_PATH = new Map(STATIC_PUBLIC_PAGES.map((p) => [p.path, p]));
