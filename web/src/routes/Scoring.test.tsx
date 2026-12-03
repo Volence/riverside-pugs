@@ -42,6 +42,9 @@ describe('Scoring (health-run scoring explainer)', () => {
     expect(points).toContain('At half health, 247');
     expect(points).toContain('at 40% health that is 80');
     expect(points).toContain('bank 150');
+    expect(points).toContain('That ground is paid once the tank is gone, at the health you have then.');
+    expect(container.querySelector('#health')!.textContent).toContain('Team health is the four survivors averaged.');
+    expect([...container.querySelectorAll('#maps th')].map((th) => th.textContent)).toEqual(['Map', 'Length', 'Points']);
     const half = container.querySelector('#example')!.textContent!;
     expect(half).toContain('Total: 355 + 190 + 237 + 131 = 913');
     expect(half).toContain('100 + 90 = 190');

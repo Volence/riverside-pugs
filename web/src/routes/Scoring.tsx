@@ -96,12 +96,13 @@ export function Scoring() {
 
         <Panel id="health">
           <h3>How health is counted</h3>
-          <p>Every survivor is worth up to 100%.</p>
+          <p>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</p>
           <ul class="howto">
             <li>Solid health counts in full.</li>
             <li>Pills (held or eaten) and unused revives count for a quarter of their value.</li>
             <li>A survivor who is down counts no solid health.</li>
             <li>A dead survivor counts nothing.</li>
+            <li>Team health is the four survivors averaged.</li>
           </ul>
           <p>Going down can never raise your score.</p>
         </Panel>
@@ -117,7 +118,7 @@ export function Scoring() {
                 Example: Dead Air 3 has {n(DA3)} walking points. Walk half of it at full health and
                 the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
               </p>
-              <p>Walking is paused while a tank is alive, and paid once it is gone.</p>
+              <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
             </li>
             <li>
               <strong>Tank.</strong> 300 points on every map.
@@ -158,7 +159,7 @@ export function Scoring() {
           <div class="table-wrap">
             <table class="scoring-maps">
               <thead>
-                <tr><th>Map</th><th class="num">Length</th><th class="num">Walking points</th></tr>
+                <tr><th>Map</th><th class="num">Length</th><th class="num">Points</th></tr>
               </thead>
               {STOCK_MAP_LENGTHS.map(({ campaign, maps }) => (
                 <tbody key={campaign}>
