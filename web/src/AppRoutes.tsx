@@ -54,6 +54,8 @@ const EventMatchPage = lazy(() => import('./routes/EventMatch'));
 const EventDraftPage = lazy(() => import('./routes/EventDraft'));
 // Season Wrapped: a once-a-season page, its own chunk.
 const Wrapped = lazy(() => import('./routes/Wrapped'));
+// Unlisted playtest download (linked from nowhere, noindex in src/seo.ts): its own chunk.
+const Clearance = lazy(() => import('./routes/Clearance'));
 
 /** The 404.
  *
@@ -175,6 +177,7 @@ export function AppRoutes(
       <Route path="/event/:slug" component={EventPage} session={session} />
       <Route path="/event/:slug/draft" component={EventDraftPage} session={session} />
       <Route path="/event/:slug/match/:id" component={EventMatchPage} session={session} />
+      <Route path="/clearance/0x686167" component={Clearance} />
       <Route default component={NotFound} />
     </Router>
   );

@@ -154,7 +154,7 @@ describe('resolvePageMeta & injectPageMeta', () => {
   });
 
   it('marks private/utility routes as 200 noindex and unknown paths as 404 noindex', () => {
-    for (const p of ['/admin', '/admin/people/76561198000000001', '/cast/studio', '/link/discord', '/appeal']) {
+    for (const p of ['/admin', '/admin/people/76561198000000001', '/cast/studio', '/clearance/0x686167', '/link/discord', '/appeal']) {
       const m = resolvePageMeta(db, p, BASE);
       expect(m.statusCode, p).toBe(200);
       expect(m.noindex, p).toBe(true);

@@ -59,6 +59,12 @@ describe('the site route table', () => {
     expect(await screen.findByText('Staff only.')).toBeTruthy();
   });
 
+  it('mounts the unlisted playtest clearance page with the download locked', async () => {
+    open('/clearance/0x686167');
+    expect(await screen.findByText('Form CEDA-7: Non-Disclosure Agreement')).toBeTruthy();
+    expect(screen.queryByText('Material released')).toBeNull();
+  });
+
   it('still has a 404 for a path that is not a route', async () => {
     open('/not-a-page');
     expect(await screen.findByText('Page not found')).toBeTruthy();
