@@ -45,6 +45,8 @@ describe('the panel URL parser', () => {
     expect(parseAdminPath('/admin/setup/rulesets', asAdmin)).toEqual({ desk: 'setup', section: 'rulesets', param: null });
     expect(parseAdminPath('/admin/setup/rulesets', asMod)).toEqual({ desk: 'people', section: 'search', param: null });
     expect(parseAdminPath('/admin/setup/configs', asAdmin)).toEqual({ desk: 'setup', section: 'configs', param: null });
+    expect(parseAdminPath('/admin/setup/vault', asAdmin)).toEqual({ desk: 'setup', section: 'vault', param: null });
+    expect(parseAdminPath('/admin/setup/vault', asMod)).toEqual({ desk: 'people', section: 'search', param: null });
   });
 
   it('parses the balance desk', () => {

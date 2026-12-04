@@ -1,0 +1,24 @@
+/* Setup > Vault (AdminVault.tsx). */
+.vault-admin__head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.vault-admin__head h3 { margin: 0; }
+.vault-admin__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; }
+.vault-admin__field { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-3); min-width: 0; }
+.vault-admin__field input, .vault-admin__field textarea { width: 100%; }
+.vault-admin__label { font-family: var(--font-label); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.vault-admin__help { font-size: var(--fs-label); }
+.vault-admin__flags { border: 1px solid var(--border); padding: var(--sp-2) var(--sp-3) var(--sp-3); margin: 0 0 var(--sp-3); display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); }
+.vault-admin__flags legend { padding: 0 var(--sp-1); }
+.vault-admin__flags .vault-admin__help { flex-basis: 100%; margin: 0; }
+.vault-admin__flag { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.vault-admin__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.vault-admin__delete { margin-left: auto; }
+.vault-admin__upload { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--border); }
+.vault-admin__upload h4 { margin: 0 0 var(--sp-2); }
+.vault-admin__hash { word-break: break-all; }
+.vault-admin__state { font-family: var(--font-label); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.06em; padding: 2px var(--sp-2); border: 1px solid var(--border-strong); }
+.vault-admin__state.is-live { color: var(--win); border-color: var(--win); }
+.vault-admin__search { margin: var(--sp-3) 0; }
+.vault-admin__found { list-style: none; padding: 0; margin: 0 0 var(--sp-4); border: 1px solid var(--border); }
+.vault-admin__found li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); }
+.vault-admin__found li:last-child { border-bottom: 0; }
+.admin-table tr.is-selected td { background: var(--surface-2); }

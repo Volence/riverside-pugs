@@ -254,7 +254,7 @@ function isPrivateOrUtilityPath(path: string): boolean {
     path === '/admin' || path.startsWith('/admin/') ||
     path === '/bans' ||
     path === '/cast' || path.startsWith('/cast/') ||
-    path === '/clearance/0x686167' ||
+    path === '/clearance' || path.startsWith('/clearance/') ||
     path === '/link/discord' ||
     path === '/appeal' ||
     path === '/bookings' || path.startsWith('/booking/') ||

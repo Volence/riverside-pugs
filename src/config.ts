@@ -91,6 +91,10 @@ export interface Config {
    *  the database, never the addons directory: on Dallas that is the live game
    *  server's own addons folder. Each zip is deleted once uploaded. */
   campaignZipDir: string;
+  /** The clearance vault's files when R2 is not configured (src/vault.ts),
+   *  and its upload scratch space either way. Under data/, beside the
+   *  database, which deploy-web.sh already excludes. */
+  vaultDir: string;
   discord: DiscordConfig | null;
   twitch: TwitchConfig | null;
   /** Shared secret the boxes' ops scripts sign reports with (src/opsReport.ts).
@@ -150,6 +154,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     releasesDir: join(dirname(dbPath), 'releases'),
     communityDir: env.COMMUNITY_DIR?.trim() || join(dirname(dbPath), 'community'),
     campaignZipDir: join(dirname(dbPath), 'campaign-zips'),
+    vaultDir: join(dirname(dbPath), 'vault'),
     discord: loadDiscord(env),
     twitch: loadTwitch(env),
     opsReportSecret: env.OPS_REPORT_SECRET?.trim() || null,

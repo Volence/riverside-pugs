@@ -1,63 +1,19 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import type { Session } from '../hooks/useLiveState';
+import { ApiError } from '../api';
+import { vaultApi, type VaultFile } from './vaultApi';
 import './clearance.css';
 
 /**
- * Unlisted playtest download page (/clearance/0x686167), dressed as a
- * classified CEDA memo with a joke NDA the visitor "signs" before the download
- * unlocks. Nothing links here; the owner hands the URL out for an in-house
- * scrim. src/seo.ts serves it noindex.
+ * The clearance vault (/clearance, and /clearance/<code> for one file),
+ * dressed as classified CEDA paperwork. Linked from nowhere and served
+ * noindex (src/seo.ts).
  *
- * Keep every word on this page (and in this file) free of any hint of what the
- * package contains: players are meant to find out in the match.
- *
- * Nothing is sent to the server. Signing only sets a flag (and the typed name)
- * in this browser's localStorage, wrapped in try/catch.
+ * Everything about a file (its name, title and memo) comes from the server,
+ * and only for a player cleared for it (src/vault.ts canSee). This file holds
+ * no file's details, so the bundle has nothing to give away. Signing the joke
+ * NDA is recorded server side because it is what unlocks the download.
  */
-
-// ---------------------------------------------------------------------------
-// RELEASE CONSTANTS: the only lines to change when the file goes up.
-// Upload with scripts/upload-asset.ts, then paste the URL it prints, the exact
-// byte count (stat -c%s) and the sha256sum here. An empty URL keeps the button
-// in its "not yet released" state.
-// ---------------------------------------------------------------------------
-export const PACKAGE_FILENAME = 'test_0x686167.vpk';
-export const PACKAGE_URL = '';
-export const PACKAGE_BYTES: number | null = null;
-export const PACKAGE_SHA256 = '';
-/** Scrim time and server, shown under the download when set. Empty renders nothing. */
-export const SCRIM_WHEN = '';
-export const SCRIM_WHERE = '';
-// ---------------------------------------------------------------------------
-
-export interface Release {
-  url: string;
-  bytes: number | null;
-  sha256: string;
-  when: string;
-  where: string;
-}
-
-const RELEASE: Release = {
-  url: PACKAGE_URL, bytes: PACKAGE_BYTES, sha256: PACKAGE_SHA256, when: SCRIM_WHEN, where: SCRIM_WHERE,
-};
-
-export const CLEARANCE_STORE_KEY = 'clearance-0x686167';
-
-interface Signed { name: string }
-
-function readSigned(): Signed | null {
-  try {
-    const v = JSON.parse(localStorage.getItem(CLEARANCE_STORE_KEY) ?? 'null');
-    return v && typeof v === 'object' && typeof v.name === 'string' ? { name: v.name } : null;
-  } catch { return null; }
-}
-
-function writeSigned(v: Signed | null): void {
-  try {
-    if (v) localStorage.setItem(CLEARANCE_STORE_KEY, JSON.stringify(v));
-    else localStorage.removeItem(CLEARANCE_STORE_KEY);
-  } catch { /* private window: the page still works, it just forgets */ }
-}
 
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
@@ -66,7 +22,9 @@ export function fileSize(bytes: number): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
-/** A black bar. The text under it is filler, never anything real. */
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/** A black bar. There is no text under it. */
 function Bar({ w }: { w: number }) {
   return <span class="clr-redact" style={{ width: `${w}ch` }} title="Nice try." aria-label="redacted" role="img" />;
 }
@@ -92,184 +50,316 @@ function Seal() {
   );
 }
 
-const CLAUSES: { id: string; text: preact.ComponentChildren }[] = [
+function Head({ title, docno, stamp = 'Classified' }: { title: string; docno: preact.ComponentChildren; stamp?: string }) {
+  return (
+    <>
+      <p class="clr-banner">Classified &middot; Survivor eyes only &middot; Do not photocopy, fax or lick</p>
+      <header class="clr-head">
+        <Seal />
+        <div class="clr-head__text">
+          <p class="clr-agency">Civil Emergency and Defense Agency</p>
+          <p class="clr-office">Office of Outbreak Paperwork, Sub-basement&nbsp;3</p>
+          <h1 class="clr-title">{title}</h1>
+          <p class="clr-docno">{docno}</p>
+        </div>
+        <span class="clr-stamp clr-stamp--classified" aria-hidden="true">{stamp}</span>
+      </header>
+    </>
+  );
+}
+
+function Footer() {
+  return (
+    <footer class="clr-foot">
+      This vault is a gag for Riverside community playtests. CEDA is the made-up agency from Left 4
+      Dead, and nothing here is a real legal agreement. What we store: that you signed, the name you
+      typed and when, and when you downloaded each file. Staff can see that, so they know who has
+      the files before a test.
+    </footer>
+  );
+}
+
+function Memo({ children, title, docno }: { children: preact.ComponentChildren; title: string; docno: string }) {
+  return (
+    <article class="clr-doc">
+      <Head title={title} docno={docno} />
+      <section class="clr-body clr-body--memo">{children}</section>
+      <Footer />
+    </article>
+  );
+}
+
+/** Signed out: the cover, and no hint of what is inside. */
+function Cover({ next, pending }: { next: string; pending: boolean }) {
+  return (
+    <article class="clr-doc">
+      <Head title="Clearance Vault" docno="Restricted Records Facility · Authorized personnel only" stamp="Restricted" />
+      <section class="clr-body clr-body--memo">
+        <p>
+          This facility holds controlled material released to cleared field personnel. Present your
+          credentials to see what, if anything, has been released to you.
+        </p>
+        <p>Unauthorized visitors will be asked to leave, politely, and then less politely.</p>
+        {pending ? (
+          <p class="clr-plain">
+            Your credentials are on file but not yet active. Finish setting up your Riverside account, then come back.
+          </p>
+        ) : (
+          <a class="clr-download" href={`/auth/steam?next=${encodeURIComponent(next)}`} target="_top" rel="noopener">
+            Present credentials
+          </a>
+        )}
+      </section>
+      <Footer />
+    </article>
+  );
+}
+
+function NothingForYou() {
+  return (
+    <Memo title="Memorandum" docno="Re: your request for material">
+      <p><strong>No material is currently released to you.</strong></p>
+      <p>
+        CEDA thanks you for your patience and your continued calm. Should material be released to you,
+        it will appear here. Please do not refresh the page more than is strictly necessary.
+      </p>
+    </Memo>
+  );
+}
+
+function NoRecord() {
+  return (
+    <Memo title="No Record Found" docno="Re: the file you asked for">
+      <p>
+        CEDA has no record of the file you requested. Either it does not exist, or it does not exist
+        for you. Please do not ask again.
+      </p>
+      <p><a class="clr-back" href="/clearance">Return to the vault</a></p>
+    </Memo>
+  );
+}
+
+const CLAUSES: { id: string; text: (code: string) => preact.ComponentChildren }[] = [
   {
     id: 'tell',
-    text: <>I will not describe the contents of File 0x686167 to teammates, opponents,
-      spectators, casters, my Discord, my mother, or any survivor, immune or otherwise.
-      This includes voice chat, text chat, interpretive dance and meaningful looks.</>,
+    text: (code) => <>I will not describe the contents of File {code} to teammates, opponents,
+      spectators, casters, my Discord, my mother, or any survivor, immune or otherwise. This
+      includes voice chat, text chat, interpretive dance and meaningful looks.</>,
   },
   {
     id: 'peek',
-    text: <>I will not open, unpack, inspect or "just take a quick look at" the material
-      before the scrim, and I will not pass it to anyone who has not signed Form CEDA-7.</>,
+    text: () => <>I will not open, unpack, inspect or "just take a quick look at" the material
+      before the test, and I will not pass it to anyone who has not signed Form CEDA-7.</>,
   },
   {
     id: 'all',
-    text: <>I have read none of this and agree to all of it.</>,
+    text: () => <>I have not read any of this, and I agree to all of it anyway. (Yes, this box is
+      required too.)</>,
   },
 ];
 
-export function Clearance({ release = RELEASE }: { release?: Release } = {}) {
-  const [signed, setSigned] = useState<Signed | null>(() => readSigned());
-  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+/** What the disabled sign button says is still missing. */
+export function missingLine(ticks: boolean[], name: string): string | null {
+  const open = ticks.map((t, i) => (t ? 0 : i + 1)).filter(Boolean);
+  if (open.length === 1) return `Tick box ${open[0]} to continue`;
+  if (open.length > 1) return `Tick boxes ${open.slice(0, -1).join(', ')} and ${open[open.length - 1]} to continue`;
+  if (!name.trim()) return 'Type your name to sign';
+  return null;
+}
+
+function DefaultMemo({ code }: { code: string }) {
+  return (
+    <>
+      <p>
+        1. Under Emergency Directive 4-D (subsection: Probably Fine), CEDA is releasing File {code} to
+        a limited number of field personnel for a controlled evaluation exercise, hereafter "the test".
+      </p>
+      <p>
+        2. The contents of the file are <Bar w={14} />. Personnel who have evaluated the material
+        describe it as "<Bar w={8} />" and "wait, what?" CEDA has no further comment at this time, or
+        at any time.
+      </p>
+      <p>
+        3. CEDA reminds all personnel that there is no cause for alarm. Remain calm. Panic is reserved
+        for authorized staff, who are currently <Bar w={10} />.
+      </p>
+      <p>
+        4. Before the material can be released, personnel must complete Form CEDA-7 below. Please use a
+        pen. We do not have a pen.
+      </p>
+    </>
+  );
+}
+
+/** One file, as its own classified document with its own Form CEDA-7. */
+export function FileDoc({ initial }: { initial: VaultFile }) {
+  const [file, setFile] = useState(initial);
+  const [ticks, setTicks] = useState([false, false, false]);
   const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const [justSigned, setJustSigned] = useState(false);
+  const missing = missingLine(ticks, name);
+  const idBase = `clr-${file.code}`;
 
-  const ready = CLAUSES.every((c) => ticks[c.id]) && name.trim().length > 0;
-
-  const sign = (e: Event) => {
+  const submit = async (e: Event) => {
     e.preventDefault();
-    if (!ready) return;
-    const v = { name: name.trim().slice(0, 60) };
-    writeSigned(v);
-    setSigned(v);
-    setJustSigned(true);
-  };
-  const unsign = () => {
-    writeSigned(null);
-    setSigned(null);
-    setTicks({});
-    setName('');
-    setJustSigned(false);
+    if (missing || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await vaultApi.sign(file.code, name.trim());
+      setFile(r.file);
+      setJustSigned(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'CEDA could not file your form. Try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div class="page clr-page">
-      <article class="clr-doc" aria-label="Document CEDA-GF-0x686167">
-        <p class="clr-banner">Classified &middot; Survivor eyes only &middot; Do not photocopy, fax or lick</p>
+    <article class="clr-doc" aria-label={`File ${file.code}`}>
+      <Head title={file.title || 'Release of Controlled Material'}
+        docno={<>Document No. <a class="clr-docno__link" href={`/clearance/${file.code}`}>CEDA-GF/{file.code}</a> &middot; Copy <Bar w={3} /> of <Bar w={3} /></>} />
 
-        <header class="clr-head">
-          <Seal />
-          <div class="clr-head__text">
-            <p class="clr-agency">Civil Emergency and Defense Agency</p>
-            <p class="clr-office">Office of Outbreak Paperwork, Sub-basement&nbsp;3</p>
-            <h1 class="clr-title">Release of Controlled Material</h1>
-            <p class="clr-docno">Document No. CEDA-GF/0x686167-B &middot; Copy <Bar w={3} /> of <Bar w={3} /></p>
+      <dl class="clr-memo">
+        <dt>To</dt><dd>Field personnel of the Riverside evacuation effort (you)</dd>
+        <dt>From</dt><dd>Directorate of <Bar w={9} /> Affairs</dd>
+        <dt>Re</dt><dd>File {file.code} ("the material")</dd>
+        <dt>Date</dt><dd>Day <Bar w={3} /> of the situation, which is under control</dd>
+      </dl>
+
+      <section class="clr-body">
+        {file.memo ? file.memo.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>) : <DefaultMemo code={file.code} />}
+      </section>
+
+      <section class="clr-nda" aria-labelledby={`${idBase}-nda`}>
+        <h2 id={`${idBase}-nda`} class="clr-nda__title">Form CEDA-7: Non-Disclosure Agreement</h2>
+        <p class="clr-nda__sub">(Survivor edition. Supersedes Form CEDA-6, which was lost in the evacuation.)</p>
+        {file.signed ? (
+          <div class="clr-signed">
+            <p>Signed by <span class="clr-sig clr-sig--done">{file.signed.name}</span> on {when(file.signed.at)}, who agreed to all of it.</p>
+            <span class={`clr-stamp clr-stamp--cleared${justSigned ? ' is-fresh' : ''}`} aria-hidden="true">Cleared</span>
           </div>
-          <span class="clr-stamp clr-stamp--classified" aria-hidden="true">Classified</span>
-        </header>
+        ) : (
+          <form class="clr-form" onSubmit={submit}>
+            <p>I, the undersigned survivor, immune or otherwise, agree that:</p>
+            <ol class="clr-clauses">
+              {CLAUSES.map((c, i) => (
+                <li key={c.id}>
+                  <label class="clr-clause">
+                    <input type="checkbox" checked={ticks[i]}
+                      onChange={(e) => {
+                        const on = (e.currentTarget as HTMLInputElement).checked;
+                        setTicks((t) => t.map((v, j) => (j === i ? on : v)));
+                      }} />
+                    <span>{c.text(file.code)}</span>
+                  </label>
+                </li>
+              ))}
+            </ol>
+            <ol class="clr-fine" start={4}>
+              <li>A spoiler of any size will result in reassignment to evacuation-centre latrine duty,
+                followed by being left outside the next safe room. The door will be closed. It will not be
+                opened. We will hear you knocking.</li>
+              <li>CEDA's total liability for anything is one (1) bottle of pain pills, expired.</li>
+              <li>Should any clause above be found unenforceable, it will be enforced anyway, by Bill.</li>
+              <li>This agreement survives the end of the world, which is not happening.</li>
+            </ol>
+            <label class="clr-sigline">
+              <span class="clr-sigline__label">Survivor signature (type your name)</span>
+              <input class="clr-sig" type="text" maxLength={60} autoComplete="off" spellcheck={false}
+                value={name} onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <button class="clr-sign" type="submit" disabled={!!missing || busy}>
+              {busy ? 'Filing...' : missing ?? 'Sign and submit to CEDA'}
+            </button>
+            {error && <p class="clr-error" role="alert">{error}</p>}
+          </form>
+        )}
+      </section>
 
-        <dl class="clr-memo">
-          <dt>To</dt><dd>Field personnel of the Riverside evacuation effort (you)</dd>
-          <dt>From</dt><dd>Directorate of <Bar w={9} /> Affairs</dd>
-          <dt>Re</dt><dd>File 0x686167 ("the material")</dd>
-          <dt>Date</dt><dd>Day <Bar w={3} /> of the situation, which is under control</dd>
-        </dl>
-
-        <section class="clr-body">
-          <p>
-            1. Under Emergency Directive 4-D (subsection: Probably Fine), CEDA is releasing File
-            0x686167 to a limited number of field personnel for a controlled evaluation exercise,
-            hereafter "the scrim".
+      {file.signed && (
+        <section class="clr-release" aria-labelledby={`${idBase}-rel`}>
+          <h2 id={`${idBase}-rel`} class="clr-release__title">Material released</h2>
+          <div class="clr-file">
+            <a class="clr-download" href={vaultApi.downloadUrl(file.code)}
+              onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString() }))}>
+              Download {file.filename}
+            </a>
+            <dl class="clr-facts">
+              <dt>File</dt><dd><code>{file.filename}</code></dd>
+              {file.bytes !== null && <><dt>Size</dt><dd>{fileSize(file.bytes)}</dd></>}
+              {file.sha256 && <><dt>SHA-256</dt><dd><code class="clr-hash">{file.sha256}</code></dd></>}
+              {file.downloadedAt && <><dt>Downloaded</dt><dd>{when(file.downloadedAt)}</dd></>}
+              {file.expiresAt && <><dt>Withdrawn</dt><dd>{when(file.expiresAt)}</dd></>}
+            </dl>
+          </div>
+          <ol class="clr-steps">
+            <li>Close Left 4 Dead.</li>
+            <li>Put <code>{file.filename}</code> in{' '}
+              <code>Steam/<wbr />steamapps/<wbr />common/<wbr />left 4 dead/<wbr />left4dead/<wbr />addons</code>.</li>
+            <li>Start the game.</li>
+          </ol>
+          <p class="clr-plain">
+            In plain English: if you want the surprise, do not open the file or share it before the test.
           </p>
-          <p>
-            2. The contents of the file are <Bar w={14} />. Personnel who have evaluated the
-            material describe it as "<Bar w={8} />" and "wait, what?" CEDA has no further comment
-            at this time, or at any time.
-          </p>
-          <p>
-            3. CEDA reminds all personnel that there is no cause for alarm. Remain calm. Panic is
-            reserved for authorized staff, who are currently <Bar w={10} />.
-          </p>
-          <p>
-            4. Before the material can be released, personnel must complete Form CEDA-7 below.
-            Please use a pen. We do not have a pen.
-          </p>
-        </section>
-
-        <section class="clr-nda" aria-labelledby="clr-nda-title">
-          <h2 id="clr-nda-title" class="clr-nda__title">Form CEDA-7: Non-Disclosure Agreement</h2>
-          <p class="clr-nda__sub">(Survivor edition. Supersedes Form CEDA-6, which was lost in the evacuation.)</p>
-
-          {signed ? (
-            <div class="clr-signed">
-              <p>Signed by <span class="clr-sig clr-sig--done">{signed.name}</span>, who agreed to all of it.</p>
-              <span class={`clr-stamp clr-stamp--cleared${justSigned ? ' is-fresh' : ''}`} aria-hidden="true">Cleared</span>
-            </div>
-          ) : (
-            <form class="clr-form" onSubmit={sign}>
-              <p>I, the undersigned survivor, immune or otherwise, agree that:</p>
-              <ol class="clr-clauses">
-                {CLAUSES.map((c) => (
-                  <li key={c.id}>
-                    <label class="clr-clause">
-                      <input type="checkbox" checked={!!ticks[c.id]}
-                        onChange={(e) => {
-                          const on = (e.currentTarget as HTMLInputElement).checked;
-                          setTicks((t) => ({ ...t, [c.id]: on }));
-                        }} />
-                      <span>{c.text}</span>
-                    </label>
-                  </li>
-                ))}
-              </ol>
-              <ol class="clr-fine" start={4}>
-                <li>A spoiler of any size will result in reassignment to evacuation-centre latrine
-                  duty, followed by being left outside the next safe room. The door will be closed.
-                  It will not be opened. We will hear you knocking.</li>
-                <li>CEDA's total liability for anything is one (1) bottle of pain pills, expired.</li>
-                <li>Should any clause above be found unenforceable, it will be enforced anyway, by
-                  Bill.</li>
-                <li>This agreement survives the end of the world, which is not happening.</li>
-              </ol>
-              <label class="clr-sigline">
-                <span class="clr-sigline__label">Survivor signature (type your name)</span>
-                <input class="clr-sig" type="text" maxLength={60} autoComplete="off" spellcheck={false}
-                  value={name} onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
-              </label>
-              <button class="clr-sign" type="submit" disabled={!ready}>
-                {ready ? 'Sign and submit to CEDA' : 'Tick every box and sign to continue'}
-              </button>
-            </form>
+          {(file.when || file.where) && (
+            <p class="clr-when">
+              {file.when && <>When: <strong>{file.when}</strong></>}
+              {file.when && file.where && ' · '}
+              {file.where && <>Where: <strong>{file.where}</strong></>}
+            </p>
           )}
         </section>
-
-        {signed && (
-          <section class="clr-release" aria-labelledby="clr-release-title">
-            <h2 id="clr-release-title" class="clr-release__title">Material released</h2>
-            <div class="clr-file">
-              {release.url ? (
-                <a class="clr-download" href={release.url} download={PACKAGE_FILENAME}>
-                  Download {PACKAGE_FILENAME}
-                </a>
-              ) : (
-                <button class="clr-download" type="button" disabled>Not yet released</button>
-              )}
-              <dl class="clr-facts">
-                <dt>File</dt><dd><code>{PACKAGE_FILENAME}</code></dd>
-                <dt>Size</dt><dd>{release.bytes !== null ? fileSize(release.bytes) : 'with the release'}</dd>
-                <dt>SHA-256</dt><dd><code class="clr-hash">{release.sha256 || 'with the release'}</code></dd>
-              </dl>
-            </div>
-            <ol class="clr-steps">
-              <li>Close Left 4 Dead.</li>
-              <li>Put <code>{PACKAGE_FILENAME}</code> in{' '}
-                <code>Steam/<wbr />steamapps/<wbr />common/<wbr />left 4 dead/<wbr />left4dead/<wbr />addons</code>.</li>
-              <li>Start the game.</li>
-            </ol>
-            <p class="clr-plain">
-              In plain English: if you want the surprise, do not open the file or share it before the scrim.
-            </p>
-            {(release.when || release.where) && (
-              <p class="clr-when">
-                {release.when && <>When: <strong>{release.when}</strong></>}
-                {release.when && release.where && ' · '}
-                {release.where && <>Where: <strong>{release.where}</strong></>}
-              </p>
-            )}
-            <button class="clr-unsign" type="button" onClick={unsign}>Shred my form</button>
-          </section>
-        )}
-
-        <footer class="clr-foot">
-          This page is a gag for a Riverside community playtest. CEDA is the made-up agency from
-          Left 4 Dead, nothing here is a real agreement, and nothing you type is sent anywhere:
-          only this browser remembers that you signed.
-        </footer>
-      </article>
-    </div>
+      )}
+      <Footer />
+    </article>
   );
+}
+
+type Load =
+  | { kind: 'loading' }
+  | { kind: 'out' }
+  | { kind: 'list'; files: VaultFile[] }
+  | { kind: 'one'; file: VaultFile }
+  | { kind: 'none' }
+  | { kind: 'error' };
+
+export function Clearance({ code, session }: { code?: string; session: Session }) {
+  const [load, setLoad] = useState<Load>({ kind: 'loading' });
+  const signedIn = session.kind === 'active';
+
+  useEffect(() => {
+    if (!signedIn) return;
+    const ctrl = new AbortController();
+    setLoad({ kind: 'loading' });
+    (code ? vaultApi.one(code, ctrl.signal).then((r) => ({ kind: 'one', file: r.file }) as Load)
+      : vaultApi.list(ctrl.signal).then((r) => ({ kind: 'list', files: r.files }) as Load))
+      .then((l) => { if (!ctrl.signal.aborted) setLoad(l); })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 404) setLoad({ kind: 'none' });
+        else if (err instanceof ApiError && err.status === 401) setLoad({ kind: 'out' });
+        else setLoad({ kind: 'error' });
+      });
+    return () => ctrl.abort();
+  }, [code, signedIn]);
+
+  const path = code ? `/clearance/${code}` : '/clearance';
+  let body: preact.ComponentChildren;
+  if (session.kind === 'loading') body = <p class="clr-wait">Checking credentials...</p>;
+  else if (!signedIn) body = <Cover next={path} pending={session.kind === 'pending'} />;
+  else if (load.kind === 'loading') body = <p class="clr-wait">Retrieving records...</p>;
+  else if (load.kind === 'out') body = <Cover next={path} pending />;
+  else if (load.kind === 'none') body = <NoRecord />;
+  else if (load.kind === 'error') body = <Memo title="Records Unavailable" docno="Re: a filing problem"><p>The records office could not be reached. Try again in a minute.</p></Memo>;
+  else if (load.kind === 'one') body = <FileDoc initial={load.file} />;
+  else if (load.files.length === 0) body = <NothingForYou />;
+  else body = load.files.map((f) => <FileDoc key={f.code} initial={f} />);
+
+  return <div class="page clr-page">{body}</div>;
 }
 
 export default Clearance;

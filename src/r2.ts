@@ -249,6 +249,33 @@ export async function getRange(
   return { body, total };
 }
 
+/** How long R2 may take to start answering a whole-object GET. Only the wait
+ *  for the response headers is bounded: the body is a download a player may
+ *  take minutes over, and cutting it off mid-file would be worse than slow. */
+const GET_STREAM_HEADERS_TIMEOUT_MS = 15_000;
+
+/** A whole object as a stream, for a route that passes it on to the browser
+ *  without the object's key ever leaving this server (the clearance vault,
+ *  src/vault.ts). Null when it is not there. */
+export async function getStream(
+  cfg: R2Config, key: string,
+): Promise<{ body: ReadableStream<Uint8Array>; bytes: number } | null> {
+  const signed = signRequest(cfg, { method: 'GET', path: pathFor(cfg, key), headers: {}, payloadHash: EMPTY_SHA256 });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), GET_STREAM_HEADERS_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${cfg.endpoint}${pathFor(cfg, key)}`, {
+      method: 'GET', headers: { ...signed, 'accept-encoding': 'identity' }, signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok || !res.body) throw new Error(`R2 GET ${key} failed: ${res.status}`);
+  return { body: res.body, bytes: Number(res.headers.get('content-length') ?? 0) };
+}
+
 /** Where a stored demo lives, for the redirect. */
 export function publicUrlFor(cfg: R2Config, key: string): string {
   return `${cfg.publicUrl}/${encodeKey(key)}`;

@@ -386,3 +386,26 @@ input.clr-sig:focus-visible { border-bottom-color: var(--stamp); background: rgb
   .clr-nda { padding: var(--sp-3); }
   .clr-sign, .clr-download { width: 100%; }
 }
+
+/* The vault: several documents stack on one page. */
+.clr-doc + .clr-doc { margin-top: var(--sp-6); }
+
+.clr-body--memo { margin-top: var(--sp-4); }
+.clr-body--memo .clr-download { margin-top: var(--sp-2); }
+
+.clr-docno__link { color: inherit; text-decoration: underline dotted; }
+.clr-back { color: var(--ink); text-decoration: underline; }
+.clr-back:hover { color: var(--stamp); }
+
+.clr-error {
+  margin: var(--sp-2) 0 0;
+  color: var(--stamp) !important;
+  font-weight: 700;
+}
+
+.clr-wait {
+  color: var(--text-muted);
+  font-family: "Courier New", Courier, ui-monospace, monospace;
+  text-align: center;
+  padding: var(--sp-7) 0;
+}

@@ -48,6 +48,7 @@ describe('openDb', () => {
       'sourcetv_server_events', 'sourcetv_sessions', 'steam_signal_alerts',
       'team_invites', 'team_members', 'teams',
       'ticket_access', 'ticket_attachments', 'ticket_events', 'ticket_messages', 'ticket_notices', 'ticket_reports', 'ticket_threads', 'tickets', 'twitch_status',
+      'vault_access', 'vault_downloads', 'vault_files', 'vault_signatures',
       'weekly_award_weeks', 'weekly_awards',
     ]);
   });

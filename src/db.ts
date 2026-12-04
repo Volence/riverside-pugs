@@ -3447,6 +3447,56 @@ export function openDb(path: string): DB {
         )
     `);
   }
+  db.exec(`
+    -- The clearance vault (src/vault.ts, docs/vault.md): test files staff hand
+    -- to chosen players behind the /clearance page. store_key is NULL until a
+    -- file is uploaded and is never sent to a browser. enabled starts at 0,
+    -- and with no one named and every switch off only admins are cleared.
+    -- Deleting a row takes its list, signatures and downloads with it.
+    CREATE TABLE IF NOT EXISTS vault_files (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      code          TEXT    NOT NULL UNIQUE,
+      filename      TEXT    NOT NULL,
+      title         TEXT    NOT NULL DEFAULT '',
+      memo          TEXT    NOT NULL DEFAULT '',
+      store_key     TEXT,
+      bytes         INTEGER,
+      sha256        TEXT,
+      scrim_when    TEXT    NOT NULL DEFAULT '',
+      scrim_where   TEXT    NOT NULL DEFAULT '',
+      expires_at    TEXT,
+      enabled       INTEGER NOT NULL DEFAULT 0,
+      everyone      INTEGER NOT NULL DEFAULT 0,
+      grant_mods    INTEGER NOT NULL DEFAULT 0,
+      grant_casters INTEGER NOT NULL DEFAULT 0,
+      created_by    TEXT    NOT NULL,
+      created_at    TEXT    NOT NULL,
+      updated_at    TEXT    NOT NULL,
+      uploaded_at   TEXT
+    );
+    CREATE TABLE IF NOT EXISTS vault_access (
+      file_id  INTEGER NOT NULL REFERENCES vault_files(id) ON DELETE CASCADE,
+      steamid  TEXT    NOT NULL,
+      added_by TEXT    NOT NULL,
+      added_at TEXT    NOT NULL,
+      PRIMARY KEY (file_id, steamid)
+    );
+    -- The joke NDA, recorded because signing is what unlocks the download.
+    CREATE TABLE IF NOT EXISTS vault_signatures (
+      file_id    INTEGER NOT NULL REFERENCES vault_files(id) ON DELETE CASCADE,
+      steamid    TEXT    NOT NULL,
+      typed_name TEXT    NOT NULL,
+      signed_at  TEXT    NOT NULL,
+      PRIMARY KEY (file_id, steamid)
+    );
+    CREATE TABLE IF NOT EXISTS vault_downloads (
+      id      INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_id INTEGER NOT NULL REFERENCES vault_files(id) ON DELETE CASCADE,
+      steamid TEXT    NOT NULL,
+      at      TEXT    NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS vault_downloads_file ON vault_downloads (file_id, steamid);
+  `);
   markIgnoredLilac(db);
 
   seed(db);

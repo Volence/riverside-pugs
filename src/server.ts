@@ -4,6 +4,8 @@ import { pruneDemos } from './demoPrune.js';
 import { sweepDemos } from './demoOffload.js';
 import { sweepReplays } from './replayOffload.js';
 import { r2FromEnv, publicUrlFor } from './r2.js';
+import { vaultRoutes } from './routes/vault.js';
+import { diskVaultStore, r2VaultStore, type VaultStore } from './vault.js';
 import { reindexRecentMatches } from './reindex.js';
 import { claimNewcomerPosts } from './integrity/newcomer.js';
 import { recordInputStall } from './inputStalls.js';
@@ -265,6 +267,10 @@ export interface ServerDeps {
    *  results can be asserted without a real servers table. Defaults to every
    *  enabled server, resolved through transportFor. */
   installTargets?: () => InstallTarget[];
+  /** The clearance vault's storage; tests pass an in-memory one. */
+  vaultStore?: VaultStore;
+  /** Overrides the vault upload cap (src/vault.ts VAULT_MAX_BYTES). */
+  vaultMaxUploadBytes?: number;
   /** Overrides the campaign upload's multipart file-size limit. Injected in
    *  tests to exercise the truncation path without a multi-gigabyte body. */
   maxUploadBytes?: number;
@@ -2520,6 +2526,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     db: deps.db, addonsDir: deps.config.addonsDir, freeBytes: deps.freeBytes,
     installTargets: deps.installTargets, maxUploadBytes: deps.maxUploadBytes,
     consistencyListPath: deps.consistencyListPath, zips: campaignZips,
+  });
+  // The clearance vault (src/vault.ts): R2 when the site has it, else a
+  // folder beside the database. Either way the bytes are streamed through
+  // this server after its checks; no browser is ever given the object key.
+  const vaultStore: VaultStore = deps.vaultStore ?? (r2 ? r2VaultStore(r2) : diskVaultStore(deps.config.vaultDir));
+  await app.register(vaultRoutes, {
+    db: deps.db, store: vaultStore, workDir: join(deps.config.vaultDir, 'tmp'), maxUploadBytes: deps.vaultMaxUploadBytes,
   });
   // Built on first use, not here: constructing the store creates its folders,
   // and a server that nobody shares a HUD on (every test, a dev box) should

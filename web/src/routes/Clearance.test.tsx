@@ -1,78 +1,134 @@
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/preact';
-import { Clearance, CLEARANCE_STORE_KEY, PACKAGE_FILENAME, fileSize, type Release } from './Clearance';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { Clearance, fileSize, missingLine } from './Clearance';
+import type { VaultFile } from './vaultApi';
+import type { Session } from '../hooks/useLiveState';
 
-const RELEASED: Release = {
-  url: 'https://assets.example/playtest/r1/test.vpk', bytes: 1536, sha256: 'ab'.repeat(32), when: '', where: '',
+const ACTIVE = { kind: 'active', me: { steamid: '76561190000000001', name: 'Zoey' } } as unknown as Session;
+
+const FILE: VaultFile = {
+  code: '0xabc', filename: 'test_pack.vpk', title: '', memo: '', bytes: 1536, sha256: 'ab'.repeat(32),
+  when: '', where: '', expiresAt: null, signed: null, downloadedAt: null,
 };
 
-beforeEach(() => { localStorage.clear(); });
-afterEach(() => { cleanup(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function signForm(name = 'Zoey') {
-  for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
-  fireEvent.input(screen.getByRole('textbox'), { target: { value: name } });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign and submit to CEDA' }));
+/** fetch stub: a table of path -> [status, body]; POSTs go to `onPost`. */
+function stub(routes: Record<string, [number, unknown]>, onPost?: (url: string, body: unknown) => [number, unknown]) {
+  const fn = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && onPost) {
+      const [s, b] = onPost(url, JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(b), { status: s });
+    }
+    const [s, b] = routes[url] ?? [404, { error: 'not found' }];
+    return new Response(JSON.stringify(b), { status: s });
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
 }
 
-describe('the clearance page', () => {
-  it('keeps the download locked until every box is ticked and the form is signed', () => {
-    render(<Clearance release={RELEASED} />);
-    expect(screen.queryByText(`Download ${PACKAGE_FILENAME}`)).toBeNull();
-    const sign = screen.getByRole('button', { name: 'Tick every box and sign to continue' }) as HTMLButtonElement;
-    expect(sign.disabled).toBe(true);
+function tickAllAndSign(name = 'Zoey') {
+  for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
+  fireEvent.input(screen.getByRole('textbox'), { target: { value: name } });
+}
 
-    // Boxes alone are not enough: it needs a name too.
-    for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
-    expect((screen.getByRole('button', { name: /Tick every box/ }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.input(screen.getByRole('textbox'), { target: { value: '   ' } });
-    expect((screen.getByRole('button', { name: /Tick every box/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByText(`Download ${PACKAGE_FILENAME}`)).toBeNull();
+describe('the clearance vault page', () => {
+  it('signed out: the cover with a login button and no file list, and asks the server nothing', () => {
+    const f = stub({});
+    render(<Clearance session={{ kind: 'anonymous' }} />);
+    const login = screen.getByText('Present credentials') as HTMLAnchorElement;
+    expect(login.getAttribute('href')).toBe('/auth/steam?next=%2Fclearance');
+    expect(screen.queryByText(/Form CEDA-7/)).toBeNull();
+    expect(f).not.toHaveBeenCalled();
   });
 
-  it('unlocks the download after signing and remembers it in this browser only', () => {
-    const first = render(<Clearance release={RELEASED} />);
-    signForm('Zoey');
-    const link = screen.getByText(`Download ${PACKAGE_FILENAME}`) as HTMLAnchorElement;
-    expect(link.getAttribute('href')).toBe(RELEASED.url);
-    expect(screen.getByText('1.5 KB')).toBeTruthy();
-    expect(screen.getByText(RELEASED.sha256)).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(CLEARANCE_STORE_KEY)!)).toEqual({ name: 'Zoey' });
-    first.unmount();
+  it('a deep link signed out returns to that file after login', () => {
+    stub({});
+    render(<Clearance code="0xabc" session={{ kind: 'anonymous' }} />);
+    expect((screen.getByText('Present credentials') as HTMLAnchorElement).getAttribute('href')).toBe('/auth/steam?next=%2Fclearance%2F0xabc');
+  });
 
-    render(<Clearance release={RELEASED} />);
-    expect(screen.getByText(`Download ${PACKAGE_FILENAME}`)).toBeTruthy();
+  it('cleared for nothing: the deadpan memo, with no counts', async () => {
+    stub({ '/api/vault': [200, { files: [] }] });
+    render(<Clearance session={ACTIVE} />);
+    expect(await screen.findByText('No material is currently released to you.')).toBeTruthy();
+  });
+
+  it('a code that is missing or not yours: the same no-record memo', async () => {
+    stub({});
+    render(<Clearance code="0xnope" session={ACTIVE} />);
+    expect(await screen.findByText('No Record Found')).toBeTruthy();
+    expect(screen.queryByText(/Form CEDA-7/)).toBeNull();
+  });
+
+  it('a cleared file: download locked, the button says what is missing, then signing unlocks it', async () => {
+    const posts: unknown[] = [];
+    stub({ '/api/vault': [200, { files: [FILE] }] }, (url, body) => {
+      posts.push([url, body]);
+      return [200, { file: { ...FILE, signed: { name: 'Zoey', at: '2026-12-04T10:00:00Z' } } }];
+    });
+    render(<Clearance session={ACTIVE} />);
+    await screen.findByText('Form CEDA-7: Non-Disclosure Agreement');
+    expect(screen.queryByText('Download test_pack.vpk')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Tick boxes 1, 2 and 3 to continue' })).toBeTruthy();
+
+    const boxes = screen.getAllByRole('checkbox');
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+    expect((screen.getByRole('button', { name: 'Tick box 3 to continue' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(boxes[2]);
+    expect((screen.getByRole('button', { name: 'Type your name to sign' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.input(screen.getByRole('textbox'), { target: { value: 'Zoey' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign and submit to CEDA' }));
+
+    const link = await screen.findByText('Download test_pack.vpk') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/api/vault/0xabc/download');
+    expect(posts).toEqual([['/api/vault/0xabc/sign', { name: 'Zoey', agree: [true, true, true] }]]);
+    expect(screen.getByText('1.5 KB')).toBeTruthy();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
   });
 
-  it('shows a disabled "not yet released" button while the URL is empty', () => {
-    render(<Clearance release={{ url: '', bytes: null, sha256: '', when: '', where: '' }} />);
-    signForm();
-    const btn = screen.getByRole('button', { name: 'Not yet released' }) as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
-    expect(screen.queryByText(`Download ${PACKAGE_FILENAME}`)).toBeNull();
-    expect(screen.queryByText(/When:|Where:/)).toBeNull();
+  it('box 3 reads as required', async () => {
+    stub({ '/api/vault': [200, { files: [FILE] }] });
+    render(<Clearance session={ACTIVE} />);
+    expect(await screen.findByText(/Yes, this box is required too/)).toBeTruthy();
   });
 
-  it('shows the scrim time and server only when they are set', () => {
-    render(<Clearance release={{ ...RELEASED, when: 'Saturday 8pm ET', where: 'Dallas #1' }} />);
-    signForm();
-    expect(screen.getByText('Saturday 8pm ET')).toBeTruthy();
+  it('an already signed file shows the download at once, with when and where when set', async () => {
+    stub({ '/api/vault/0xabc': [200, { file: { ...FILE, signed: { name: 'Z', at: '2026-12-04T10:00:00Z' }, when: 'Sat 9pm', where: 'Dallas #1' } }] });
+    render(<Clearance code="0xabc" session={ACTIVE} />);
+    expect(await screen.findByText('Download test_pack.vpk')).toBeTruthy();
+    expect(screen.getByText('Sat 9pm')).toBeTruthy();
     expect(screen.getByText('Dallas #1')).toBeTruthy();
   });
 
-  it('can shred the form to lock it again', () => {
-    render(<Clearance release={RELEASED} />);
-    signForm();
-    fireEvent.click(screen.getByRole('button', { name: 'Shred my form' }));
-    expect(screen.queryByText(`Download ${PACKAGE_FILENAME}`)).toBeNull();
-    expect(localStorage.getItem(CLEARANCE_STORE_KEY)).toBeNull();
+  it('shows the server\'s refusal when signing fails', async () => {
+    stub({ '/api/vault': [200, { files: [FILE] }] }, () => [429, { error: 'Too many attempts. Wait a minute.' }]);
+    render(<Clearance session={ACTIVE} />);
+    await screen.findByText('Form CEDA-7: Non-Disclosure Agreement');
+    tickAllAndSign();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign and submit to CEDA' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Too many attempts. Wait a minute.'));
   });
 
-  it('formats sizes', () => {
+  it('uses a file\'s own memo and title when it has them', async () => {
+    stub({ '/api/vault': [200, { files: [{ ...FILE, title: 'Field kit', memo: 'First para.\n\nSecond para.' }] }] });
+    render(<Clearance session={ACTIVE} />);
+    expect(await screen.findByText('Field kit')).toBeTruthy();
+    expect(screen.getByText('Second para.')).toBeTruthy();
+  });
+});
+
+describe('helpers', () => {
+  it('missingLine names exactly what is missing', () => {
+    expect(missingLine([false, true, true], 'a')).toBe('Tick box 1 to continue');
+    expect(missingLine([false, true, false], '')).toBe('Tick boxes 1 and 3 to continue');
+    expect(missingLine([true, true, true], '  ')).toBe('Type your name to sign');
+    expect(missingLine([true, true, true], 'Zoey')).toBeNull();
+  });
+  it('fileSize', () => {
     expect(fileSize(900)).toBe('900 bytes');
     expect(fileSize(5 * 1024)).toBe('5.0 KB');
-    expect(fileSize(300 * 1024)).toBe('300 KB');
     expect(fileSize(3 * 1024 * 1024)).toBe('3.0 MB');
   });
 });
