@@ -24,9 +24,42 @@ const STATIC_TITLES: Record<string, string> = {
   '/teams': 'Competitive L4D1 Teams | Riverside',
   '/scrims': 'L4D1 Scrims | Riverside',
   '/help/consistency': 'Fixing L4D1 Consistency Errors | Riverside',
-  '/scoring': 'Health-run Scoring (in testing) | Riverside',
   '/wrapped': 'Season Wrapped | Riverside',
 };
+
+/** /scoring's title follows the site setting health_run_real_mode (src/seo.ts
+ *  SCORING_TITLE does the same on the server): "(in testing)" while it is
+ *  off, without it once it is all_pugs. */
+export const SCORING_TITLE = 'Health-run Scoring | Riverside';
+export const SCORING_TITLE_TESTING = 'Health-run Scoring (in testing) | Riverside';
+
+/** The setting as this tab last learned it (the /scoring page reads it from
+ *  /api/scoring/recent `mode`), or null before it has. */
+let scoringReal: boolean | null = null;
+const listeners = new Set<() => void>();
+
+/** The /scoring page tells the titles what the setting is; anything showing a
+ *  title (QueueBar) is told to look again when it changes. */
+export function setScoringRealMode(real: boolean): void {
+  if (scoringReal === real) return;
+  scoringReal = real;
+  for (const fn of [...listeners]) fn();
+}
+
+/** Called whenever a title above can have changed; returns the unsubscribe. */
+export function onPageTitlesChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+/** For tests: forget what the setting was. */
+export function resetScoringRealModeForTests(): void {
+  scoringReal = null;
+}
+
+function scoringTitle(): string | null {
+  return scoringReal === null ? null : scoringReal ? SCORING_TITLE : SCORING_TITLE_TESTING;
+}
 
 function normalizePath(path: string): string {
   const clean = path.split('?')[0].split('#')[0];
@@ -35,15 +68,19 @@ function normalizePath(path: string): string {
 }
 
 /** Exact title for a static route, or null for dynamic routes where the server
- *  already injected a richer title on initial load. */
+ *  already injected a richer title on initial load. /scoring is null until
+ *  the page has learned the setting (the server's title is right until then). */
 export function staticTitleForPath(path: string): string | null {
-  return STATIC_TITLES[normalizePath(path)] ?? null;
+  const p = normalizePath(path);
+  if (p === '/scoring') return scoringTitle();
+  return STATIC_TITLES[p] ?? null;
 }
 
 /** Fallback title when navigating client-side to a dynamic route. */
 export function fallbackTitleForPath(path: string): string {
   const p = normalizePath(path);
   if (STATIC_TITLES[p]) return STATIC_TITLES[p];
+  if (p === '/scoring') return scoringTitle() ?? SCORING_TITLE_TESTING;
   if (p.startsWith('/news/')) return 'News | Riverside';
   if (p.startsWith('/player/')) return 'Player Profile | Riverside';
   if (p.startsWith('/match/')) return 'Match Details | Riverside';

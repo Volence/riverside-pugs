@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { StateSnapshot } from '../api';
 import { QUEUE_SIZE } from '../queueSize';
 import { campaignName, fmtClock, secondsLeft } from '../format';
 import { useSecondsLeft } from './Countdown';
 import { playPopSound } from '../popSound';
-import { fallbackTitleForPath, staticTitleForPath } from '../pageTitle';
+import { fallbackTitleForPath, onPageTitlesChange, staticTitleForPath } from '../pageTitle';
 
 const URGENT_AT = 10;
 
@@ -121,6 +121,10 @@ export function QueueBar({ state, path }: { state: StateSnapshot | null; path: s
 
   const initialPath = useRef(path);
   const baseTitle = useRef(staticTitleForPath(path) ?? (document.title || 'Riverside'));
+  // A title can change without a route change (/scoring once it learns the
+  // site setting): look again when pageTitle.ts says so.
+  const [titlesVersion, setTitlesVersion] = useState(0);
+  useEffect(() => onPageTitlesChange(() => setTitlesVersion((v) => v + 1)), []);
 
   useEffect(() => {
     const exact = staticTitleForPath(path);
@@ -130,7 +134,7 @@ export function QueueBar({ state, path }: { state: StateSnapshot | null; path: s
       baseTitle.current = fallbackTitleForPath(path);
     }
     if (title === null) document.title = baseTitle.current;
-  }, [path, title]);
+  }, [path, title, titlesVersion]);
 
   useEffect(() => {
     if (title === null) return;

@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/preact';
+import { render, screen, cleanup, act } from '@testing-library/preact';
 import { LocationProvider } from 'preact-iso';
 import type { StateSnapshot } from '../api';
 import { QueueBar, queueBarStatus } from './QueueBar';
+import { resetScoringRealModeForTests, setScoringRealMode } from '../pageTitle';
 
 afterEach(() => {
   cleanup();
@@ -152,6 +153,18 @@ describe('QueueBar', () => {
   it('puts the countdown in the tab title so another tab shows it', () => {
     renderBar(snap({ lobby: lobby('ready_check', Date.now() + 30_000) }));
     expect(document.title).toMatch(/Ready check/);
+  });
+
+  it('/scoring keeps the server\'s title until the page learns the setting, then follows it', () => {
+    resetScoringRealModeForTests();
+    document.title = 'Health-run Scoring | Riverside';
+    renderBar(EMPTY, '/scoring');
+    expect(document.title).toBe('Health-run Scoring | Riverside');
+    act(() => setScoringRealMode(false));
+    expect(document.title).toBe('Health-run Scoring (in testing) | Riverside');
+    act(() => setScoringRealMode(true));
+    expect(document.title).toBe('Health-run Scoring | Riverside');
+    resetScoringRealModeForTests();
   });
 
   it('survives a null state, which is what an anonymous viewer has', () => {

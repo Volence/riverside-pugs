@@ -5,6 +5,7 @@ import { loadConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
 import { stubOrchestrator } from './helpers.js';
 import { buildRobotsTxt, buildSitemapXml, injectPageMeta, resolvePageMeta } from '../src/seo.js';
+import { setHealthRunRealMode } from '../src/healthRunMode.js';
 
 const BASE = 'https://riverside.example';
 const SHELL = `<!doctype html>
@@ -56,6 +57,17 @@ describe('resolvePageMeta & injectPageMeta', () => {
       expect(meta.title).toContain(fragment);
       expect(meta.description.length).toBeGreaterThan(40);
     }
+  });
+
+  it('/scoring says in testing while health_run_real_mode is off, and drops it once it is all_pugs', () => {
+    expect(resolvePageMeta(db, '/scoring', BASE).title).toBe('Health-run Scoring (in testing) | Riverside');
+    setHealthRunRealMode(db, 'all_pugs');
+    const real = resolvePageMeta(db, '/scoring', BASE);
+    expect(real.title).toBe('Health-run Scoring | Riverside');
+    expect(real.description).not.toMatch(/testing/);
+    expect(real.canonicalPath).toBe('/scoring');
+    setHealthRunRealMode(db, 'off');
+    expect(resolvePageMeta(db, '/scoring', BASE).title).toBe('Health-run Scoring (in testing) | Riverside');
   });
 
   it('resolves published news posts as Article metadata and hides drafts as 404', () => {

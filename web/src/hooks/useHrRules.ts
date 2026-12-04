@@ -1,3 +1,5 @@
+import { createContext } from 'preact';
+import { useContext } from 'preact/hooks';
 import { api, type HrRuleNumbers } from '../api';
 import { useFetch } from './useFetch';
 import { HR2 } from '../../../src/altScore';
@@ -55,4 +57,15 @@ export function hrRulesOf(body: RulesBody): HrRules {
 export function useHrRules(): HrRules {
   const res = useFetch((s) => api.scoringRecent(s), []);
   return hrRulesOf(res.data);
+}
+
+/** The rule numbers for the /scoring pictures (components/scoring/*): the
+ *  page provides the set hrRulesOf gives it; with no provider (the Discord
+ *  card script, a picture rendered on its own in a test) they draw with the
+ *  built-in numbers. */
+export const HrRulesContext = createContext<HrRules>(BUILT_IN_HR_RULES);
+
+/** The rule numbers a /scoring picture draws with (see HrRulesContext). */
+export function useHrRulesInScope(): HrRules {
+  return useContext(HrRulesContext);
 }

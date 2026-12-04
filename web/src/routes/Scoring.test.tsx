@@ -10,6 +10,7 @@ vi.mock('../api', async (importOriginal) => {
 });
 const { Scoring, STOCK_MAP_LENGTHS, walkingPoints } = await import('./Scoring');
 const { ALT_MAP_LENGTHS } = await import('../../../src/altMapLengthTable');
+const { fallbackTitleForPath, resetScoringRealModeForTests, staticTitleForPath } = await import('../pageTitle');
 
 afterEach(() => {
   cleanup();
@@ -67,17 +68,36 @@ describe('Scoring (health-run scoring explainer)', () => {
   it('keeps the worked examples right', () => {
     const { container } = render(<Scoring />);
     const points = container.querySelector('#points')!.textContent!;
-    expect(points).toContain('on a map with 987 walking points');
+    expect(points).toContain('On a map with 987 walking points');
     expect(points).toContain('the team earns 494');
     expect(points).toContain('At half health, 247');
-    expect(points).toContain('at 40% health that is 80');
+    expect(points).toContain('at 40% team health when it dies that is 80');
+    // One picture per part, each with its takeaway.
+    for (const id of ['walk-visual', 'tank-visual', 'saferoom-visual']) expect(container.querySelector(`#points [data-testid="${id}"]`)).toBeTruthy();
+    expect(points).toContain('Same ground, fewer points once you are hurt.');
+    expect(points).toContain('Everyone who gets in banks their own share, at their own health.');
     expect(points).toContain('bank 150');
     expect(points).toContain('That ground is paid once the tank is gone, at the health you have then.');
-    expect(container.querySelector('#health')!.textContent).toContain('Team health is the four survivors averaged.');
+    const health = container.querySelector('#health')!.textContent!;
+    expect(health).toContain('Team health is the four survivors averaged.');
+    expect(health).toContain('Temp health is worth a quarter of green health, point for point.');
+    expect(health).toContain('Unused revives count the same way: a quarter.');
+    expect(health).not.toMatch(/counts? (for )?a quarter/);
     expect([...container.querySelectorAll('#maps th')].map((th) => th.textContent)).toEqual(['Map', 'Length', 'Points']);
     const half = container.querySelector('#example')!.textContent!;
     expect(half).toContain('Total: 355 + 190 + 237 + 131 = 913');
     expect(half).toContain('100 + 90 = 190');
+  });
+
+  it('puts the two visuals right after Why, before the rules in words, and the index follows', () => {
+    const { container } = render(<Scoring />);
+    const ids = [...container.querySelectorAll('section.panel')].map((p) => p.id);
+    expect(ids.slice(0, 4)).toEqual(['why', 'health', 'example', 'points']);
+    expect(container.querySelector('#health [data-testid="health-builder"]')).toBeTruthy();
+    expect(container.querySelector('#example [data-testid="half-playback"]')).toBeTruthy();
+    const toc = [...container.querySelectorAll('.doc__toc a')].map((a) => [a.getAttribute('href'), a.textContent]);
+    expect(toc.slice(0, 4)).toEqual([['#why', 'Why'], ['#health', 'Your health'], ['#example', 'A half, played out'], ['#points', 'Three ways to earn points']]);
+    for (const [href] of toc) expect(container.querySelector(href!)).toBeTruthy();
   });
 
   it('shows the in-game commands and links the Discord feedback thread', () => {
@@ -208,6 +228,47 @@ describe('Scoring when health-run scoring is the real scoring', () => {
   });
 });
 
+describe('Scoring: the hold finale picture', () => {
+  it('shows Swamp Fever 4 with the short finale at the built-in numbers: 512 + 250 + 300 + 500 = 1,562', () => {
+    const { container } = render(<Scoring />);
+    const ids = [...container.querySelectorAll('section.panel')].map((p) => p.id);
+    expect(ids.indexOf('finale')).toBe(ids.indexOf('points') + 1);
+    expect(screen.getByTestId('hold-sum').textContent).toBe('512 + 250 + 300 + 500 = 1,562 at full health');
+    const parts = screen.getAllByTestId('hold-part').map((e) => e.textContent);
+    expect(parts[0]).toContain('Walk to the button512');
+    expect(parts[1]).toContain('Hold off the hordeup to 250');
+    expect(parts[1]).toContain('Paid by time held, at your health. All of it after 75 seconds, or as soon as the tank comes. You can hold anywhere.');
+    expect(parts[2]).toContain('Tank300');
+    expect(parts[3]).toContain('Each survivor who gets on banks up to 125, at their own health. Anyone left behind banks 0.');
+    expect(screen.getByTestId('scoring-holdout').textContent).toContain('each horde adds up to 250 walking points');
+  });
+});
+
+describe('Scoring: the tab title follows the site setting', () => {
+  beforeEach(() => resetScoringRealModeForTests());
+  afterEach(() => resetScoringRealModeForTests());
+
+  it('says in testing while it is off and drops it once it is all_pugs', async () => {
+    expect(staticTitleForPath('/scoring')).toBeNull();
+    expect(fallbackTitleForPath('/scoring')).toBe('Health-run Scoring (in testing) | Riverside');
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], mode: 'off' });
+    const a = render(<Scoring />);
+    await waitFor(() => expect(staticTitleForPath('/scoring')).toBe('Health-run Scoring (in testing) | Riverside'));
+    a.unmount();
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], mode: 'all_pugs' });
+    render(<Scoring />);
+    await waitFor(() => expect(staticTitleForPath('/scoring')).toBe('Health-run Scoring | Riverside'));
+    expect(fallbackTitleForPath('/scoring')).toBe('Health-run Scoring | Riverside');
+  });
+
+  it('leaves the title to the server when the load fails', async () => {
+    mockApi.scoringRecent.mockRejectedValue(new Error('boom'));
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('Could not load'));
+    expect(staticTitleForPath('/scoring')).toBeNull();
+  });
+});
+
 describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54)', () => {
   const SITE = {
     walkRate: 40, walkCap: 1200, walkFallback: 700, tankDmgPool: 150, tankHealthPool: 250, doorPool: 400,
@@ -219,16 +280,29 @@ describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54
     const { container } = render(<Scoring />);
     await waitFor(() => expect(container.querySelector('#points')!.textContent).toContain('Every 1,000 units of map is worth 40 points'));
     const points = container.querySelector('#points')!.textContent!;
-    expect(points).toContain('Tank. 400 points on every map.');
-    expect(points).toContain('150 for the damage you do to it: kill it for all 150, or wipe while it still has a quarter of its health for 113.');
-    expect(points).toContain('250 more for your team\'s health when it dies. Example: at 40% health that is 100.');
-    expect(points).toContain('Saferoom. 400 points. Each survivor inside banks up to 100');
+    expect(points).toContain('Tank. 400 points: 150 for the damage you do to it, and 250 for your team\'s health when it dies.');
+    expect(points).toContain('Tank damage: kill it for all 150, or wipe while it still has a quarter of its health for 113.');
+    expect(points).toContain('Tank health: at 40% team health when it dies that is 100.');
+    expect(points).toContain('Saferoom. 400 points. Each survivor inside banks up to 100, by their own health.');
     expect(points).toContain('bank 120');
-    expect(points).toContain('each horde adds up to 300 walking points');
-    expect(points).toContain('after 90 seconds');
-    expect(points).toContain('walking never goes above 1,200');
-    expect(container.querySelector('#health')!.textContent).toContain('count for half of their value');
+    // The pictures draw with the site's numbers too.
+    expect(screen.getByTestId('saferoom-sum').textContent).toBe('88 + 56 + 32 + 0 = 176 of 400');
+    expect(screen.getByTestId('tank-untouched').textContent).toContain('0 of 400');
+    expect([...screen.getByTestId('walk-marks').querySelectorAll('.pv-walk__val')].pop()!.textContent).toBe('566 of 1,039');
+    const finale = container.querySelector('#finale')!.textContent!;
+    expect(finale).toContain('each horde adds up to 300 walking points');
+    expect(finale).toContain('after 90 seconds');
+    expect(finale).toContain('walking never goes above 1,200');
+    // Swamp Fever 4: 13,480 units at 40 per 1,000 is 539, the horde 300, tank 400, rescue 400.
+    expect(screen.getByTestId('hold-sum').textContent).toBe('539 + 300 + 400 + 400 = 1,639 at full health');
+    expect(finale).toContain('All of it after 90 seconds');
+    const health = container.querySelector('#health')!.textContent!;
+    expect(health).toContain('Temp health is worth half of green health, point for point.');
+    expect(health).toContain('Unused revives count the same way: half.');
+    expect(screen.getByTestId('hb-split').textContent).toContain('Temp health is worth half of green health');
     expect(container.querySelector('#example')!.textContent).toContain('150 + 113 = 263');
+    expect(screen.getByTestId('meter-tank').textContent).toContain('150 for damage, 250 x team health when it dies.');
+    expect(screen.getByTestId('meter-door').textContent).toContain('100 x health for each survivor who gets in.');
     expect(container.querySelector('#maps')!.textContent).toContain('use the same 40 points per 1,000 units, capped at 1,200 walking points');
     expect(container.querySelector('#maps')!.textContent).toContain('The table shows each map\'s own length. A finale where you hold out adds up to 300 walking points per horde on top of that, paid at your health like other walking, still within the cap.');
     // Dead Air 3 at 40 per 1,000: 1,039.
@@ -241,9 +315,17 @@ describe('Scoring: rule numbers and hold finales from the site (pug-match 0.3.54
     const { container } = render(<Scoring />);
     await waitFor(() => expect(container.querySelector('#recent')!.textContent).toContain('No matches yet.'));
     const points = container.querySelector('#points')!.textContent!;
-    expect(points).toContain('Tank. 300 points on every map.');
-    expect(points).toContain('each horde adds up to 250 walking points');
-    expect(container.querySelector('#health')!.textContent).toContain('count for a quarter of their value');
+    expect(points).toContain('Tank. 300 points: 100 for the damage you do to it, and 200 for your team\'s health when it dies.');
+    expect(container.querySelector('#finale')!.textContent).toContain('each horde adds up to 250 walking points');
+    expect(container.querySelector('#health')!.textContent).toContain('Temp health is worth a quarter of green health, point for point.');
+    expect(screen.getByTestId('saferoom-sum').textContent).toBe('110 + 70 + 40 + 0 = 220 of 500');
+  });
+
+  it('a revive weight unlike the temp weight is said on its own line', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], rules: { ...SITE, pills: 0.25, revives: 0.5 } });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(container.querySelector('#health')!.textContent).toContain('Unused revives are worth half of green health, point for point.'));
+    expect(container.querySelector('#health')!.textContent).toContain('Temp health is worth a quarter of green health, point for point.');
   });
 
   it('says where a recent match\'s walking includes a holdout', async () => {

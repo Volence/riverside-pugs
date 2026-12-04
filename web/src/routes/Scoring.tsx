@@ -1,3 +1,4 @@
+import { useEffect } from 'preact/hooks';
 import { api } from '../api';
 import { useFetch } from '../hooks/useFetch';
 import { Empty, Panel } from '../components/bits';
@@ -5,7 +6,14 @@ import { PageHeader } from '../components/PageHeader';
 import { DocLayout, type DocSection } from '../components/DocLayout';
 import { campaignName, chapterOrdinal, fmtDate, mapName } from '../format';
 import { ALT_MAP_LENGTHS, STOCK_VERSUS_MAPS } from '../../../src/altMapLengthTable';
-import { BUILT_IN_HR_RULES, hrRulesOf, type HrRules } from '../hooks/useHrRules';
+import { BUILT_IN_HR_RULES, HrRulesContext, hrRulesOf, type HrRules } from '../hooks/useHrRules';
+import { HealthBuilder } from '../components/scoring/HealthBuilder';
+import { HalfPlayback } from '../components/scoring/HalfPlayback';
+import {
+  HoldFinaleVisual, SAFEROOM_TAKEAWAY, SaferoomVisual, TANK_TAKEAWAY, TankVisual, WALK_TAKEAWAY, WalkingVisual,
+} from '../components/scoring/PartVisuals';
+import { REVIVE_HEALTH, quarterRule, reviveRule } from '../components/scoring/healthModel';
+import { setScoringRealMode } from '../pageTitle';
 
 /** The built-in walking rate and cap (the page shows the live ones from
  *  /api/scoring/recent, see hrRulesOf). */
@@ -54,15 +62,6 @@ export function examplesOf(r: HrRules) {
   };
 }
 
-/** A weight in words: 0.25 is "a quarter". */
-function shareWords(w: number): string {
-  if (w === 0.25) return 'a quarter';
-  if (w === 0.5) return 'half';
-  if (w === 0.75) return 'three quarters';
-  if (w === 1) return 'all';
-  return `${Math.round(w * 1000) / 10}%`;
-}
-
 const n = (v: number) => v.toLocaleString('en-US');
 
 /** With health-run scoring the real scoring (the admin setting is
@@ -73,9 +72,10 @@ const sectionsFor = (live: boolean): DocSection[] => live
 
 const SECTIONS: DocSection[] = [
   { id: 'why', label: 'Why' },
-  { id: 'health', label: 'How health is counted' },
+  { id: 'health', label: 'Your health' },
+  { id: 'example', label: 'A half, played out' },
   { id: 'points', label: 'Three ways to earn points' },
-  { id: 'example', label: 'One half, start to finish' },
+  { id: 'finale', label: 'Finales where you hold out' },
   { id: 'maps', label: 'Walking points by map' },
   { id: 'in-game', label: 'See it in game' },
   { id: 'recent', label: 'Recent matches' },
@@ -190,207 +190,231 @@ export function Scoring() {
   // ones until the list loads or when it fails.
   const rules = hrRulesOf(recent.data);
   const ex = examplesOf(rules);
-  const weights = rules.pills === rules.revives
-    ? <li>Pills (held or eaten) and unused revives count for {shareWords(rules.pills)} of their value.</li>
-    : (
-      <>
-        <li>Pills (held or eaten) count for {shareWords(rules.pills)} of their value.</li>
-        <li>Unused revives count for {shareWords(rules.revives)} of their value.</li>
-      </>
-    );
+  // The tab title follows the same setting (pageTitle.ts; src/seo.ts on the server).
+  useEffect(() => { if (recent.data) setScoringRealMode(real); }, [recent.data, real]);
   return (
-    <div class="page page--list">
-      {real ? (
-        <>
-          <PageHeader eyebrow="Scoring" title="Health-run scoring" />
-          <p class="balance-banner" data-testid="scoring-real">
-            <strong>This is how PUG matches are scored.</strong> It replaced the previous scoring, which paid
-            almost everything for reaching the saferoom. Wins, losses and ranks come from this score.
-          </p>
-        </>
-      ) : (
-        <>
-          <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
-          <p class="balance-banner">
-            A new way to score versus rounds that we are testing in the background.{' '}
-            <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
-            real score.
-          </p>
-        </>
-      )}
-      <DocLayout sections={sectionsFor(real)}>
-        <Panel id="why">
-          <h3>Why</h3>
-          {real ? (
-            <p>
-              Under the previous scoring almost all of a map's points came from reaching the saferoom. A
-              team could play a strong map, wipe near the end and get almost nothing. A team that limped in
-              on 1 health got nearly everything.
+    <HrRulesContext.Provider value={rules}>
+      <div class="page page--list">
+        {real ? (
+          <>
+            <PageHeader eyebrow="Scoring" title="Health-run scoring" />
+            <p class="balance-banner" data-testid="scoring-real">
+              <strong>This is how PUG matches are scored.</strong> It replaced the previous scoring, which paid
+              almost everything for reaching the saferoom. Wins, losses and ranks come from this score.
             </p>
-          ) : (
-            <p>
-              Today almost all of a map's points come from reaching the saferoom. A team can play a
-              strong map, wipe near the end and get almost nothing. A team that limps in on 1 health
-              gets nearly everything.
+          </>
+        ) : (
+          <>
+            <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
+            <p class="balance-banner">
+              A new way to score versus rounds that we are testing in the background.{' '}
+              <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
+              real score.
             </p>
-          )}
-          <p>Health-run scoring pays for staying healthy across the whole map.</p>
-        </Panel>
-
-        <Panel id="health">
-          <h3>How health is counted</h3>
-          <p>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</p>
-          <ul class="howto">
-            <li>Solid health counts in full.</li>
-            {weights}
-            <li>A survivor who is down counts no solid health.</li>
-            <li>A dead survivor counts nothing.</li>
-            <li>Team health is the four survivors averaged.</li>
-          </ul>
-          <p>Going down can never raise your score.</p>
-        </Panel>
-
-        <Panel id="points">
-          <h3>Three ways to earn points</h3>
-          <ol class="howto">
-            <li>
-              <strong>Walking.</strong> Every 1,000 units of map is worth {n(rules.walkRate)} points,
-              the same on every map, so a longer map has more walking points. Each survivor earns for
-              the ground they cover themselves, at the health they have when they cover it.
+          </>
+        )}
+        <DocLayout sections={sectionsFor(real)}>
+          <Panel id="why">
+            <h3>Why</h3>
+            {real ? (
               <p>
-                Example: on a map with {n(DA3)} walking points, walk half of it at full health and
-                the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
+                Under the previous scoring almost all of a map's points came from reaching the saferoom. A
+                team could play a strong map, wipe near the end and get almost nothing. A team that limped in
+                on 1 health got nearly everything.
               </p>
-              <p>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</p>
-              <p data-testid="scoring-holdout">
-                On a finale where you hold out, each horde adds up to {n(ex.hold)} walking points. You earn them
-                by holding out: all of it after {ex.holdSecs} seconds of the horde, or when the horde ends. They
-                are paid at your health like other walking, and walking never goes above {n(rules.walkCap)}.
-              </p>
-            </li>
-            <li>
-              <strong>Tank.</strong> {n(ex.tank)} points on every map.
+            ) : (
               <p>
-                {n(ex.dmg)} for the damage you do to it: kill it for all {n(ex.dmg)}, or wipe while it still has a
-                quarter of its health for {n(ex.dmgQuarterLeft)}.
+                Today almost all of a map's points come from reaching the saferoom. A team can play a
+                strong map, wipe near the end and get almost nothing. A team that limps in on 1 health
+                gets nearly everything.
               </p>
+            )}
+            <p>Health-run scoring pays for staying healthy across the whole map.</p>
+          </Panel>
+
+          <Panel id="health">
+            <h3>Your health</h3>
+            <p class="svlead">
+              Every point is paid at your health. Here is one survivor the way this scoring counts them. Tap a
+              survivor or move the sliders.
+            </p>
+            <HealthBuilder />
+            <h4 class="scoring-sub">In words</h4>
+            <ul class="howto">
+              <li>Every survivor is worth up to 100%. That is full health, with pills in hand and both revives unused.</li>
+              <li>Solid (green) health counts in full.</li>
+              <li>{quarterRule(rules)} Pills in hand count as {n(rules.pillStore)} temp health.</li>
+              <li>{reviveRule(rules)} Each revive left is {REVIVE_HEALTH}.</li>
+              <li>A survivor who is down counts no solid health.</li>
+              <li>A dead survivor counts nothing.</li>
+              <li>Team health is the four survivors averaged.</li>
+            </ul>
+            <p>Going down can never raise your score.</p>
+          </Panel>
+
+          <Panel id="example">
+            <h3>A half, played out</h3>
+            <p class="svlead">
+              One map, three ways it can go. Watch the three meters fill as the team moves from saferoom to
+              saferoom.
+            </p>
+            <HalfPlayback />
+            <details class="howto-more">
+              <summary>The same idea in numbers</summary>
+              <p>A map with {n(DA3)} walking points.</p>
+              <ol class="howto">
+                <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
+                <li>They kill the tank and come out at 45% health: {ex.dmg} + {ex.runTankHealth} = <strong>{ex.runTank}</strong> tank points.</li>
+                <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
+                <li>Three survivors make the saferoom at 35% health: <strong>{ex.runSaferoom}</strong> saferoom points.</li>
+              </ol>
               <p>
-                {n(ex.health)} more for your team's health when it dies. Example: at 40% health that is{' '}
-                {n(ex.exTankHealth)}.
+                Total: {RUN_WALK_1} + {ex.runTank} + {RUN_WALK_2} + {ex.runSaferoom} ={' '}
+                <strong>{ex.runTotal}</strong>.
               </p>
-            </li>
-            <li>
-              <strong>Saferoom.</strong> {n(ex.door)} points. Each survivor inside banks up to {n(ex.perSurvivor)}, by their
-              health.
-              <p>Example: four survivors inside at 30% health bank {n(ex.exSaferoom)}.</p>
-            </li>
-          </ol>
-        </Panel>
+            </details>
+          </Panel>
 
-        <Panel id="example">
-          <h3>One half, start to finish</h3>
-          <p>A map with {n(DA3)} walking points.</p>
-          <ol class="howto">
-            <li>The team reaches the tank 40% of the way in, at 90% health: <strong>{RUN_WALK_1}</strong> walking points.</li>
-            <li>They kill the tank and come out at 45% health: {ex.dmg} + {ex.runTankHealth} = <strong>{ex.runTank}</strong> tank points.</li>
-            <li>They cover the rest of the map at about 40% health: <strong>{RUN_WALK_2}</strong> walking points.</li>
-            <li>Three survivors make the saferoom at 35% health: <strong>{ex.runSaferoom}</strong> saferoom points.</li>
-          </ol>
-          <p>
-            Total: {RUN_WALK_1} + {ex.runTank} + {RUN_WALK_2} + {ex.runSaferoom} ={' '}
-            <strong>{ex.runTotal}</strong>.
-          </p>
-        </Panel>
+          <Panel id="points">
+            <h3>Three ways to earn points</h3>
+            <ol class="howto pv-list">
+              <li>
+                <strong>Walking.</strong> Every 1,000 units of map is worth {n(rules.walkRate)} points, the same
+                on every map. Each survivor earns for the ground they cover, at the health they have when they
+                cover it.
+                <WalkingVisual />
+                <p class="pv__takeaway">{WALK_TAKEAWAY}</p>
+              </li>
+              <li>
+                <strong>Tank.</strong> {n(ex.tank)} points: {n(ex.dmg)} for the damage you do to it, and {n(ex.health)} for your team's
+                health when it dies.
+                <TankVisual />
+                <p class="pv__takeaway">{TANK_TAKEAWAY}</p>
+              </li>
+              <li>
+                <strong>Saferoom.</strong> {n(ex.door)} points. Each survivor inside banks up to {n(ex.perSurvivor)}, by their own health.
+                <SaferoomVisual />
+                <p class="pv__takeaway">{SAFEROOM_TAKEAWAY}</p>
+              </li>
+            </ol>
+            <details class="howto-more">
+              <summary>More examples in numbers</summary>
+              <ul class="howto">
+                <li>
+                  A longer map has more walking points. On a map with {n(DA3)} walking points, walk half of it
+                  at full health and the team earns {n(EX_HALF_FULL)}. At half health, {n(EX_HALF_HALF)}.
+                </li>
+                <li>Walking is paused while a tank is alive. That ground is paid once the tank is gone, at the health you have then.</li>
+                <li>
+                  Tank damage: kill it for all {n(ex.dmg)}, or wipe while it still has a quarter of its health for {n(ex.dmgQuarterLeft)}.
+                  Tank health: at 40% team health when it dies that is {n(ex.exTankHealth)}.
+                </li>
+                <li>Saferoom: four survivors inside at 30% health bank {n(ex.exSaferoom)}.</li>
+              </ul>
+            </details>
+          </Panel>
 
-        <Panel id="maps">
-          <h3>Walking points by map</h3>
-          <div class="table-wrap">
-            <table class="scoring-maps">
-              <thead>
-                <tr><th>Map</th><th class="num">Length</th><th class="num">Points</th></tr>
-              </thead>
-              {STOCK_MAP_LENGTHS.map(({ campaign, maps }) => (
-                <tbody key={campaign}>
-                  {maps.map(([map, builtIn]) => [map, live[map] > 0 ? live[map] : builtIn] as const).map(([map, length]) => (
-                    <tr key={map}>
-                      <td>
-                        {campaignName(campaign)} {chapterOrdinal(map)}
-                        <div class="muted">{mapName(map)}</div>
-                      </td>
-                      <td class="num">{n(Math.round(length))}</td>
-                      <td class="num">{n(walkingPoints(length, rules))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              ))}
-            </table>
-          </div>
-          <p class="muted">
-            Maps not listed here (custom campaigns) use the same {n(rules.walkRate)} points per
-            1,000 units, capped at {n(rules.walkCap)} walking points. The table shows each map's own
-            length. A finale where you hold out adds up to {n(ex.hold)} walking points per horde on top of
-            that, paid at your health like other walking, still within the cap.
-          </p>
-        </Panel>
+          <Panel id="finale">
+            <h3>Finales where you hold out</h3>
+            <p data-testid="scoring-holdout">
+              On a finale where you hold out, each horde adds up to {n(ex.hold)} walking points. You earn them
+              by holding out: all of it after {ex.holdSecs} seconds of the horde, or when the horde ends. They
+              are paid at your health like other walking, and walking never goes above {n(rules.walkCap)}.
+            </p>
+            <HoldFinaleVisual />
+            <p class="pv__takeaway">Hold out healthy and the horde pays close to full. Only survivors who get on the rescue bank the last part.</p>
+          </Panel>
 
-        <Panel id="in-game">
-          <h3>See it in game</h3>
-          <p>Type these in game chat.</p>
-          {real ? (
+          <Panel id="maps">
+            <h3>Walking points by map</h3>
+            <div class="table-wrap">
+              <table class="scoring-maps">
+                <thead>
+                  <tr><th>Map</th><th class="num">Length</th><th class="num">Points</th></tr>
+                </thead>
+                {STOCK_MAP_LENGTHS.map(({ campaign, maps }) => (
+                  <tbody key={campaign}>
+                    {maps.map(([map, builtIn]) => [map, live[map] > 0 ? live[map] : builtIn] as const).map(([map, length]) => (
+                      <tr key={map}>
+                        <td>
+                          {campaignName(campaign)} {chapterOrdinal(map)}
+                          <div class="muted">{mapName(map)}</div>
+                        </td>
+                        <td class="num">{n(Math.round(length))}</td>
+                        <td class="num">{n(walkingPoints(length, rules))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+            <p class="muted">
+              Maps not listed here (custom campaigns) use the same {n(rules.walkRate)} points per
+              1,000 units, capped at {n(rules.walkCap)} walking points. The table shows each map's own
+              length. A finale where you hold out adds up to {n(ex.hold)} walking points per horde on top of
+              that, paid at your health like other walking, still within the cap.
+            </p>
+          </Panel>
+
+          <Panel id="in-game">
+            <h3>See it in game</h3>
+            <p>Type these in game chat.</p>
+            {real ? (
+              <dl class="howto-cmds">
+                <dt><code>!health</code></dt>
+                <dd>Shows your team's breakdown right now: walking, tank and saferoom points, what you have banked and what you would score if you finish.</dd>
+                <dt><code>!newhealth</code></dt>
+                <dd>Turns on updates in chat during the round.</dd>
+                <dt><code>!scores</code></dt>
+                <dd>Shows every round; <code>!scoresalt full</code> adds each part of every round.</dd>
+              </dl>
+            ) : (
             <dl class="howto-cmds">
-              <dt><code>!health</code></dt>
-              <dd>Shows your team's breakdown right now: walking, tank and saferoom points, what you have banked and what you would score if you finish.</dd>
               <dt><code>!newhealth</code></dt>
               <dd>Turns on updates in chat during the round.</dd>
-              <dt><code>!scores</code></dt>
-              <dd>Shows every round; <code>!scoresalt full</code> adds each part of every round.</dd>
+              <dt><code>!healthalt</code></dt>
+              <dd>Shows your team's breakdown right now.</dd>
+              <dt><code>!scoresalt</code></dt>
+              <dd>Shows every round under this scoring.</dd>
+              <dt><code>!scoresalt full</code></dt>
+              <dd>The same, with each part of every round.</dd>
             </dl>
+            )}
+          </Panel>
+
+          <Panel id="recent">
+            <h3>{real ? 'Recent matches' : 'Recent matches under this scoring'}</h3>
+            <p>The last ranked matches with both scores. Open one to see each half.</p>
+            <RecentScoring data={recent.data} error={recent.error} />
+          </Panel>
+
+          {real ? (
+            <Panel id="previous">
+              <h3>The previous scoring</h3>
+              <p>
+                Before, a half scored its distance plus a health bonus, multiplied by the survivors who made the
+                saferoom and by the map. Scrims and tournament games still use it for now.
+              </p>
+              <p>
+                Tell us what you think in the{' '}
+                <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
+              </p>
+            </Panel>
           ) : (
-          <dl class="howto-cmds">
-            <dt><code>!newhealth</code></dt>
-            <dd>Turns on updates in chat during the round.</dd>
-            <dt><code>!healthalt</code></dt>
-            <dd>Shows your team's breakdown right now.</dd>
-            <dt><code>!scoresalt</code></dt>
-            <dd>Shows every round under this scoring.</dd>
-            <dt><code>!scoresalt full</code></dt>
-            <dd>The same, with each part of every round.</dd>
-          </dl>
-          )}
-        </Panel>
-
-        <Panel id="recent">
-          <h3>{real ? 'Recent matches' : 'Recent matches under this scoring'}</h3>
-          <p>The last ranked matches with both scores. Open one to see each half.</p>
-          <RecentScoring data={recent.data} error={recent.error} />
-        </Panel>
-
-        {real ? (
-          <Panel id="previous">
-            <h3>The previous scoring</h3>
+          <Panel id="test">
+            <h3>This is a test</h3>
             <p>
-              Before, a half scored its distance plus a health bonus, multiplied by the survivors who made the
-              saferoom and by the map. Scrims and tournament games still use it for now.
+              It runs on every server next to the real score. <strong>The real score has not
+              changed.</strong> Wins, losses and ranks still come from the real score.
             </p>
             <p>
               Tell us what you think in the{' '}
               <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
             </p>
           </Panel>
-        ) : (
-        <Panel id="test">
-          <h3>This is a test</h3>
-          <p>
-            It runs on every server next to the real score. <strong>The real score has not
-            changed.</strong> Wins, losses and ranks still come from the real score.
-          </p>
-          <p>
-            Tell us what you think in the{' '}
-            <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.
-          </p>
-        </Panel>
-        )}
-      </DocLayout>
-    </div>
+          )}
+        </DocLayout>
+      </div>
+    </HrRulesContext.Provider>
   );
 }

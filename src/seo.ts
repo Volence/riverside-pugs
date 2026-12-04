@@ -3,6 +3,7 @@ import { plainExcerpt } from './news.js';
 import { campaignDisplayName } from './campaignRegistry.js';
 import { campaignForMap, isMapName } from './campaigns.js';
 import { resolveAlias } from './aliases.js';
+import { healthRunRealMode } from './healthRunMode.js';
 
 export const SITE_NAME = 'Riverside';
 export const DEFAULT_TITLE = 'Riverside | Competitive Left 4 Dead 1 PUGs';
@@ -206,6 +207,21 @@ export const STATIC_PUBLIC_PAGES: readonly StaticPageDef[] = [
     changefreq: 'monthly',
   },
 ];
+
+/** /scoring once health-run scoring is how PUGs are scored (the site setting
+ *  health_run_real_mode is 'all_pugs'); the entry above is the testing text.
+ *  web/src/pageTitle.ts keeps the tab title the same way. */
+const SCORING_REAL = {
+  title: 'Health-run Scoring | Riverside',
+  description:
+    'Health-run scoring, how Riverside scores Left 4 Dead 1 versus PUGs: points for walking, the tank and the saferoom, paid by survivor health.',
+} as const;
+
+/** Whether /scoring should say health-run scoring is the real scoring. Any
+ *  read failure (no settings table yet) keeps the testing text. */
+function scoringIsReal(db: DB): boolean {
+  try { return healthRunRealMode(db) === 'all_pugs'; } catch { return false; }
+}
 
 const STATIC_BY_PATH = new Map(STATIC_PUBLIC_PAGES.map((p) => [p.path, p]));
 
@@ -440,7 +456,8 @@ export function resolvePageMeta(db: DB, rawUrl: string, publicUrl: string): Page
     };
   }
 
-  const staticPage = STATIC_BY_PATH.get(path);
+  const found = STATIC_BY_PATH.get(path);
+  const staticPage = found && found.path === '/scoring' && scoringIsReal(db) ? { ...found, ...SCORING_REAL } : found;
   if (staticPage) {
     return {
       title: staticPage.title,
