@@ -991,6 +991,14 @@ describe('stop-after map', () => {
   });
 });
 
+function readyNoticeOf(db: DB, matchId: number, season: string): { stock: string; hr: string } {
+  db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run(season, currentSeasonId(db));
+  db.prepare("UPDATE matches SET scoring_rule = 'std' WHERE id = ?").run(matchId);
+  const stock = readyNotice(db, matchId);
+  db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(matchId);
+  return { stock, hr: readyNotice(db, matchId) };
+}
+
 describe('readyNotice', () => {
   it('names the match season, made safe for the console', () => {
     const db = openDb(':memory:');
@@ -1003,15 +1011,21 @@ describe('readyNotice', () => {
     expect(readyNotice(db, mid)).toBe(`Riverside PUG #${mid}`);
   });
 
-  it('says health-run scoring for a health-run match, within the panel line', () => {
+  it('says health-run scoring after the first 24 bytes, which stay what a stock match sends, within 63 bytes', () => {
     const db = openDb(':memory:');
-    const mid = seedMatch(db);
-    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
-    db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('S1', currentSeasonId(db));
-    expect(readyNotice(db, mid)).toBe(`S1 - PUG #${mid} - Health-run scoring`);
-    db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('Season 1: Wrong Way', currentSeasonId(db));
-    expect(readyNotice(db, mid)).toBe(`PUG #${mid} - Health-run scoring`);
-    expect(readyNotice(db, mid).length + '  ·  riversidepug.com'.length).toBeLessThanOrEqual(64);
+    const id = 1234;
+    db.prepare("INSERT INTO matches (id, season_id, state, campaign) VALUES (?, ?, 'configuring', 'no_mercy')").run(id, currentSeasonId(db));
+    const at = (name: string) => readyNoticeOf(db, id, name);
+    // Short lines are padded to 24, so !info (24 bytes) shows the stock text.
+    expect(readyNoticeOf(db, id, 'S1')).toEqual({ stock: 'S1 - PUG #1234', hr: 'S1 - PUG #1234           - Health-run scoring' });
+    expect(readyNoticeOf(db, id, '   ')).toEqual({ stock: 'Riverside PUG #1234', hr: 'Riverside PUG #1234      - Health-run scoring' });
+    for (const name of ['S1', '   ', 'Season 1: Wrong Way', 'Season One of the Riverside League!!', 'x'.repeat(40)]) {
+      const { stock, hr } = at(name);
+      expect(Buffer.byteLength(hr)).toBeLessThanOrEqual(63);
+      expect(hr.slice(0, 24).trimEnd()).toBe(stock.slice(0, 24).trimEnd());
+      expect(hr.slice(24)).toMatch(/Health-run scoring$/);
+      expect(hr).toContain('PUG #1234');
+    }
   });
 });
 

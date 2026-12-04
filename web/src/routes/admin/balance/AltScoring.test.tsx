@@ -5,7 +5,7 @@ import { parseAdminPath } from '../adminRoutes';
 
 const { mockAdmin } = vi.hoisted(() => ({ mockAdmin: {
   altScoring: vi.fn(), altScoringHr2: vi.fn(),
-  healthRunMode: vi.fn(async () => ({ mode: 'off' as const })), setHealthRunMode: vi.fn(),
+  healthRunMode: vi.fn(async (): Promise<{ mode: 'off' | 'selected' | 'all_pugs' }> => ({ mode: 'off' })), setHealthRunMode: vi.fn(),
 } }));
 vi.mock('../../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api')>();
@@ -459,6 +459,21 @@ describe('AltScoring, health-run scoring real mode', () => {
     expect(on.getAttribute('aria-pressed')).toBe('true');
     expect(document.body.textContent).not.toMatch(/\u2014/);
     window.confirm = was;
+  });
+
+  it('the setting: loads again on a hub refresh, so a change made elsewhere shows', async () => {
+    const sockets: { onmessage: ((m: { data: string }) => void) | null }[] = [];
+    vi.stubGlobal('WebSocket', class { onmessage = null; onclose = null; constructor() { sockets.push(this); } close() {} });
+    try {
+      mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
+      mockAdmin.healthRunMode.mockResolvedValueOnce({ mode: 'off' }).mockResolvedValue({ mode: 'all_pugs' });
+      render(<AltScoring />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true'));
+      for (const s of sockets) s.onmessage?.({ data: JSON.stringify({ event: 'refresh' }) });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'All PUGs' }).getAttribute('aria-pressed')).toBe('true'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('the setting: Selected needs no confirm and says staff pick on the Live board', async () => {

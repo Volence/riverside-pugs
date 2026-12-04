@@ -11,6 +11,7 @@ import type { MessagePayload } from '../src/discord/transport.js';
 import type { Scheduler } from '../src/lobby.js';
 import { noteMatchAborted } from '../src/matchAborts.js';
 import { recordPenalty } from '../src/penalties.js';
+import { setLobbyPick } from '../src/healthRunPicks.js';
 
 const IDS = Array.from({ length: 8 }, (_, i) => `7656119800000000${i + 1}`);
 const CH = 'queue-here';
@@ -100,6 +101,28 @@ describe('DiscordSync', () => {
     expect(live[0].payload.embeds[0].title).toMatch(/ready/i);
     expect(live[0].payload.mentionUserIds).toHaveLength(6);
     expect(live[1].id).toBe(panelId());
+  });
+
+  it('a staff health-run pick on a pop edits its card with the line and the /scoring link, before anyone readies', async () => {
+    setSetting(db, 'health_run_real_mode', 'selected');
+    await build().start();
+    for (const id of IDS) mm.join(id);
+    await sync.pass();
+    const card = t.live()[0].id;
+    expect(JSON.stringify(t.byId(card)!.payload)).not.toContain('health-run');
+    const lobbyId = mm.adminLobbies()[0]!.id;
+    expect(setLobbyPick(db, lobbyId, mm.isOpenLobby(lobbyId), true, IDS[0]!).ok).toBe(true);
+    await sync.pass();
+    const after = JSON.stringify(t.byId(card)!.payload);
+    expect(after).toContain('health-run scoring');
+    expect(after).toContain('(https://pug.test/scoring)');
+    // Still the ready check: nobody readied yet.
+    expect(t.byId(card)!.payload.embeds[0].title).toMatch(/ready/i);
+    // And the match card it becomes keeps saying so.
+    for (const id of IDS) mm.ready(id);
+    for (const id of IDS) mm.vote(id, 'dead_air');
+    await sync.pass();
+    expect(JSON.stringify(t.byId(card)!.payload)).toContain('health-run scoring');
   });
 
   it('the lobby card follows ready, then vote, then becomes the match card', async () => {

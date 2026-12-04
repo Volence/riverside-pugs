@@ -628,19 +628,29 @@ async function expectPugOk(rcon: RconClient, cmd: string): Promise<string> {
 
 /** The ready-up panel's first line: the match's season and number, so the
  *  season name an admin sets on the site reaches the game without a cfg
- *  change. The panel adds "  ·  riversidepug.com" and holds 64 characters.
- *  A health-run scored match (the rule is decided before this is sent) says
- *  so, dropping the season name when both would not fit. */
+ *  change. l4dready reads it into a 64-byte buffer (63 bytes kept) and adds
+ *  "  ·  riversidepug.com" in a separate, larger one.
+ *
+ *  A health-run scored match (the rule is decided before this is sent) gets a
+ *  marker AFTER the first 24 bytes: the !info panel
+ *  (l4d_Harry_Roto2-AZ_mod_info.sp, Config[25]) keeps only those 24, so it
+ *  shows exactly what a stock match shows instead of a word cut in half.
+ *  A shorter line is padded with spaces to 24 first. The season name is
+ *  shortened, never below 24 bytes, when the whole would pass 63. */
 export function readyNotice(db: DB, matchId: number): string {
   const row = db.prepare('SELECT s.name, m.scoring_rule FROM matches m LEFT JOIN seasons s ON s.id = m.season_id WHERE m.id = ?')
     .get(matchId) as { name: string | null; scoring_rule: string } | undefined;
   const season = row?.name ? consoleText(row.name, 40).trim() : '';
-  const base = season ? `${season} - PUG #${matchId}` : `Riverside PUG #${matchId}`;
-  if (row?.scoring_rule !== 'hr2') return base;
-  const full = `${base} - ${READY_NOTICE_HR}`;
-  return full.length <= READY_NOTICE_ROOM ? full : `PUG #${matchId} - ${READY_NOTICE_HR}`;
+  const line = (name: string) => (name ? `${name} - PUG #${matchId}` : `Riverside PUG #${matchId}`);
+  if (row?.scoring_rule !== 'hr2') return line(season);
+  const marked = (name: string) => `${line(name).padEnd(INFO_PANEL_BYTES)}${READY_NOTICE_HR}`;
+  let name = season;
+  while (name.length > INFO_PANEL_BYTES && Buffer.byteLength(marked(name)) > READY_NOTICE_BYTES) name = name.slice(0, -1).trimEnd();
+  return marked(name);
 }
 
-const READY_NOTICE_HR = 'Health-run scoring';
-/** 64 characters less the panel's own "  ·  riversidepug.com". */
-const READY_NOTICE_ROOM = 64 - '  ·  riversidepug.com'.length;
+const READY_NOTICE_HR = ' - Health-run scoring';
+/** l4dready's `decl String:Notice[64]` (deploy/plugins-src/l4dready.sp). */
+export const READY_NOTICE_BYTES = 63;
+/** The !info panel's `new String:Config[25]` keeps 24 bytes. */
+export const INFO_PANEL_BYTES = 24;

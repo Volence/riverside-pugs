@@ -104,6 +104,8 @@ export function HowToPlay({ session }: { session: Session }) {
   // testing text shows.
   const scoring = useFetch((s) => api.scoringRecent(s), []);
   const scoringReal = scoring.data?.mode === 'all_pugs';
+  // Selected: only matches staff pick are scored that way, for real.
+  const scoringSelected = scoring.data?.mode === 'selected';
   return (
     <div class="page page--list">
       <PageHeader eyebrow="Riverside" title="How to play" />
@@ -281,7 +283,9 @@ viewmodel_fov_override 70`}</code></pre>
             <dt><code>!scores</code> / <code>!bonus</code> (or <code>!health</code>)</dt>
             {scoringReal
               ? <dd>The scores so far, and your team's points this round: walking, tank and saferoom. See <a href="/scoring">Health-run scoring</a> for how matches are scored.</dd>
-              : <dd>The scores so far, and this round's health bonus. We are also testing a new way to score rounds next to the real score: see <a href="/scoring">Health-run scoring</a>.</dd>}
+              : scoringSelected
+                ? <dd>The scores so far, and this round's health bonus. Some matches, picked by staff, are scored with <a href="/scoring">Health-run scoring</a> for real; you are told before such a match starts, and there these commands show its points: walking, tank and saferoom.</dd>
+                : <dd>The scores so far, and this round's health bonus. We are also testing a new way to score rounds next to the real score: see <a href="/scoring">Health-run scoring</a>.</dd>}
             <dt><code>!cur</code> (or <code>!current</code>)</dt>
             <dd>Current survivor progress percentage on the map.</dd>
             <dt><code>!mvp</code> / <code>!kills</code></dt>

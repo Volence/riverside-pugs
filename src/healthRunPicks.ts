@@ -11,8 +11,12 @@
  * - Next-PUG pick: a one-shot toggle, set with or without a lobby open. The
  *   next queue-PUG lobby to FORM takes it as its lobby pick (source 'next').
  *   If that lobby ends without a match the one-shot comes back, so it lands on
- *   the next match actually played. Unpicking such a lobby on its card is a
- *   staff decision and does not bring it back.
+ *   the next match actually played: the same holds for the match it became,
+ *   aborted before its scoring mode was sent (restoreNextFromAbortedMatch).
+ *   Unpicking such a lobby on its card is a staff decision and does not bring
+ *   it back. The one-shot only exists while the setting is 'selected': it is
+ *   cleared when the setting leaves selected (clearNextOnModeChange), and
+ *   never given back outside it.
  *
  * Concurrency: the matchmaker runs in one Node process and every function
  * here is synchronous on one SQLite connection (each in a transaction), so
@@ -145,7 +149,7 @@ export function releaseLobbyPick(db: DB, lobbyId: string): 'none' | 'dropped' | 
     const p = lobbyPick(db, lobbyId);
     if (!p) return 'none';
     db.prepare('DELETE FROM hr_lobby_picks WHERE lobby_id = ?').run(lobbyId);
-    if (p.source !== 'next' || nextPick(db) !== null) return 'dropped';
+    if (p.source !== 'next' || nextPick(db) !== null || healthRunRealMode(db) !== 'selected') return 'dropped';
     writeNext(db, { by: p.by, at: p.nextAt ?? p.at });
     logAdmin(db, SYSTEM, 'health_run_next_restore', lobbyId, { setBy: p.by });
     return 'restored';
@@ -158,8 +162,41 @@ export function releaseLobbyPick(db: DB, lobbyId: string): 'none' | 'dropped' | 
 export function transferLobbyPick(db: DB, lobbyId: string, matchId: number): boolean {
   const p = lobbyPick(db, lobbyId);
   if (!p) return false;
-  db.prepare('UPDATE matches SET hr_pick = 1, hr_pick_by = ?, hr_pick_at = ? WHERE id = ?').run(p.by, p.at, matchId);
+  db.prepare('UPDATE matches SET hr_pick = 1, hr_pick_by = ?, hr_pick_at = ?, hr_pick_source = ?, hr_next_at = ? WHERE id = ?')
+    .run(p.by, p.at, p.source, p.source === 'next' ? p.nextAt : null, matchId);
   db.prepare('DELETE FROM hr_lobby_picks WHERE lobby_id = ?').run(lobbyId);
+  return true;
+}
+
+/**
+ * A match was aborted. If its pick came from the one-shot and its scoring
+ * mode was never sent (so no game was played under it), the one-shot comes
+ * back, with the same rules as a lobby: not over a newer one-shot, and only
+ * while the setting is 'selected'. Audited as health_run_next_restore. Marks
+ * the match so it can never give it back twice. Returns whether it did.
+ */
+export function restoreNextFromAbortedMatch(db: DB, matchId: number): boolean {
+  return db.transaction((): boolean => {
+    const m = db.prepare(
+      "SELECT hr_pick_by, hr_pick_at, hr_next_at FROM matches WHERE id = ? AND state = 'aborted' AND hr_pick = 1 AND hr_pick_source = 'next' AND score_mode_sent_at IS NULL",
+    ).get(matchId) as { hr_pick_by: string; hr_pick_at: string; hr_next_at: string | null } | undefined;
+    if (!m) return false;
+    db.prepare("UPDATE matches SET hr_pick_source = 'next_restored' WHERE id = ?").run(matchId);
+    if (nextPick(db) !== null || healthRunRealMode(db) !== 'selected') return false;
+    writeNext(db, { by: m.hr_pick_by, at: m.hr_next_at ?? m.hr_pick_at });
+    logAdmin(db, SYSTEM, 'health_run_next_restore', matchId, { setBy: m.hr_pick_by, matchId });
+    return true;
+  })();
+}
+
+/** The setting changed from `from` to `to`. Leaving 'selected' clears the
+ *  one-shot, so it cannot fire days later when someone turns Selected back
+ *  on. Audited as health_run_next {on: false, reason} with the actor who
+ *  changed the setting. Returns whether it cleared one. */
+export function clearNextOnModeChange(db: DB, from: HealthRunRealMode, to: HealthRunRealMode, actor: string): boolean {
+  if (from !== 'selected' || to === 'selected' || nextPick(db) === null) return false;
+  writeNext(db, null);
+  logAdmin(db, actor, 'health_run_next', 'next', { on: false, reason: `the setting changed from selected to ${to}` });
   return true;
 }
 
@@ -189,10 +226,15 @@ export function lobbyPickView(db: DB, lobbyId: string): LobbyPickView {
 }
 
 /** The one-shot as the Live board shows it. */
-export interface NextPickView { on: boolean; by: string | null; at: string | null; canChange: boolean; why: string | null }
+export interface NextPickView {
+  /** Set, and the setting is 'selected', so the next pop takes it. Never
+   *  true outside 'selected' (a leftover row reads as not set). */
+  on: boolean; by: string | null; at: string | null; canChange: boolean; why: string | null;
+}
 
 export function nextPickView(db: DB): NextPickView {
-  const n = nextPick(db);
-  const why = n ? null : pickRefusal(healthRunRealMode(db));
+  const mode = healthRunRealMode(db);
+  const n = mode === 'selected' ? nextPick(db) : null;
+  const why = n ? null : pickRefusal(mode);
   return { on: !!n, by: n?.by ?? null, at: n?.at ?? null, canChange: why === null, why };
 }

@@ -1266,7 +1266,6 @@ CREATE TABLE IF NOT EXISTS reports (
   resolved_at TEXT,
   UNIQUE (match_id, reporter_id, target_id)
 );
--- The queue and open lobbies, saved on every change so a restart resumes them.
 -- Health-run scoring, lobby pick (src/healthRunPicks.ts): a pop staff picked
 -- to be scored with health-run scoring, until it becomes a match (copied to
 -- matches.hr_pick) or ends without one (dropped; a pick that came from the
@@ -1279,6 +1278,7 @@ CREATE TABLE IF NOT EXISTS hr_lobby_picks (
   source    TEXT NOT NULL CHECK (source IN ('staff','next')),
   next_at   TEXT
 );
+-- The queue and open lobbies, saved on every change so a restart resumes them.
 CREATE TABLE IF NOT EXISTS matchmaker_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   json TEXT NOT NULL,
@@ -2942,6 +2942,13 @@ export function openDb(path: string): DB {
   ensureColumn(db, 'matches', 'hr_pick_by', 'TEXT');
   ensureColumn(db, 'matches', 'hr_pick_at', 'TEXT');
   ensureColumn(db, 'matches', 'score_mode_sent_at', 'TEXT');
+  // Where hr_pick came from: 'staff' (picked on the match or its lobby by a
+  // staff member) or 'next' (the one-shot "Next PUG is health-run", set at
+  // hr_next_at). A 'next' pick on a match aborted before its mode was sent
+  // goes back to the one-shot (src/healthRunPicks.ts), and is then marked
+  // 'next_restored' so it is never given back twice.
+  ensureColumn(db, 'matches', 'hr_pick_source', 'TEXT');
+  ensureColumn(db, 'matches', 'hr_next_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

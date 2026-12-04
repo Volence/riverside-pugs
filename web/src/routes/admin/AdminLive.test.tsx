@@ -577,7 +577,21 @@ describe('the live board: health-run scoring', () => {
     expect(screen.queryByTestId('hr-pick')).toBeNull();
   });
 
+  it('the setting follows the refreshed board: changed elsewhere, the board shows it without a reload', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board(), healthRunMode: 'selected' });
+    render(<AdminLive isAdmin={false} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Selected matches (staff pick)' }).getAttribute('aria-pressed')).toBe('true'));
+    mockAdmin.live.mockResolvedValue({ ...board(), healthRunMode: 'off' });
+    for (const s of FakeSocket.all) s.onmessage?.({ data: JSON.stringify({ event: 'refresh' }) });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true'));
+    // A click on the position shown is still sent, and the answer shown.
+    mockAdmin.setHealthRunMode.mockResolvedValue({ mode: 'off' });
+    fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+    await waitFor(() => expect(mockAdmin.setHealthRunMode).toHaveBeenCalledWith('off'));
+  });
+
   it('a moderator sees the setting on the board', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board(), healthRunMode: 'off' });
     render(<AdminLive isAdmin={false} />);
     expect(await screen.findByRole('button', { name: 'Selected matches (staff pick)' })).toBeTruthy();
   });

@@ -172,8 +172,8 @@ export function setHrPick(db: DB, matchId: number, picked: boolean, actor: strin
   if (picked && mode === 'all_pugs') return { ok: false, status: 409, error: PICK_ALL_REASON };
   if ((row.hr_pick === 1) === picked) return { ok: true, picked, changed: false };
   const r = db.prepare(
-    "UPDATE matches SET hr_pick = ?, hr_pick_by = ?, hr_pick_at = ? WHERE id = ? AND score_mode_sent_at IS NULL AND state = 'configuring'",
-  ).run(picked ? 1 : 0, actor, now.toISOString(), matchId);
+    "UPDATE matches SET hr_pick = ?, hr_pick_by = ?, hr_pick_at = ?, hr_pick_source = ? WHERE id = ? AND score_mode_sent_at IS NULL AND state = 'configuring'",
+  ).run(picked ? 1 : 0, actor, now.toISOString(), picked ? 'staff' : null, matchId);
   if (r.changes === 0) return { ok: false, status: 409, error: PICK_LOCKED_REASON };
   return { ok: true, picked, changed: true };
 }
@@ -244,8 +244,11 @@ export const SCORE_MODE_PROBE_MS = 3000;
  * A health-run match: asks `sm_pug_version`, then sends `l4d_score_mode 1` and
  * reads the answer. An old pug-match, an l4dscores without the cvar, or a
  * probe that times out or fails moves the match to 'std' (before live, so
- * nothing was scored yet), sends 0 and tells staff. Never throws: the probe
- * never costs a match its start. Returns the rule the match now has.
+ * nothing was scored yet), sends 0 and tells staff. No rcon answer, timeout
+ * or send failure throws: the probe never costs a match its start. A database
+ * error (deciding the rule, or moving it down) does throw, and setupMatch then
+ * aborts the match as a setup failure like any other error in its setup.
+ * Returns the rule the match now has.
  */
 export async function pushScoreMode(
   db: DB, rcon: RconLike, matchId: number,

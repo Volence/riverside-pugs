@@ -912,7 +912,13 @@ export class Matchmaker {
         const id = Number(insertMatch.run(season, campaign, scoringRuleForNewQueuePug(this.db)).lastInsertRowid);
         // A health-run pick made on the lobby (or taken from the one-shot)
         // becomes the match's pick, which the orchestrator reads at the push.
-        transferLobbyPick(this.db, lobbyIdForPick, id);
+        // Never at the cost of the match: a failure here is logged and the
+        // match is simply not picked.
+        try {
+          transferLobbyPick(this.db, lobbyIdForPick, id);
+        } catch (err) {
+          console.error(`[matchmaker] could not move the health-run pick of ${lobbyIdForPick} onto match ${id}; it is played unpicked:`, err);
+        }
         let teamA: string[];
         let teamB: string[];
         try {

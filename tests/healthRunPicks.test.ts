@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type DB } from '../src/db.js';
 import { Matchmaker } from '../src/matchmaker.js';
-import { upsertPlayer } from '../src/players.js';
+import { activatePlayer, upsertPlayer } from '../src/players.js';
 import { setHealthRunRealMode, plannedScoringRule } from '../src/healthRunMode.js';
 import {
-  claimNextPick, lobbyPick, lobbyRule, nextPick, releaseLobbyPick, setLobbyPick, setNextPick, transferLobbyPick,
+  claimNextPick, clearNextOnModeChange, lobbyPick, lobbyRule, nextPick, nextPickView, releaseLobbyPick,
+  restoreNextFromAbortedMatch, setLobbyPick, setNextPick, transferLobbyPick,
 } from '../src/healthRunPicks.js';
 import type { Scheduler } from '../src/lobby.js';
+import { archiveAborted } from '../src/matchArchive.js';
+import { abortMatch } from '../src/admin/matches.js';
+import { ServerReleaser } from '../src/serverRelease.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { authedCookie, stubOrchestrator } from './helpers.js';
@@ -158,13 +162,17 @@ describe('next-PUG pick (B)', () => {
     expect(nextPick(db)).toBeNull();
   });
 
-  it('two pops forming at once: the first to form takes it', () => {
+  it('two pops forming in one pass: the first to form takes it, the second sees none', () => {
     setHealthRunRealMode(db, 'selected');
     setNextPick(db, true, STAFF);
-    pop(IDS);
+    for (const id of IDS) activatePlayer(db, id);
+    // All sixteen go back at once (one requeueFront, one maybeStartLobby pass).
+    expect(mm.requeueAfterAbort(IDS)).toHaveLength(16);
     const lobbies = mm.adminLobbies();
     expect(lobbies).toHaveLength(2);
     expect(lobbies.map((l) => l.healthRun.picked)).toEqual([true, false]);
+    expect(audit('health_run_next_consume')).toHaveLength(1);
+    expect(nextPick(db)).toBeNull();
   });
 
   it('refused when the setting is not selected; clear always works; waits while not selected', () => {
@@ -181,11 +189,98 @@ describe('next-PUG pick (B)', () => {
     expect(nextPick(db)).toBeNull();
   });
 
-  it('release and transfer helpers', () => {
+  it('release and transfer with real rows', () => {
     setHealthRunRealMode(db, 'selected');
     expect(releaseLobbyPick(db, 'lob_none_1')).toBe('none');
     const mid = Number(db.prepare("INSERT INTO matches (season_id, state, campaign, origin) VALUES (1, 'configuring', 'x', 'queue')").run().lastInsertRowid);
     expect(transferLobbyPick(db, 'lob_none_1', mid)).toBe(false);
+    // A staff lobby pick moves onto the match with its source.
+    setLobbyPick(db, 'lob_a_1', true, true, STAFF, new Date('2026-12-03T21:00:00Z'));
+    expect(transferLobbyPick(db, 'lob_a_1', mid)).toBe(true);
+    expect(db.prepare('SELECT hr_pick, hr_pick_by, hr_pick_at, hr_pick_source, hr_next_at FROM matches WHERE id = ?').get(mid))
+      .toEqual({ hr_pick: 1, hr_pick_by: STAFF, hr_pick_at: '2026-12-03T21:00:00.000Z', hr_pick_source: 'staff', hr_next_at: null });
+    expect(lobbyPick(db, 'lob_a_1')).toBeNull();
+    // A staff pick released is dropped; a one-shot pick released comes back.
+    setLobbyPick(db, 'lob_b_1', true, true, STAFF);
+    expect(releaseLobbyPick(db, 'lob_b_1')).toBe('dropped');
+    setNextPick(db, true, STAFF, new Date('2026-12-03T20:00:00Z'));
+    expect(claimNextPick(db, 'lob_c_1')?.source).toBe('next');
+    expect(releaseLobbyPick(db, 'lob_c_1')).toBe('restored');
+    expect(nextPick(db)).toEqual({ by: STAFF, at: '2026-12-03T20:00:00.000Z' });
+    // Not over a newer one-shot, and not outside selected.
+    claimNextPick(db, 'lob_d_1');
+    setNextPick(db, true, '76561198000000002');
+    expect(releaseLobbyPick(db, 'lob_d_1')).toBe('dropped');
+    expect(nextPick(db)?.by).toBe('76561198000000002');
+  });
+
+  it('a match that took the one-shot and is aborted before its mode was sent gives it back, once', () => {
+    setHealthRunRealMode(db, 'selected');
+    setNextPick(db, true, STAFF, new Date('2026-12-03T20:00:00Z'));
+    pop();
+    playThrough();
+    const m = onlyMatch();
+    expect(db.prepare('SELECT hr_pick_source, hr_next_at FROM matches WHERE id = ?').get(m.id))
+      .toEqual({ hr_pick_source: 'next', hr_next_at: '2026-12-03T20:00:00.000Z' });
+    // Staff abort it while it waits for a server (the archive runs the restore).
+    db.prepare("UPDATE matches SET state = 'aborted' WHERE id = ?").run(m.id);
+    archiveAborted(db, m.id);
+    expect(nextPick(db)).toEqual({ by: STAFF, at: '2026-12-03T20:00:00.000Z' });
+    expect(audit('health_run_next_restore')).toEqual([{ admin_id: 'system', target: String(m.id), detail: JSON.stringify({ setBy: STAFF, matchId: m.id }) }]);
+    setNextPick(db, false, STAFF);
+    expect(restoreNextFromAbortedMatch(db, m.id)).toBe(false);
+    expect(nextPick(db)).toBeNull();
+  });
+
+  it('a match aborted after its mode was sent keeps the one-shot spent', () => {
+    setHealthRunRealMode(db, 'selected');
+    setNextPick(db, true, STAFF);
+    pop();
+    playThrough();
+    const m = onlyMatch();
+    db.prepare("UPDATE matches SET state = 'aborted', score_mode_sent_at = '2026-12-03T22:00:00Z' WHERE id = ?").run(m.id);
+    expect(restoreNextFromAbortedMatch(db, m.id)).toBe(false);
+    expect(nextPick(db)).toBeNull();
+  });
+
+  it('a staff abort through the real path gives it back', () => {
+    setHealthRunRealMode(db, 'selected');
+    setNextPick(db, true, STAFF);
+    pop();
+    playThrough();
+    const m = onlyMatch();
+    const r = abortMatch(db, new ServerReleaser(db, async () => {}), m.id);
+    expect(r.ok).toBe(true);
+    expect(nextPick(db)?.by).toBe(STAFF);
+  });
+
+  it('leaving Selected clears the one-shot, audited with the actor and the reason', () => {
+    setHealthRunRealMode(db, 'selected');
+    setNextPick(db, true, STAFF);
+    expect(clearNextOnModeChange(db, 'selected', 'selected', STAFF)).toBe(false);
+    setHealthRunRealMode(db, 'off');
+    // The board never says the next pop takes it outside selected.
+    expect(nextPickView(db)).toMatchObject({ on: false });
+    expect(clearNextOnModeChange(db, 'selected', 'off', '76561198000000003')).toBe(true);
+    expect(nextPick(db)).toBeNull();
+    expect(audit('health_run_next')).toEqual([{ admin_id: '76561198000000003', target: 'next', detail: JSON.stringify({ on: false, reason: 'the setting changed from selected to off' }) }]);
+  });
+
+  it('restart: a pick for a lobby that did not come back is released; a restored lobby keeps its pick', () => {
+    setHealthRunRealMode(db, 'selected');
+    pop();
+    const kept = openLobby().id;
+    setLobbyPick(db, kept, true, true, STAFF);
+    // An orphan from a lobby the saved state does not have, taken from the one-shot.
+    setNextPick(db, true, STAFF, new Date('2026-12-03T20:00:00Z'));
+    claimNextPick(db, 'lob_gone_9');
+    const mm2 = new Matchmaker(db, {
+      broadcast: () => {}, orchestrator: { setupMatch: async () => {}, finishMatch: async () => {} }, scheduler: new FakeScheduler(), rng: () => 0,
+    });
+    mm2.restore();
+    expect(mm2.adminLobbies().map((l) => [l.id, l.healthRun.picked])).toEqual([[kept, true]]);
+    expect(lobbyPick(db, 'lob_gone_9')).toBeNull();
+    expect(nextPick(db)).toEqual({ by: STAFF, at: '2026-12-03T20:00:00.000Z' });
   });
 });
 
@@ -213,6 +308,12 @@ describe('routes: lobby pick and next-PUG pick', () => {
     expect(gone.statusCode).toBe(404);
     expect(gone.json().error).toMatch(/no longer running/);
     expect((await a.inject({ method: 'POST', url: '/api/admin/lobbies/x;y/health-run', cookies: mod, payload: { picked: true } })).statusCode).toBe(400);
+    // Leaving Selected through the route clears a set one-shot, as that actor.
+    await a.inject({ method: 'POST', url: '/api/admin/health-run/next', cookies: mod, payload: { on: true } });
+    expect((await a.inject({ method: 'POST', url: '/api/admin/balance/alt-scoring/mode', cookies: mod, payload: { mode: 'all_pugs' } })).statusCode).toBe(200);
+    expect(nextPick(db)).toBeNull();
+    expect(audit('health_run_next').at(-1)).toEqual({ admin_id: MOD, target: 'next', detail: JSON.stringify({ on: false, reason: 'the setting changed from selected to all_pugs' }) });
+    db.prepare("UPDATE settings SET value = 'selected' WHERE key = 'health_run_real_mode'").run();
     // The overview carries the one-shot for the board.
     expect((await a.inject({ method: 'GET', url: '/api/admin/overview', cookies: mod })).json().healthRunNext).toMatchObject({ on: false, canChange: true });
   });

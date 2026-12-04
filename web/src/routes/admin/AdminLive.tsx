@@ -96,7 +96,7 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
           has no Balance desk, so the setting is here as well. */}
       <Panel>
         <h3>Health-run scoring</h3>
-        <RealModeSetting onChange={() => { live.reload(); overview.reload(); }} />
+        <RealModeSetting mode={board?.data.healthRunMode ?? null} onChange={() => { live.reload(); overview.reload(); }} />
         {overview.data?.healthRunNext && (
           <NextHealthRunToggle next={overview.data.healthRunNext} busy={panels.busy}
             onToggle={(on) => void panels.run(() => adminApi.setHealthRunNext(on))} />

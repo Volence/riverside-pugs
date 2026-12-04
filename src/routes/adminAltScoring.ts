@@ -4,7 +4,7 @@ import { makeRequireAdmin, makeRequireMod } from './guards.js';
 import { buildAltReport, buildAltReportHr2 } from '../altScoringReport.js';
 import { logAdmin } from '../admin/audit.js';
 import { healthRunRealMode, isHealthRunRealMode, setHealthRunRealMode, setHrPick } from '../healthRunMode.js';
-import { nextPickView, setLobbyPick, setNextPick } from '../healthRunPicks.js';
+import { clearNextOnModeChange, nextPickView, setLobbyPick, setNextPick } from '../healthRunPicks.js';
 
 /** Health-run scoring in shadow mode: the alt score beside the real one.
  *  `?rule=hr2` (the default, the rule the servers compute now) or `?rule=hr1`
@@ -44,6 +44,8 @@ export async function adminAltScoringRoutes(app: FastifyInstance, opts: { db: DB
     setHealthRunRealMode(db, mode);
     if (was !== mode) {
       logAdmin(db, staffId, 'health_run_mode', 'setting', { from: was, to: mode });
+      // Leaving Selected clears the one-shot "Next PUG is health-run".
+      clearNextOnModeChange(db, was, mode, staffId);
       broadcast('refresh');
     }
     return { mode };

@@ -8,7 +8,8 @@ import { useEffect, useRef } from 'preact/hooks';
  * other name ('live', a draft room, the staff chat) listens for itself, by
  * name. One extra socket per open page that needs it is nothing.
  *
- * Same reconnect as useLiveState. Does nothing where there is no WebSocket.
+ * Same reconnect as useLiveState. Does nothing where there is no WebSocket,
+ * or when `names` is empty.
  */
 export function useHubEvent(names: string[], fn: (event: string) => void): void {
   const latest = useRef(fn);
@@ -16,7 +17,8 @@ export function useHubEvent(names: string[], fn: (event: string) => void): void 
   const key = names.join(',');
 
   useEffect(() => {
-    if (typeof WebSocket === 'undefined') return undefined;
+    // No names, no socket: a caller that has nothing to listen for right now.
+    if (typeof WebSocket === 'undefined' || !key) return undefined;
     const wanted = new Set(key.split(','));
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;

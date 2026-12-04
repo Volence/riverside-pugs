@@ -27,4 +27,13 @@ describe('HowToPlay !scores line and the scoring setting', () => {
     expect(text).not.toMatch(/testing|real score|\bhr2\b|\u2014/);
     expect(container.querySelector('#commands a[href="/scoring"]')).toBeTruthy();
   });
+
+  it('selected: staff-picked matches are scored this way for real, not "next to the real score" for everyone', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], mode: 'selected' });
+    const { container } = render(<HowToPlay session={{ kind: 'anonymous' }} />);
+    await waitFor(() => expect(container.querySelector('#commands')!.textContent).toContain('picked by staff'));
+    const text = container.querySelector('#commands')!.textContent!;
+    expect(text).toContain('Some matches, picked by staff, are scored with Health-run scoring for real');
+    expect(text).not.toMatch(/next to the real score|\u2014/);
+  });
 });

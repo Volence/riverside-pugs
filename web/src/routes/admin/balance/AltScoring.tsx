@@ -1,4 +1,5 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { useHubEvent } from '../../../hooks/useHubEvent';
 import {
   adminApi, type AltReportHalf, type AltReportHalfHr2, type AltReportMatch, type AltReportMatchHr2, type AltRule,
   type HealthRunRealMode, HEALTH_RUN_MODE_LABELS,
@@ -119,15 +120,29 @@ const MODE_LINES: Record<HealthRunRealMode, string> = {
  *  tournaments and bookings stay on the stock scoring. Staff (admins and
  *  moderators) may change it; it is on the Live board too, because a
  *  moderator has no Balance desk. */
-export function RealModeSetting({ onChange }: { onChange?: (mode: HealthRunRealMode) => void } = {}) {
-  const { data, error } = useFetch((s) => adminApi.healthRunMode(s), []);
+export function RealModeSetting({ mode: given, onChange }: {
+  /** The setting from data the page already refreshes (the Live board's
+   *  healthRunMode; null while that has not loaded). Left out, the component
+   *  loads it itself and again on every hub refresh, so a page left open
+   *  never shows a stale one. */
+  mode?: HealthRunRealMode | null;
+  onChange?: (mode: HealthRunRealMode) => void;
+} = {}) {
+  const [nudge, setNudge] = useState(0);
+  // Only when it loads the setting itself; given one, the page refreshes it.
+  const own = given === undefined;
+  useHubEvent(own ? ['refresh'] : [], () => setNudge((n) => n + 1));
+  const { data, error } = useFetch((s) => (own ? adminApi.healthRunMode(s) : Promise.resolve(null)), [nudge, own]);
+  // What the last click got back, shown until fresher data arrives.
   const [mode, setMode] = useState<HealthRunRealMode | null>(null);
+  useEffect(() => { setMode(null); }, [given, data]);
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
-  const current = mode ?? data?.mode ?? null;
+  const current = mode ?? (own ? data?.mode ?? null : given ?? null);
+  // Every click is sent, even on the position shown: the server answers with
+  // the true state, which is then shown.
   const change = async (to: HealthRunRealMode) => {
-    if (to === current) return;
-    if (to === 'all_pugs' && !window.confirm('Score every new PUG with health-run scoring? Its score decides the winner and ratings.')) return;
+    if (to === 'all_pugs' && current !== 'all_pugs' && !window.confirm('Score every new PUG with health-run scoring? Its score decides the winner and ratings.')) return;
     setBusy(true);
     setFail(null);
     try {

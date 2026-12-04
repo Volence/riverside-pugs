@@ -1,3 +1,4 @@
+import { restoreNextFromAbortedMatch } from './healthRunPicks.js';
 import type { DB } from './db.js';
 import { statDef } from './statKeys.js';
 
@@ -63,6 +64,14 @@ export function archiveAborted(db: DB, matchId: number): void {
     archiveScore(db, matchId, maps);
   })();
   clearLive(db, matchId);
+  // Every abort path that can reach a match before its scoring mode was sent
+  // (staff abort or cancel, setup failure, abandon) ends here: a pick that
+  // came from the one-shot "Next PUG is health-run" goes back to it.
+  try {
+    restoreNextFromAbortedMatch(db, matchId);
+  } catch (err) {
+    console.error(`[archive] match ${matchId}: could not give back the next-PUG health-run pick:`, err);
+  }
 }
 
 interface ArchivedMap { ordinal: number; map: string; a: number; b: number }
