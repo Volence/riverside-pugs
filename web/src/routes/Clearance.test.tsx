@@ -9,6 +9,7 @@ const ACTIVE = { kind: 'active', me: { steamid: '76561190000000001', name: 'Zoey
 const FILE: VaultFile = {
   code: '0xabc', filename: 'test_pack.vpk', title: '', memo: '', bytes: 1536, sha256: 'ab'.repeat(32),
   when: '', where: '', expiresAt: null, signed: null, downloadedAt: null,
+  uploadedAt: '2026-12-04T09:00:00.000Z', revised: false,
 };
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -100,6 +101,32 @@ describe('the clearance vault page', () => {
     expect(await screen.findByText('Download test_pack.vpk')).toBeTruthy();
     expect(screen.getByText('Sat 9pm')).toBeTruthy();
     expect(screen.getByText('Dallas #1')).toBeTruthy();
+  });
+
+  it('a copy older than the current upload: REVISED stamp, the revision date, and the button says revised', async () => {
+    const SIGNED = { name: 'Z', at: '2026-12-01T10:00:00Z' };
+    stub({ '/api/vault/0xabc': [200, { file: { ...FILE, signed: SIGNED, downloadedAt: '2026-12-02T10:00:00.000Z', uploadedAt: '2026-12-03T10:00:00.000Z', revised: true } }] });
+    render(<Clearance code="0xabc" session={ACTIVE} />);
+    expect(await screen.findByText('Revised', { selector: '.clr-stamp' })).toBeTruthy();
+    expect(screen.getByText(/This material was revised on .*\. Download it again\./)).toBeTruthy();
+    const btn = screen.getByText('Download revised file') as HTMLAnchorElement;
+    expect(btn.getAttribute('href')).toBe('/api/vault/0xabc/download');
+    // No re-signing: the form stays signed.
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    fireEvent.click(btn);
+    expect(screen.queryByText('Download revised file')).toBeNull();
+    expect(screen.queryByText(/This material was revised/)).toBeNull();
+  });
+
+  it('never downloaded, or downloaded the current copy: no REVISED stamp', async () => {
+    const SIGNED = { name: 'Z', at: '2026-12-01T10:00:00Z' };
+    stub({ '/api/vault': [200, { files: [
+      { ...FILE, code: 'a1', signed: SIGNED },
+      { ...FILE, code: 'b2', signed: SIGNED, downloadedAt: '2026-12-04T10:00:00.000Z' },
+    ] }] });
+    render(<Clearance session={ACTIVE} />);
+    expect(await screen.findAllByText('Download test_pack.vpk')).toHaveLength(2);
+    expect(screen.queryByText(/revised/i)).toBeNull();
   });
 
   it('shows the server\'s refusal when signing fails', async () => {

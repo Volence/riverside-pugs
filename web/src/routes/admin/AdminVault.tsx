@@ -138,7 +138,7 @@ export function AdminVault() {
         {data.files.length === 0 ? <Empty>No files in the vault.</Empty> : (
           <div class="table-wrap">
             <table class="admin-table">
-              <thead><tr><th>Code</th><th>File</th><th>State</th><th class="num">Named</th><th class="num">Signed</th><th class="num">Downloaded</th></tr></thead>
+              <thead><tr><th>Code</th><th>File</th><th>State</th><th class="num">Named</th><th class="num">Signed</th><th class="num">Downloaded</th><th class="num">Have current file</th></tr></thead>
               <tbody>
                 {data.files.map((f) => (
                   <tr key={f.id} class={detail?.file.id === f.id ? 'is-selected' : ''}>
@@ -148,6 +148,7 @@ export function AdminVault() {
                     <td class="num">{f.everyone ? 'all' : f.named}</td>
                     <td class="num">{f.signed}</td>
                     <td class="num">{f.downloaded}</td>
+                    <td class="num">{f.haveCurrent.of === 0 ? '-' : `${f.haveCurrent.have} of ${f.haveCurrent.of}`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -234,15 +235,13 @@ function People({ detail, busy, act }: {
   const { data: found } = useFetch((s) => (query ? vaultAdminApi.search(query, s) : Promise.resolve({ players: [] })), [query]);
   const id = detail.file.id;
   const named = new Set(detail.people.filter((p) => p.via === 'named').map((p) => p.steamid));
-  const current = (p: VaultPerson) => !!p.downloadedAt && !!detail.file.uploadedAt && p.downloadedAt >= detail.file.uploadedAt;
-  const namedPeople = detail.people.filter((p) => p.via === 'named');
-  const ready = namedPeople.filter(current).length;
+  const { have, of } = detail.file.haveCurrent;
 
   return (
     <Panel class="panel--table">
       <div class="vault-admin__head"><h3>People</h3></div>
       <p class="muted">
-        {namedPeople.length === 0 ? 'Nobody is named yet.' : `${ready} of ${namedPeople.length} named players have the current file.`}
+        {of === 0 ? 'Nobody is named yet.' : `${have} of ${of} named players have the current file.`}
         {' '}Signing and downloading are logged; a download from before the latest upload is marked old.
       </p>
       <form class="admin-search vault-admin__search" onSubmit={(e) => { e.preventDefault(); setQuery(q.trim()); }}>
@@ -274,7 +273,7 @@ function People({ detail, busy, act }: {
                   <td>{VIA[p.via]}</td>
                   <td>{p.signedAt ? <>{fmtTime(p.signedAt)}<br /><span class="muted">as "{p.typedName}"</span></> : <span class="muted">Not yet</span>}</td>
                   <td>{p.downloadedAt
-                    ? <>{fmtTime(p.downloadedAt)}{p.downloads > 1 && <span class="muted"> ({p.downloads}x)</span>}{!current(p) && <><br /><span class="error">old file</span></>}</>
+                    ? <>{fmtTime(p.downloadedAt)}{p.downloads > 1 && <span class="muted"> ({p.downloads}x)</span>}{!p.current && <><br /><span class="error">old file</span></>}</>
                     : <span class="muted">Not yet</span>}</td>
                   <td>{p.via === 'named' && (
                     <button type="button" class="btn--ghost" disabled={busy}

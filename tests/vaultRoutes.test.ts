@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -274,6 +274,51 @@ describe('vault: admin', () => {
     expect((await call('POST', '/api/admin/vault', ADMIN, { code: 'dup', filename: 'f.vpk' })).statusCode).toBe(200);
     expect((await call('POST', '/api/admin/vault', ADMIN, { code: 'DUP', filename: 'f.vpk' })).statusCode).toBe(409);
     expect((await call('POST', '/api/admin/vault/1/access', ADMIN, { add: ['76561199999999999'] })).statusCode).toBe(400);
+  });
+
+  it('revised: a download older than the current upload is flagged for the player and counted as old for the admin', async () => {
+    const id = await liveFile();
+    await call('POST', `/api/admin/vault/${id}/access`, ADMIN, { add: [OTHER] });
+    // The clock steps forward an hour per stage, so upload and download order
+    // is exact; relative to now, so the test sessions stay valid.
+    const base = Date.now();
+    const iso = (h: number) => new Date(base + h * 3600_000).toISOString();
+    const at = async (h: number, fn: () => Promise<unknown>) => { vi.setSystemTime(base + h * 3600_000); await fn(); };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await signAs(CLEARED);
+      await signAs(OTHER, '0xabc123', { name: 'Other', agree: [true, true, true] });
+      // Never downloaded: not revised.
+      let v = (await call('GET', '/api/vault/0xabc123', CLEARED)).json().file;
+      expect(v.revised).toBe(false);
+      expect(v.uploadedAt).toBeTruthy();
+      await at(1, () => call('GET', '/api/vault/0xabc123/download', CLEARED));
+      await at(1, () => call('GET', '/api/vault/0xabc123/download', OTHER));
+      v = (await call('GET', '/api/vault/0xabc123', CLEARED)).json().file;
+      expect(v.revised).toBe(false);
+      let row = (await call('GET', '/api/admin/vault', ADMIN)).json().files[0];
+      expect(row.haveCurrent).toEqual({ have: 2, of: 2 });
+
+      await at(2, () => app.inject({ method: 'POST', url: `/api/admin/vault/${id}/file`, cookies: cookies[ADMIN], ...multipart(Buffer.from('v2 bytes')) }));
+      const list = await call('GET', '/api/vault', CLEARED);
+      expect(list.json().files[0]).toMatchObject({ revised: true, uploadedAt: iso(2) });
+      expect(list.body).not.toMatch(/vault\/[0-9a-f]{32}/);
+      row = (await call('GET', '/api/admin/vault', ADMIN)).json().files[0];
+      expect(row.haveCurrent).toEqual({ have: 0, of: 2 });
+      const people = (await call('GET', `/api/admin/vault/${id}`, ADMIN)).json().people as { steamid: string; current: boolean }[];
+      expect(people.find((p) => p.steamid === CLEARED)!.current).toBe(false);
+
+      // Downloading again clears it; no new signature is needed.
+      await at(3, async () => {
+        const res = await call('GET', '/api/vault/0xabc123/download', CLEARED);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toBe('v2 bytes');
+      });
+      expect((await call('GET', '/api/vault/0xabc123', CLEARED)).json().file.revised).toBe(false);
+      expect((await call('GET', '/api/admin/vault', ADMIN)).json().files[0].haveCurrent).toEqual({ have: 1, of: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows who is cleared, who signed and who downloaded', async () => {

@@ -16,6 +16,10 @@ export interface VaultFile {
   expiresAt: string | null;
   signed: { name: string; at: string } | null;
   downloadedAt: string | null;
+  /** When the current copy was uploaded. */
+  uploadedAt: string | null;
+  /** This player downloaded an older copy than the current one. */
+  revised: boolean;
 }
 
 export interface VaultAdminFile {
@@ -42,6 +46,8 @@ export interface VaultAdminFile {
   named: number;
   signed: number;
   downloaded: number;
+  /** Named players whose last download is the current upload, of all named. */
+  haveCurrent: { have: number; of: number };
 }
 
 export interface VaultPerson {
@@ -52,6 +58,7 @@ export interface VaultPerson {
   typedName: string | null;
   downloadedAt: string | null;
   downloads: number;
+  current: boolean;
 }
 
 export interface VaultAdminDetail { file: VaultAdminFile; people: VaultPerson[] }

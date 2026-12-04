@@ -36,6 +36,15 @@ downloaded through a switch, with when they signed (and the name they typed) and
 downloaded. The line above says how many named players have the **current** file; a download from
 before the latest upload is marked **old file**.
 
+## Replacing a file
+
+Upload again on the same entry. Nobody has to sign again. A player whose last download is older
+than the new upload sees a **REVISED** stamp on that document ("This material was revised on
+<date>. Download it again.") and a **Download revised file** button until they download it again.
+A player who never downloaded it sees nothing different. In Setup > Vault, **Have current file**
+counts named players whose last download is from the current upload; the People table marks the
+rest **old file**.
+
 ## Take it away
 
 - Untick **On** (or set a Withdraw time): players lose it at once, nothing is deleted.

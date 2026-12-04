@@ -409,3 +409,24 @@ input.clr-sig:focus-visible { border-bottom-color: var(--stamp); background: rgb
   text-align: center;
   padding: var(--sp-7) 0;
 }
+
+/* A newer copy than the one this player downloaded. */
+.clr-revised {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin: var(--sp-4) 0 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 2px dashed var(--stamp);
+  background: rgba(179, 38, 30, 0.07);
+}
+.clr-revised p { margin: 0; font-weight: 700; }
+.clr-stamp--revised {
+  flex: none;
+  color: var(--stamp);
+  font-size: 1.5rem;
+  transform: rotate(-5deg);
+}
+@media (max-width: 640px) {
+  .clr-revised { flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
+}

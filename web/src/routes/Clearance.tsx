@@ -223,6 +223,13 @@ export function FileDoc({ initial }: { initial: VaultFile }) {
       <Head title={file.title || 'Release of Controlled Material'}
         docno={<>Document No. <a class="clr-docno__link" href={`/clearance/${file.code}`}>CEDA-GF/{file.code}</a> &middot; Copy <Bar w={3} /> of <Bar w={3} /></>} />
 
+      {file.revised && file.uploadedAt && (
+        <div class="clr-revised" role="status">
+          <span class="clr-stamp clr-stamp--revised" aria-hidden="true">Revised</span>
+          <p>This material was revised on {when(file.uploadedAt)}. Download it again.</p>
+        </div>
+      )}
+
       <dl class="clr-memo">
         <dt>To</dt><dd>Field personnel of the Riverside evacuation effort (you)</dd>
         <dt>From</dt><dd>Directorate of <Bar w={9} /> Affairs</dd>
@@ -285,14 +292,15 @@ export function FileDoc({ initial }: { initial: VaultFile }) {
           <h2 id={`${idBase}-rel`} class="clr-release__title">Material released</h2>
           <div class="clr-file">
             <a class="clr-download" href={vaultApi.downloadUrl(file.code)}
-              onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString() }))}>
-              Download {file.filename}
+              onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString(), revised: false }))}>
+              {file.revised ? 'Download revised file' : `Download ${file.filename}`}
             </a>
             <dl class="clr-facts">
               <dt>File</dt><dd><code>{file.filename}</code></dd>
               {file.bytes !== null && <><dt>Size</dt><dd>{fileSize(file.bytes)}</dd></>}
               {file.sha256 && <><dt>SHA-256</dt><dd><code class="clr-hash">{file.sha256}</code></dd></>}
-              {file.downloadedAt && <><dt>Downloaded</dt><dd>{when(file.downloadedAt)}</dd></>}
+              {file.uploadedAt && <><dt>{file.revised ? 'Revised' : 'Issued'}</dt><dd>{when(file.uploadedAt)}</dd></>}
+              {file.downloadedAt && <><dt>Downloaded</dt><dd>{when(file.downloadedAt)}{file.revised && ' (old copy)'}</dd></>}
               {file.expiresAt && <><dt>Withdrawn</dt><dd>{when(file.expiresAt)}</dd></>}
             </dl>
           </div>

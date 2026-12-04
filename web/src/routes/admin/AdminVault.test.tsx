@@ -9,13 +9,13 @@ const FILE: VaultAdminFile = {
   id: 7, code: 'pack1', filename: 'test_pack.vpk', title: '', memo: '', bytes: 2048, sha256: 'cd'.repeat(32),
   uploaded: true, uploadedAt: '2026-12-04T10:00:00.000Z', when: '', where: '', expiresAt: null,
   enabled: true, live: true, everyone: false, grantMods: false, grantCasters: false,
-  createdBy: '1', createdAt: '', updatedAt: '', named: 2, signed: 2, downloaded: 1,
+  createdBy: '1', createdAt: '', updatedAt: '', named: 3, signed: 2, downloaded: 2, haveCurrent: { have: 1, of: 3 },
 };
 
 const PEOPLE = [
-  { steamid: '76561190000000001', name: 'Zoey', via: 'named', signedAt: '2026-12-04T11:00:00.000Z', typedName: 'Zoey', downloadedAt: '2026-12-04T11:01:00.000Z', downloads: 1 },
-  { steamid: '76561190000000002', name: 'Bill', via: 'named', signedAt: '2026-12-04T09:00:00.000Z', typedName: 'Bill', downloadedAt: '2026-12-04T09:01:00.000Z', downloads: 1 },
-  { steamid: '76561190000000003', name: 'Louis', via: 'named', signedAt: null, typedName: null, downloadedAt: null, downloads: 0 },
+  { steamid: '76561190000000001', name: 'Zoey', via: 'named', signedAt: '2026-12-04T11:00:00.000Z', typedName: 'Zoey', downloadedAt: '2026-12-04T11:01:00.000Z', downloads: 1, current: true },
+  { steamid: '76561190000000002', name: 'Bill', via: 'named', signedAt: '2026-12-04T09:00:00.000Z', typedName: 'Bill', downloadedAt: '2026-12-04T09:01:00.000Z', downloads: 1, current: false },
+  { steamid: '76561190000000003', name: 'Louis', via: 'named', signedAt: null, typedName: null, downloadedAt: null, downloads: 0, current: false },
 ];
 
 describe('Setup > Vault', () => {
@@ -30,6 +30,7 @@ describe('Setup > Vault', () => {
     }));
     render(<AdminVault />);
     fireEvent.click(await screen.findByText('pack1'));
+    expect(screen.getByText('1 of 3')).toBeTruthy();
     // Bill downloaded before the latest upload: an old file.
     expect(await screen.findByText('1 of 3 named players have the current file.', { exact: false })).toBeTruthy();
     expect(screen.getByText('old file')).toBeTruthy();

@@ -141,13 +141,25 @@ export function logDownload(db: DB, fileId: number, steamid: string, now = new D
 /** What a cleared player is shown about one file. Never the store key. */
 export function playerView(db: DB, f: VaultFileRow, steamid: string) {
   const s = signatureOf(db, f.id, steamid);
+  const last = lastDownloadOf(db, f.id, steamid);
   return {
     code: f.code, filename: f.filename, title: f.title, memo: f.memo,
     bytes: f.bytes, sha256: f.sha256, when: f.scrim_when, where: f.scrim_where,
     expiresAt: f.expires_at,
     signed: s ? { name: s.typed_name, at: s.signed_at } : null,
-    downloadedAt: lastDownloadOf(db, f.id, steamid),
+    downloadedAt: last,
+    uploadedAt: f.uploaded_at,
+    revised: isRevisedSince(f, last),
   };
+}
+
+/** Whether a copy downloaded at `downloadedAt` is older than the file's
+ *  current upload. Never downloaded is not revised: there is no old copy.
+ *  The one rule for both the player's REVISED stamp and the admin's "has the
+ *  current file". Both times are toISOString() output, so they compare as
+ *  strings. */
+export function isRevisedSince(f: Pick<VaultFileRow, 'uploaded_at'>, downloadedAt: string | null): boolean {
+  return downloadedAt !== null && f.uploaded_at !== null && downloadedAt < f.uploaded_at;
 }
 
 export interface PersonStatus {
@@ -159,11 +171,22 @@ export interface PersonStatus {
   typedName: string | null;
   downloadedAt: string | null;
   downloads: number;
+  /** Has downloaded since the latest upload (isRevisedSince is false). */
+  current: boolean;
 }
 
 /** The admin's picture of one file: everyone named on the list, plus anyone
  *  else who has signed or downloaded it (through a switch, or before being
  *  taken off the list), with where each stands. */
+/** "x of y have the current file", for the admin list and the People panel:
+ *  y is everyone named on the list, x those of them whose last download is
+ *  from the current upload. People cleared by a switch are not counted (an
+ *  "everyone" file has no fixed y); the People table still shows them. */
+export function currentCount(db: DB, f: VaultFileRow): { have: number; of: number } {
+  const named = peopleOf(db, f).filter((p) => p.via === 'named');
+  return { have: named.filter((p) => p.current).length, of: named.length };
+}
+
 export function peopleOf(db: DB, f: VaultFileRow): PersonStatus[] {
   const rows = db.prepare(`
     SELECT ids.steamid, p.name, p.is_admin, p.is_mod, p.is_caster,
@@ -191,6 +214,7 @@ export function peopleOf(db: DB, f: VaultFileRow): PersonStatus[] {
           : f.grant_casters && r.is_caster ? 'casters'
             : r.is_admin ? 'admin' : 'not cleared',
     signedAt: r.signed_at, typedName: r.typed_name, downloadedAt: r.downloaded_at, downloads: r.downloads,
+    current: r.downloaded_at !== null && !isRevisedSince(f, r.downloaded_at),
   }));
 }
 

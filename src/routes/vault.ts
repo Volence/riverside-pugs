@@ -13,7 +13,7 @@ import { makeRequireAdmin } from './guards.js';
 import { logAdmin } from '../admin/audit.js';
 import {
   CODE_RE, FILENAME_RE, LINE_MAX, MEMO_MAX, NAME_MAX, TITLE_MAX, VAULT_MAX_BYTES,
-  canSee, getFileByCode, getFileById, isLive, listFiles, logDownload, newStoreKey, peopleOf,
+  canSee, currentCount, getFileByCode, getFileById, isLive, listFiles, logDownload, newStoreKey, peopleOf,
   playerView, sign, signatureOf, visibleFiles, type VaultFileRow, type VaultStore,
 } from '../vault.js';
 
@@ -96,6 +96,7 @@ function adminRow(f: VaultFileRow, db: DB, now: Date) {
     named: count('SELECT COUNT(*) AS n FROM vault_access WHERE file_id = ?'),
     signed: count('SELECT COUNT(*) AS n FROM vault_signatures WHERE file_id = ?'),
     downloaded: count('SELECT COUNT(DISTINCT steamid) AS n FROM vault_downloads WHERE file_id = ?'),
+    haveCurrent: currentCount(db, f),
   };
 }
 
