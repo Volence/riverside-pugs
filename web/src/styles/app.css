@@ -2231,7 +2231,15 @@ body.is-theater { overflow: hidden; }
 .test-realm__badge { color: var(--rating); }
 .test-realm__ignored { font-variant-numeric: tabular-nums; }
 .test-realm__mark { margin-top: var(--sp-3); flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
-.test-realm__mark select { max-width: 100%; }
+.test-realm__mark label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; }
+.test-realm__mark select { min-width: 0; max-width: 100%; }
+
+/* Join password cell (IdlePasswordCell): masked value and its chips on one
+ * line, the save note under it in small type. */
+.idle-pw__value { display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.admin-table .idle-pw__form { flex-wrap: wrap; max-width: 24rem; }
+.idle-pw__form input { width: 9rem; }
+.idle-pw__note { margin: var(--sp-1) 0 0; font-size: var(--fs-label); max-width: 22rem; white-space: normal; }
 
 /* Balance patches: the Public page block on the detail panel (publish state,
  * Publish/Unpublish, and the Preview button's rendered public entry). */

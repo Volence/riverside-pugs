@@ -8,6 +8,7 @@ import { SlowToReadyTable } from './SlowToReady';
 import type { ConfirmChoice } from '../../components/Confirm';
 import type { AbandonRecord, MatchPause, MatchReadyup } from '../../api';
 import { RestoreRating, abandonOutcome, restoredText } from './RestoreRating';
+import { IdlePasswordCell } from './IdlePasswordCell';
 
 /**
  * The panels of the Live desk: open matches, the servers, the queue and the
@@ -63,8 +64,13 @@ export function CaptureHealthLine({ health }: { health: CaptureHealth }) {
   );
 }
 
-export function AdminServersPanel({ servers, busy, run, health, canManage = true, onChat = () => {} }: {
+export function AdminServersPanel({ servers, busy, run, health, canManage = true, onChat = () => {}, passwords = null, onPasswordsChanged = () => {} }: {
   servers: AdminOverview['servers']; busy: boolean; run: Run; health?: CaptureHealth;
+  /** Each server's standing join password by id, from the admin-only
+   *  request (src/serverPasswords.ts). Null for a moderator, or before it
+   *  loads: the column is then not drawn at all. */
+  passwords?: Map<number, string | null> | null;
+  onPasswordsChanged?: () => void;
   /** Server controls (pool, restart, SourceTV, log signing, idle, admin sync)
    *  stay admin only (owner ruling 2026-09-28); a moderator sees the same
    *  rows, read only, plus everything else on the Live desk. */
@@ -73,13 +79,14 @@ export function AdminServersPanel({ servers, busy, run, health, canManage = true
    *  for a moderator and an admin alike. */
   onChat?: (id: number) => void;
 }) {
+  const showPw = canManage && passwords !== null;
   return (
     <Panel class="panel--table">
       <h3>Servers</h3>
       {servers.length === 0 ? <Empty>No servers.</Empty> : (
         <div class="table-wrap">
         <table class="admin-table admin-table--servers">
-          <thead><tr><th title="Free servers are claimed top first">Pick order</th><th>Server</th><th>Status</th><th>In pool</th><th>Restart after match</th><th>SourceTV</th><th>Log signing</th><th /></tr></thead>
+          <thead><tr><th title="Free servers are claimed top first">Pick order</th><th>Server</th><th>Status</th><th>In pool</th><th>Restart after match</th>{showPw && <th title="The sv_password the box sits on when nothing else has set one">Join password</th>}<th>SourceTV</th><th>Log signing</th><th /></tr></thead>
           <tbody>
             {servers.map((s, i) => (
               <tr key={s.id} class={s.enabled === 1 ? undefined : 'is-dim'}>
@@ -150,6 +157,9 @@ export function AdminServersPanel({ servers, busy, run, health, canManage = true
                   )}
                 </td>
                 <td>{canManage ? <RestartCell server={s} busy={busy} run={run} /> : <RestartText server={s} />}</td>
+                {showPw && (
+                  <td><IdlePasswordCell serverId={s.id} name={s.name} value={passwords!.get(s.id) ?? null} onSaved={onPasswordsChanged} /></td>
+                )}
                 <td>{canManage ? <SourceTvCell server={s} busy={busy} run={run} /> : <SourceTvText server={s} />}</td>
                 <td>{canManage ? <LogAuthCell server={s} busy={busy} run={run} /> : <LogAuthText server={s} />}</td>
                 <td>{canManage && s.status !== 'idle' && !s.practice && (

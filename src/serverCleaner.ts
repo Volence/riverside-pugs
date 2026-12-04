@@ -3,6 +3,7 @@ import type { ServerCleaner } from './serverRelease.js';
 import { abortCommand } from './matchTeardown.js';
 import { cvarValue } from './serverSetup.js';
 import { publishAdminEvent } from './adminFeed.js';
+import { applyIdlePassword, hidePassword } from './serverPasswords.js';
 
 /** What the cleaner needs from an rcon connection; src/rcon.ts in production. */
 export interface CleanerRcon {
@@ -97,11 +98,26 @@ export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
 /** Reads sv_password back on a fresh connection. An open server is the one
  *  failure this whole step exists to prevent, so it is checked, not trusted;
  *  anything short of "set" is said out loud and an empty one is raised to the
- *  admin feed. Never throws: the release itself has already succeeded. */
+ *  admin feed. Never throws: the release itself has already succeeded.
+ *
+ *  When the site holds a standing password for the box (servers.idle_password,
+ *  src/serverPasswords.ts), it is set first, on this same connection: the box
+ *  is idle now, which is the one time that is safe, and it is what makes an
+ *  admin's saved value the one the box sits on after every match. */
 async function confirmPassword(deps: CleanerDeps, server: ServerRow): Promise<void> {
   const check = deps.rcon(server);
+  const standing = server.idle_password ?? null;
   try {
     await check.connect();
+    if (standing) {
+      try {
+        if (!(await applyIdlePassword(check, standing))) {
+          console.error(`[serverRelease] the site's standing password did not read back on ${server.name}`);
+        }
+      } catch (err) {
+        console.error(`[serverRelease] could not set the site's standing password on ${server.name} (non-fatal): ${hidePassword(err, standing)}`);
+      }
+    }
     const value = cvarValue(await check.exec('sv_password'), 'sv_password');
     if (value === null) {
       console.error(`[serverRelease] could not read sv_password back on ${server.name} after release`);
@@ -113,7 +129,7 @@ async function confirmPassword(deps: CleanerDeps, server: ServerRow): Promise<vo
       });
     }
   } catch (err) {
-    console.error(`[serverRelease] could not confirm sv_password on ${server.name} (non-fatal):`, err);
+    console.error(`[serverRelease] could not confirm sv_password on ${server.name} (non-fatal): ${hidePassword(err, standing)}`);
   } finally {
     check.close();
   }

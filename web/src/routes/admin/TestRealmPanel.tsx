@@ -4,6 +4,7 @@ import { fmtAgo } from '../../format';
 import { Empty, Panel } from '../../components/bits';
 import { useFetch } from '../../hooks/useFetch';
 import { useAction } from './useAction';
+import { IdlePasswordCell } from './IdlePasswordCell';
 
 /** "12 s ago" under a minute, then the site's usual wording. */
 export function agoShort(iso: string | null, now: number = Date.now()): string {
@@ -50,7 +51,7 @@ export function TestRealmPanel({ nudge }: { nudge: number }) {
       {board.data && (servers.length === 0 ? <Empty>No server is a test realm.</Empty> : (
         <div class="table-wrap">
           <table class="admin-table admin-table--test-realm">
-            <thead><tr><th>Server</th><th>Status</th><th>Ignored from it</th><th /></tr></thead>
+            <thead><tr><th>Server</th><th>Status</th><th>Ignored from it</th><th>Join password</th><th /></tr></thead>
             <tbody>
               {servers.map((s) => (
                 <tr key={s.id}>
@@ -64,6 +65,7 @@ export function TestRealmPanel({ nudge }: { nudge: number }) {
                       : <span class={`admin-status admin-status--${s.status}`}>{s.status}</span>}
                   </td>
                   <td class="test-realm__ignored">{ignoredText(s)}</td>
+                  <td><IdlePasswordCell serverId={s.id} name={s.name} value={s.idlePassword ?? null} onSaved={board.reload} /></td>
                   <td>
                     <button type="button" class="chip" disabled={busy}
                       onClick={() => run(() => adminApi.serverTestRealm(s.id, false), {

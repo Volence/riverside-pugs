@@ -1231,6 +1231,9 @@ export class CutChangedError extends ApiError {
 export interface TestRealmServer {
   id: number; name: string; host: string; port: number; status: string; retired: number;
   ignored: { count: number; lastAt: string | null };
+  /** Its standing join password (src/serverPasswords.ts): what a playtester
+   *  would type. Optional for an older server. */
+  idlePassword?: string | null;
 }
 export interface TestRealmBoard {
   servers: TestRealmServer[];
@@ -3575,6 +3578,13 @@ export const adminApi = {
   /** The Test realm group (admin only; src/testRealm.ts). */
   testRealm: (signal?: AbortSignal) => get<TestRealmBoard>('/api/admin/test-realm', signal),
   serverTestRealm: (id: number, on: boolean) => post<{ ok: true; changed: boolean }>(`/api/admin/servers/${id}/test-realm`, { on }),
+  /** Standing join passwords (admin only; src/serverPasswords.ts). */
+  serverPasswords: (signal?: AbortSignal) => get<{ servers: { id: number; idlePassword: string | null }[] }>('/api/admin/server-passwords', signal),
+  /** Save one; `note` says whether it was set on the box now or waits for the next release. */
+  serverIdlePassword: (id: number, password: string) =>
+    post<{ ok: true; applied: boolean; note: string }>(`/api/admin/servers/${id}/idle-password`, { password }),
+  /** Fill the site's value from what an idle box has now. */
+  serverIdlePasswordRead: (id: number) => post<{ ok: true }>(`/api/admin/servers/${id}/idle-password/read`),
   serverSourcetv: (id: number, enabled: boolean, port: string, password: string) =>
     post(`/api/admin/servers/${id}/sourcetv`, { enabled, port, password }),
   queueRemove: (steamid: string) => post('/api/admin/queue/remove', { steamid }),

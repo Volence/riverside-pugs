@@ -45,6 +45,9 @@ export interface ServerRow {
    *  are dropped at the door, nothing claims it, and only admins see it.
    *  Kept disabled while set. See src/testRealm.ts and docs/test-realm.md. */
   test_realm: number;
+  /** The standing join password the site holds for this box, or null. Admin
+   *  only, never sent to any other browser. See src/serverPasswords.ts. */
+  idle_password: string | null;
 }
 
 /** The order boxes are claimed in: the admin-set pick order, then id. A row

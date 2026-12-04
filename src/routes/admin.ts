@@ -52,6 +52,7 @@ import { SUB_PHASES, type Phase } from '../metrics/types.js';
 import { scrimRecordOf } from '../scrims/reliability.js';
 import { scrimReviewsOf } from '../scrims/reviews.js';
 import { isTestRealm, listTestRealm, setTestRealm } from '../testRealm.js';
+import { applyIdlePassword, hidePassword, idlePasswordBlocker, idlePasswords, parseIdlePassword, readIdlePassword, setIdlePassword, type PasswordRcon } from '../serverPasswords.js';
 
 export interface AdminRouteOpts {
   db: DB;
@@ -76,6 +77,10 @@ export interface AdminRouteOpts {
   /** Runs one console command on one server and returns its reply. Absent in
    *  tests that do not exercise it, where the route says so. */
   serverQuery?: ServerQuery;
+  /** One rcon connection to a server for the standing-password routes
+   *  (src/serverPasswords.ts). Absent in tests that do not exercise it,
+   *  where the routes save without touching a box and say so. */
+  passwordRcon?: <T>(server: ServerRow, fn: (rcon: PasswordRcon) => Promise<T>) => Promise<T>;
   /** Who is in a Discord voice channel, for the live board's "not in a voice
    *  channel" reason. Null or absent when Discord is not configured, and then
    *  the board simply never gives that reason. */
@@ -101,7 +106,7 @@ export interface AdminRouteOpts {
  *  2026-09-28); every server control stays requireAdmin. Each mutation ends
  *  with logAdmin. */
 export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): Promise<void> {
-  const { db, matchmaker, releaser, broadcast, integrityJobs, adminSync, logAuth, logSecretPusher, serverQuery, adminSteamIds } = opts;
+  const { db, matchmaker, releaser, broadcast, integrityJobs, adminSync, logAuth, logSecretPusher, serverQuery, adminSteamIds, passwordRcon } = opts;
   const requireAdmin = makeRequireAdmin(db);
   // The Live desk is open to moderators (owner ruling 2026-09-28): the board
   // itself and the match-rescue actions. Server controls stay requireAdmin.
@@ -878,6 +883,88 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     if (r.changed) logAdmin(db, adminId, 'server_test_realm', id, { on }, { quiet: true });
     broadcast('refresh');
     return { ok: true, changed: r.changed };
+  });
+
+  /** Every server's standing join password (src/serverPasswords.ts), for the
+   *  admin Live board's Join password column. Admin only: the board's own
+   *  overview is staff, so this is a request of its own, which a moderator's
+   *  page never makes and the route answers 403 anyway. */
+  app.get('/api/admin/server-passwords', async (req, reply) => {
+    if (!requireAdmin(req, reply)) return reply;
+    return { servers: idlePasswords(db) };
+  });
+
+  /**
+   * Save a server's standing join password, and set it on the box when that
+   * is safe: idle, no configuring or live match, nothing holding it. Under a
+   * match or a hold it is saved only, and the release that ends that use
+   * sets it (src/serverCleaner.ts). An empty value stops the site managing it.
+   *
+   * The value goes nowhere but the row and the box: not the reply, the audit
+   * detail, the admin feed or a log line (rcon errors are redacted).
+   */
+  app.post('/api/admin/servers/:id/idle-password', async (req, reply) => {
+    const adminId = requireAdmin(req, reply);
+    if (!adminId) return reply;
+    const id = Number((req.params as { id: string }).id);
+    const server = Number.isInteger(id) && id > 0 ? getServer(db, id) : undefined;
+    if (!server) return reply.code(404).send({ error: 'no such server' });
+    const parsed = parseIdlePassword((req.body as { password?: unknown } | null)?.password);
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+    setIdlePassword(db, id, parsed.value);
+    let applied = false;
+    let note: string;
+    const blocker = parsed.value === null ? null : idlePasswordBlocker(db, id);
+    if (parsed.value === null) {
+      note = 'Cleared. The box keeps whatever its secrets.cfg sets.';
+    } else if (blocker) {
+      note = `Saved. Not set on the box now (${blocker}); it is set when the server is next released.`;
+    } else if (!passwordRcon) {
+      note = 'Saved. Setting it on the box is not available here.';
+    } else {
+      const value = parsed.value;
+      try {
+        applied = await passwordRcon(server, (rcon) => applyIdlePassword(rcon, value));
+        note = applied
+          ? 'Saved and set on the box. Its secrets.cfg puts its own back on the next map load until the box change in docs/server-passwords.md is made.'
+          : 'Saved, but the box did not read back the new value. Check the server.';
+      } catch (err) {
+        console.error(`[serverPasswords] could not set the password on ${server.name}: ${hidePassword(err, value)}`);
+        note = `Saved, but ${server.name} could not be reached; it is set when the server is next released.`;
+      }
+    }
+    logAdmin(db, adminId, 'server_idle_password', id, { cleared: parsed.value === null, applied }, { quiet: true });
+    broadcast('refresh');
+    return { ok: true, applied, note };
+  });
+
+  /** Fill the site's value from what the box has now, the one-click way to
+   *  seed it from secrets.cfg. Only from an idle box nothing holds: under a
+   *  match or a hold sv_password is that use's own password, not the standing one. */
+  app.post('/api/admin/servers/:id/idle-password/read', async (req, reply) => {
+    const adminId = requireAdmin(req, reply);
+    if (!adminId) return reply;
+    const id = Number((req.params as { id: string }).id);
+    const server = Number.isInteger(id) && id > 0 ? getServer(db, id) : undefined;
+    if (!server) return reply.code(404).send({ error: 'no such server' });
+    const blocker = idlePasswordBlocker(db, id);
+    if (blocker) return reply.code(409).send({ error: `Not now: ${blocker}. Its password is not the standing one.` });
+    if (!passwordRcon) return reply.code(503).send({ error: 'reading from the box is not available here' });
+    let value: string | null;
+    try {
+      value = await passwordRcon(server, (rcon) => readIdlePassword(rcon));
+    } catch (err) {
+      console.error(`[serverPasswords] could not read the password on ${server.name}: ${hidePassword(err, server.idle_password)}`);
+      return reply.code(502).send({ error: `could not reach ${server.name}` });
+    }
+    const parsed = parseIdlePassword(value ?? '');
+    if (value === null || !parsed.ok || parsed.value === null) {
+      return reply.code(409).send({ error: `${server.name} has no password the site can store (empty or unusual characters).` });
+    }
+    setIdlePassword(db, id, parsed.value);
+    logAdmin(db, adminId, 'server_idle_password', id, { read: true }, { quiet: true });
+    broadcast('refresh');
+    return { ok: true };
   });
 
   app.post('/api/admin/servers/:id/sourcetv', async (req, reply) => {

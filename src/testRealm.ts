@@ -130,6 +130,9 @@ export interface TestRealmView {
   id: number; name: string; host: string; port: number; status: string; retired: number;
   /** Dropped log lines since the site last started, and when the last one came. */
   ignored: { count: number; lastAt: string | null };
+  /** Its standing join password (src/serverPasswords.ts), admin only like
+   *  this whole view. */
+  idlePassword: string | null;
 }
 
 export interface TestRealmCandidate { id: number; name: string; host: string; port: number; retired: number; enabled: number }
@@ -139,7 +142,7 @@ export interface TestRealmCandidate { id: number; name: string; host: string; po
  *  one list that names a test realm. */
 export function listTestRealm(db: DB): { servers: TestRealmView[]; candidates: TestRealmCandidate[] } {
   const servers = (db.prepare(
-    'SELECT id, name, host, port, status, retired FROM servers WHERE test_realm = 1 ORDER BY id',
+    'SELECT id, name, host, port, status, retired, idle_password AS idlePassword FROM servers WHERE test_realm = 1 ORDER BY id',
   ).all() as Omit<TestRealmView, 'ignored'>[]).map((s) => {
     const d = droppedFor(s.id);
     return { ...s, ignored: { count: d.count, lastAt: d.lastAt === null ? null : new Date(d.lastAt).toISOString() } };

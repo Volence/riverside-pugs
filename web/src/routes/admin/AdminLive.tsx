@@ -46,6 +46,10 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
 
   const live = useFetch((s) => adminApi.live(s), [nudge]);
   const overview = useFetch((s) => adminApi.overview(s), [nudge]);
+  // Admin only, a request of its own: the overview is staff, and a
+  // moderator's page never asks for these.
+  const passwords = useFetch((s) => (isAdmin ? adminApi.serverPasswords(s) : Promise.resolve(null)), [nudge, isAdmin]);
+  const passwordMap = passwords.data ? new Map(passwords.data.servers.map((p) => [p.id, p.idlePassword])) : null;
 
   // The last board that loaded, with when it arrived. A failed re-fetch keeps
   // the old one up rather than blanking the screen mid-emergency, and the
@@ -116,7 +120,8 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
           <OpenMatchesPanel open={overview.data.open} busy={panels.busy} run={panels.run} />
           <div class="admin-split adm-live-split">
             <AdminServersPanel servers={overview.data.servers} busy={panels.busy} run={panels.run}
-              health={overview.data.captureHealth} canManage={isAdmin} onChat={openChat} />
+              health={overview.data.captureHealth} canManage={isAdmin} onChat={openChat}
+              passwords={isAdmin ? passwordMap : null} onPasswordsChanged={passwords.reload} />
             <AdminQueuePanel queue={overview.data.queue} lobbies={overview.data.lobbies} busy={panels.busy} run={panels.run} />
           </div>
           <RecentResultsPanel data={overview.data} busy={panels.busy} run={panels.run} isAdmin={isAdmin} />

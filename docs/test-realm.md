@@ -87,6 +87,7 @@ one.
 ## Next (not built)
 
 - A **Playtest** entry tying a vault file (`/clearance`, `src/vault.ts`) to a test realm server
-  and a time, showing the connect line to cleared, signed players.
+  and a time, showing the connect line to cleared, signed players. The password half of that
+  line is `idlePasswordFor` in `src/serverPasswords.ts` (see `server-passwords.md`).
 - **Plugin-side awareness:** a cvar telling pug-match it is on a test realm, so it stops trying
   to start and report matches at all.

@@ -125,6 +125,7 @@ import { LogListener, type LogMeta } from './logListener.js';
 import { LogAuth, pushLogSecret } from './logAuth.js';
 import { SelfStartedMatches } from './selfStarted.js';
 import { noteDropped, testRealmByName, testRealmForDatagram } from './testRealm.js';
+import type { PasswordRcon } from './serverPasswords.js';
 import { SignonDropNotifier } from './signonDropNotify.js';
 import { runScoreCheck, recordScoreCheckLine, recordRoundParts, recordScoreNote } from './scoreCheck.js';
 import {
@@ -291,6 +292,9 @@ export interface ServerDeps {
   /** Runs one console command on one server and returns the reply, for the
    *  live board's clock actions. Injected in tests so they never dial a box. */
   serverQuery?: ServerQuery;
+  /** One rcon connection for the standing-password routes. Injected in tests
+   *  so they never dial a box. */
+  passwordRcon?: <T>(server: ServerRow, fn: (rcon: PasswordRcon) => Promise<T>) => Promise<T>;
   /** Test seam: stands in for the running bot's moderation surface, so a
    *  ticket-discord-sanction route can be tested without a real bot. When
    *  set, it wins over whatever the bot (if any) is actually running. */
@@ -2468,6 +2472,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       try {
         await rcon.connect();
         return await rcon.exec(command);
+      } finally {
+        rcon.close();
+      }
+    }),
+    passwordRcon: deps.passwordRcon ?? (async (server, fn) => {
+      const rcon = new RealRcon({ host: server.host, port: server.rcon_port, password: server.rcon_password });
+      try {
+        await rcon.connect();
+        return await fn(rcon);
       } finally {
         rcon.close();
       }

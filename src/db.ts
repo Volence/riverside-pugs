@@ -2890,6 +2890,9 @@ export function openDb(path: string): DB {
   // sends is taken in, nothing claims it, and only admins see it. See
   // src/testRealm.ts.
   ensureColumn(db, 'servers', 'test_realm', 'INTEGER NOT NULL DEFAULT 0');
+  // The standing join password (sv_password when nothing has set its own)
+  // the site holds for the box, or null. Admin only. See src/serverPasswords.ts.
+  ensureColumn(db, 'servers', 'idle_password', 'TEXT');
   // Bookings by campaign: a booking is games_allowed campaigns, and ends_at
   // only holds the estimated slot. close_at is the "gg" grace deadline once
   // the last allowed campaign has finished, null when none is running. A
