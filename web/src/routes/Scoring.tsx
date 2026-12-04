@@ -322,7 +322,7 @@ export function Scoring() {
               are paid at your health like other walking, and walking never goes above {n(rules.walkCap)}.
             </p>
             <HoldFinaleVisual />
-            <p class="pv__takeaway">Hold out healthy and the horde pays close to full. Only survivors who get on the rescue bank the last part.</p>
+            <p class="pv__takeaway">Hold out healthy and the horde pays in full. Only survivors who get on the rescue bank the last part.</p>
           </Panel>
 
           <Panel id="maps">
