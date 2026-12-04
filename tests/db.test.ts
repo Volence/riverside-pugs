@@ -27,6 +27,7 @@ describe('openDb', () => {
       'event_log', 'event_match_voice', 'event_matches', 'event_reschedules', 'event_stages', 'event_vetoes', 'events', 'fingerprint_alerts',
       'fingerprint_cache', 'fingerprint_dismissals', 'fleet_files', 'fleet_readings',
       'game_configs',
+      'hr_lobby_picks',
       'input_bursts', 'input_caps', 'input_detections', 'input_match_scans', 'input_stalls',
       'integrity_clips', 'integrity_flag_posts', 'integrity_flags', 'integrity_prior', 'integrity_prior_rounds', 'integrity_reviews', 'integrity_rounds',
       'integrity_unanalysable', 'ip_alerts', 'ip_watch',

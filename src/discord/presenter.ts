@@ -205,6 +205,11 @@ export interface LobbyView {
   options: { campaign: string; name: string; votes: number }[];
   /** Whether the voice requirement is on, which changes the footer. */
   voiceRequired?: boolean;
+  /** The pop will be scored with health-run scoring (src/healthRunPicks.ts
+   *  lobbyRule), so the card says so before anyone readies. */
+  healthRun?: boolean;
+  /** The site's address, for the /scoring link on a health-run pop. */
+  publicUrl?: string;
 }
 
 const pings = (players: PlayerView[]) => players.filter((p) => p.discordId).map((p) => p.discordId!);
@@ -214,6 +219,7 @@ export function renderLobby(v: LobbyView): MessagePayload {
   const readyCount = v.players.filter((p) => p.ready).length;
   const roster = v.players.map((p) => `${p.ready ? '✅' : '⬜'} ${p.blocked ? '🔇 ' : ''}${playerLabel(p)}`).join('\n');
   const mentions = pings(v.players);
+  const hr = v.healthRun ? `\n\n${HEALTH_RUN_CARD_LINE} [How it works](${v.publicUrl ?? ''}/scoring)` : '';
 
   if (v.phase === 'ready_check') {
     const footer = v.voiceRequired
@@ -224,7 +230,7 @@ export function renderLobby(v: LobbyView): MessagePayload {
       embeds: [{
         title: 'Queue popped! Ready up',
         color: COLOR.gold,
-        description: `Ready check ends ${deadline}. **${readyCount}/${v.players.length}** ready.\n\n${roster}`,
+        description: `Ready check ends ${deadline}. **${readyCount}/${v.players.length}** ready.${hr}\n\n${roster}`,
         footer,
       }],
       components: [[{ kind: 'button', customId: `l:${v.lobbyId}:ready`, label: 'Ready', style: 'success' }]],
@@ -247,7 +253,7 @@ export function renderLobby(v: LobbyView): MessagePayload {
     embeds: [{
       title: 'Everyone is ready. Vote a campaign',
       color: COLOR.gold,
-      description: `Vote ends ${deadline}.\n${votes}\n\n${v.players.map((p) => playerLabel(p)).join('\n')}`,
+      description: `Vote ends ${deadline}.\n${votes}${hr}\n\n${v.players.map((p) => playerLabel(p)).join('\n')}`,
     }],
     components: rows,
     // Already pinged at the ready check; edits never re-ping anyway.

@@ -1,4 +1,5 @@
 import { plannedScoringRule } from '../healthRunMode.js';
+import { lobbyRule } from '../healthRunPicks.js';
 import type { DB } from '../db.js';
 import { seasonOneLive } from '../seasonThemes.js';
 import type { Matchmaker } from '../matchmaker.js';
@@ -189,6 +190,8 @@ export class DiscordSync {
         })),
         options: snapshot.options.map((c) => ({ campaign: c, name: campaignVoteName(this.deps.db, c), votes: snapshot.votes[c] ?? 0 })),
         voiceRequired: getSetting(db, 'require_voice_to_ready') === '1',
+        healthRun: lobbyRule(db, id) === 'hr2',
+        publicUrl: this.deps.publicUrl,
       });
       // A pass awaits Discord between lobbies, and a lobby can complete in
       // that gap. Posting a card for it then would orphan a second card, since

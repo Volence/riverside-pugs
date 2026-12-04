@@ -28,3 +28,13 @@ describe('MapVote download marks', () => {
     expect(screen.queryByText(/You can still vote for it/)).toBeNull();
   });
 });
+
+describe('MapVote health-run line', () => {
+  it('shows the line for a health-run pop only', () => {
+    const a = render(<MapVote lobby={lobby({ healthRun: true })} refresh={() => {}} />);
+    expect(screen.getByTestId('health-run-notice').textContent).toMatch(/health-run scoring/);
+    a.unmount();
+    render(<MapVote lobby={lobby()} refresh={() => {}} />);
+    expect(screen.queryByTestId('health-run-notice')).toBeNull();
+  });
+});

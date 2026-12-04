@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { adminApi, type LiveBoard, type HealthRunRealMode, type LiveBoardHealthRun, type LiveBoardMatch, type LiveBoardPlayer } from '../../api';
+import { adminApi, type LiveBoard, type HealthRunRealMode, type LiveBoardHealthRun, type NextHealthRun, type LiveBoardMatch, type LiveBoardPlayer } from '../../api';
 import { RealModeSetting } from './balance/AltScoring';
 import { useFetch } from '../../hooks/useFetch';
 import { useHubEvent } from '../../hooks/useHubEvent';
@@ -96,7 +96,11 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
           has no Balance desk, so the setting is here as well. */}
       <Panel>
         <h3>Health-run scoring</h3>
-        <RealModeSetting onChange={() => live.reload()} />
+        <RealModeSetting onChange={() => { live.reload(); overview.reload(); }} />
+        {overview.data?.healthRunNext && (
+          <NextHealthRunToggle next={overview.data.healthRunNext} busy={panels.busy}
+            onToggle={(on) => void panels.run(() => adminApi.setHealthRunNext(on))} />
+        )}
       </Panel>
 
       <BookingsPanel nudge={nudge} />
@@ -231,6 +235,26 @@ function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload
         ))}
       </div>
     </section>
+  );
+}
+
+/** The one-shot "Next PUG is health-run": the next queue-PUG pop to form
+ *  takes it (src/healthRunPicks.ts), and gets it back to the toggle if it
+ *  ends without a match. */
+export function NextHealthRunToggle({ next, busy, onToggle }: {
+  next: NextHealthRun; busy: boolean; onToggle: (on: boolean) => void;
+}) {
+  return (
+    <p class="live-card__noshow" data-testid="hr-next">
+      <span>
+        {next.on
+          ? <><strong>Next PUG is health-run</strong><span class="muted"> (set{next.byName ? ` by ${next.byName}` : ''}; the next pop to form takes it)</span></>
+          : <span class="muted">Next PUG is health-run: not set{next.why ? ` · ${next.why}` : ''}</span>}
+      </span>
+      <button class="chip" type="button" disabled={busy || !next.canChange} title={next.why ?? undefined} onClick={() => onToggle(!next.on)}>
+        {next.on ? 'Clear' : 'Next PUG is health-run'}
+      </button>
+    </p>
   );
 }
 

@@ -536,6 +536,10 @@ export class AdminFeedPoster {
         const label = (v: unknown) => (isHealthRunRealMode(v) ? HEALTH_RUN_MODE_LABELS[v] : String(v ?? ''));
         return `${who} set health-run scoring to **${label(d.to)}** (was ${label(d.from)})`;
       }
+      case 'health_run_lobby_pick': return `${who} ${d.picked ? 'picked' : 'unpicked'} the pop in its ready check for health-run scoring`;
+      case 'health_run_next': return `${who} ${d.on ? 'set' : 'cleared'} "Next PUG is health-run"`;
+      case 'health_run_next_consume': return `The next PUG pop took "Next PUG is health-run" (set by ${this.name(String(d.setBy ?? ''))})`;
+      case 'health_run_next_restore': return `A pop with "Next PUG is health-run" ended without a match, so the next pop gets it (set by ${this.name(String(d.setBy ?? ''))})`;
       case 'health_run_pick': return `${who} ${d.picked ? 'picked' : 'unpicked'} match ${match} for health-run scoring`;
       case 'noshow_extend': return `${who} moved match ${match}'s no-show deadline to ${String(d.extraMinutes)} minutes later than usual`;
       case 'cancel_pop': return `${who} cancelled a pop: ${String(d.requeued)} back in the queue${Array.isArray(d.excluded) && d.excluded.length ? `, left out ${d.excluded.map((s) => this.name(String(s))).join(', ')}` : ''}`;

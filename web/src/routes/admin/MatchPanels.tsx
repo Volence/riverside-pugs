@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { adminApi, type AdminOverview, type CaptureHealth, type Forecast, type LogAuthMode, type ServerLogAuth } from '../../api';
+import { adminApi, type AdminOverview, type LobbyHealthRun, type CaptureHealth, type Forecast, type LogAuthMode, type ServerLogAuth } from '../../api';
 import { campaignName, campaignTint, fmtAgo } from '../../format';
 import { Empty, Panel } from '../../components/bits';
 import { fmtTime, useAction, type Run } from './useAction';
@@ -307,6 +307,8 @@ export function AdminQueuePanel({ queue, lobbies = [], busy, run }: {
               choices: leaveOut,
             });
           }}>Cancel pop</button>
+          {l.healthRun && <LobbyHealthRunPick hr={l.healthRun} busy={busy}
+            onToggle={(picked) => void run(() => adminApi.setLobbyHealthRun(l.id, picked))} />}
         </div>
       ))}
       {queue.length === 0 ? <Empty>The queue is empty.</Empty> : (
@@ -324,6 +326,28 @@ export function AdminQueuePanel({ queue, lobbies = [], busy, run }: {
         </div>
       )}
     </Panel>
+  );
+}
+
+/** A pop's health-run scoring (src/healthRunPicks.ts): picked here or by
+ *  the one-shot "Next PUG is health-run", copied onto the match when the pop
+ *  completes. Says why when it cannot be picked; nothing while the setting is
+ *  off and nothing is picked. */
+export function LobbyHealthRunPick({ hr, busy, onToggle }: {
+  hr: LobbyHealthRun; busy: boolean; onToggle: (picked: boolean) => void;
+}) {
+  // Not picked, stock and not pickable: only the setting at Off gives that.
+  if (!hr.picked && hr.rule !== 'hr2' && !hr.canChange) return null;
+  return (
+    <span class="admin-lobby__hr" data-testid="lobby-hr-pick">
+      {hr.rule === 'hr2' ? <strong>Health-run scoring</strong> : <span class="muted">Stock scoring</span>}
+      {hr.picked && <span class="muted"> ({hr.source === 'next' ? 'from Next PUG' : 'picked'}{hr.byName ? ` by ${hr.byName}` : ''})</span>}
+      {!hr.canChange && hr.why && <span class="muted"> · {hr.why}</span>}
+      {' '}
+      <button class="chip" type="button" disabled={busy || !hr.canChange} title={hr.why ?? undefined} onClick={() => onToggle(!hr.picked)}>
+        {hr.picked ? 'Unpick health-run' : 'Pick for health-run'}
+      </button>
+    </span>
   );
 }
 

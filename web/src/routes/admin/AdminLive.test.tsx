@@ -4,7 +4,7 @@ import type { LiveBoard, LiveBoardPlayer, LiveBoardStatus, LiveBoardReason } fro
 import { ConfirmHost } from '../../components/Confirm';
 
 const { mockAdmin, mockMod } = vi.hoisted(() => ({
-  mockAdmin: { live: vi.fn(), overview: vi.fn(), setHealthRunPick: vi.fn(), healthRunMode: vi.fn(), setHealthRunMode: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
+  mockAdmin: { live: vi.fn(), overview: vi.fn(), setHealthRunPick: vi.fn(), setLobbyHealthRun: vi.fn(), setHealthRunNext: vi.fn(), healthRunMode: vi.fn(), setHealthRunMode: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
   mockMod: { chatServers: vi.fn(), chatLines: vi.fn(), chatSend: vi.fn() },
 }));
 
@@ -580,5 +580,54 @@ describe('the live board: health-run scoring', () => {
   it('a moderator sees the setting on the board', async () => {
     render(<AdminLive isAdmin={false} />);
     expect(await screen.findByRole('button', { name: 'Selected matches (staff pick)' })).toBeTruthy();
+  });
+});
+
+describe('the live board: health-run picks before a match exists', () => {
+  const lobbyHr = (over = {}) => ({ picked: false, source: null, by: null, byName: null, at: null, rule: 'std' as const, canChange: true, why: null, ...over });
+  const lobby = (hr: ReturnType<typeof lobbyHr>) => ({
+    id: 'lob_x_1', phase: 'ready_check' as const, deadline: Date.now() + 60_000,
+    players: [{ steamid: '1', name: 'alice', avatar: null, ready: false }], healthRun: hr,
+  });
+  const nextOff = { on: false, by: null, byName: null, at: null, canChange: true, why: null };
+
+  it('a pop can be picked on its Queue row', async () => {
+    mockAdmin.overview.mockResolvedValue({ ...emptyOverview, lobbies: [lobby(lobbyHr())], healthRunNext: nextOff });
+    mockAdmin.setLobbyHealthRun.mockResolvedValue({ ok: true, picked: true });
+    render(<AdminLive isAdmin={false} />);
+    const row = await screen.findByTestId('lobby-hr-pick');
+    fireEvent.click(within(row).getByRole('button', { name: 'Pick for health-run' }));
+    await waitFor(() => expect(mockAdmin.setLobbyHealthRun).toHaveBeenCalledWith('lob_x_1', true));
+  });
+
+  it('a pop that took the one-shot says so and can be unpicked', async () => {
+    mockAdmin.overview.mockResolvedValue({ ...emptyOverview, lobbies: [lobby(lobbyHr({ picked: true, source: 'next', byName: 'mallory', rule: 'hr2' }))], healthRunNext: nextOff });
+    render(<AdminLive isAdmin={false} />);
+    const row = await screen.findByTestId('lobby-hr-pick');
+    expect(row.textContent).toMatch(/from Next PUG by mallory/);
+    expect(within(row).getByRole('button', { name: 'Unpick health-run' })).toBeTruthy();
+  });
+
+  it('the setting off hides the pop control', async () => {
+    mockAdmin.overview.mockResolvedValue({ ...emptyOverview, lobbies: [lobby(lobbyHr({ canChange: false, why: 'Health-run scoring is off.' }))], healthRunNext: { ...nextOff, canChange: false, why: 'Health-run scoring is off.' } });
+    render(<AdminLive isAdmin={false} />);
+    await screen.findByTestId('hr-next');
+    expect(screen.queryByTestId('lobby-hr-pick')).toBeNull();
+    expect((within(screen.getByTestId('hr-next')).getByRole('button') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('the one-shot toggle sets and shows Next PUG is health-run', async () => {
+    mockAdmin.overview.mockResolvedValue({ ...emptyOverview, healthRunNext: nextOff });
+    mockAdmin.setHealthRunNext.mockResolvedValue({ ...nextOff, on: true });
+    const a = render(<AdminLive isAdmin={false} />);
+    const box = await screen.findByTestId('hr-next');
+    fireEvent.click(within(box).getByRole('button', { name: 'Next PUG is health-run' }));
+    await waitFor(() => expect(mockAdmin.setHealthRunNext).toHaveBeenCalledWith(true));
+    a.unmount();
+    mockAdmin.overview.mockResolvedValue({ ...emptyOverview, healthRunNext: { ...nextOff, on: true, byName: 'mallory' } });
+    render(<AdminLive isAdmin={false} />);
+    const set = await screen.findByTestId('hr-next');
+    await waitFor(() => expect(set.textContent).toMatch(/Next PUG is health-run.*set by mallory/));
+    expect(within(set).getByRole('button', { name: 'Clear' })).toBeTruthy();
   });
 });

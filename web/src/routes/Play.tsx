@@ -741,6 +741,7 @@ function ReadyCheck(
     <Panel class="urgent-panel">
       <p class="eyebrow">Match found, ready up</p>
       <Countdown deadline={lobby.deadline} left={left} />
+      {lobby.healthRun && <HealthRunNotice />}
       <ul class="roster roster--ready">
         {lobby.players.map((p) => {
           const ready = lobby.ready.includes(p.steamid);
@@ -782,6 +783,7 @@ export function MapVote({ lobby, refresh }: { lobby: LobbySnapshot; refresh: () 
     <Panel>
       <p class="eyebrow">Vote for a campaign</p>
       <Countdown deadline={lobby.deadline} left={left} />
+      {lobby.healthRun && <HealthRunNotice />}
       <CampaignTiles
         onPick={(c) => api.vote(c).catch(() => {}).then(refresh)}
         items={lobby.options.map((c) => {

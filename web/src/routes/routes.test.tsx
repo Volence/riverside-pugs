@@ -1104,6 +1104,26 @@ describe('Play', () => {
     );
     expect(screen.getByText(/match found/i)).toBeTruthy();
     expect(screen.getByText('bob')).toBeTruthy();
+    expect(screen.queryByTestId('health-run-notice')).toBeNull();
+  });
+
+  it('a health-run pop says so in the ready check, before anyone readies', () => {
+    render(
+      <Play
+        session={active}
+        state={{
+          queue: { count: 8, joined: true, players: [] },
+          lobby: {
+            id: 'l1', phase: 'ready_check',
+            players: [{ steamid: '1', name: 'alice', avatar: null }],
+            ready: [], options: [], votes: {}, deadline: Date.now() + 30_000, myVote: null, healthRun: true,
+          },
+          match: null,
+        }}
+        refresh={noop}
+      />,
+    );
+    expect(screen.getByTestId('health-run-notice').querySelector('a')!.getAttribute('href')).toBe('/scoring');
   });
 
   it('a ready check the viewer cannot ready for says why, disables Ready, and marks who is out of voice', () => {

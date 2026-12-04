@@ -81,6 +81,8 @@ export interface LobbySnapshot {
   /** Four-slot ballots only: options needing a download the viewer has
    *  probably not got. Marked on the tile, never blocked. */
   downloads?: string[];
+  /** This pop will be scored with health-run scoring; absent from an older server. */
+  healthRun?: boolean;
 }
 
 /** A queue timeout being served. `offenses` counts the ladder named by
@@ -754,6 +756,15 @@ export const HEALTH_RUN_MODE_LABELS: Record<HealthRunRealMode, string> = {
   selected: 'Selected matches (staff pick)',
   all_pugs: 'All PUGs',
 };
+
+/** A pop's health-run pick on the Live board's Queue panel. */
+export interface LobbyHealthRun {
+  picked: boolean; source: 'staff' | 'next' | null; by: string | null; byName: string | null; at: string | null;
+  rule: 'std' | 'hr2'; canChange: boolean; why: string | null;
+}
+
+/** The one-shot "Next PUG is health-run". */
+export interface NextHealthRun { on: boolean; by: string | null; byName?: string | null; at: string | null; canChange: boolean; why: string | null }
 
 /** One match's health-run pick on the Live board (src/healthRunMode.ts hrPickView). */
 export interface LiveBoardHealthRun {
@@ -1461,7 +1472,13 @@ export interface AdminOverview {
   queue: NamedPlayer[];
   /** Pops in progress (ready check or campaign vote), for Cancel pop.
    *  Optional only for a browser holding new JS against an older server. */
-  lobbies?: { id: string; phase: 'ready_check' | 'map_vote'; deadline: number; players: (NamedPlayer & { ready: boolean })[] }[];
+  lobbies?: {
+    id: string; phase: 'ready_check' | 'map_vote'; deadline: number; players: (NamedPlayer & { ready: boolean })[];
+    /** Health-run lobby pick (src/healthRunPicks.ts lobbyPickView); absent from an older server. */
+    healthRun?: LobbyHealthRun;
+  }[];
+  /** The one-shot "Next PUG is health-run"; absent from an older server. */
+  healthRunNext?: NextHealthRun;
   /** Across every counted match: who is habitually the one holding up the ready-up. */
   slowToReady: SlowToReady[];
   /** Optional only for a browser holding new JS against an older server. */
@@ -3547,6 +3564,8 @@ export const adminApi = {
   queueRemove: (steamid: string) => post('/api/admin/queue/remove', { steamid }),
   /** Cancel a pop at any phase; `exclude` are players not to put back in the queue. */
   cancelPop: (lobbyId: string, exclude: string[]) => post('/api/admin/queue/cancel-pop', { lobbyId, exclude }),
+  setLobbyHealthRun: (lobbyId: string, picked: boolean) => post<{ ok: true; picked: boolean }>(`/api/admin/lobbies/${encodeURIComponent(lobbyId)}/health-run`, { picked }),
+  setHealthRunNext: (on: boolean) => post<NextHealthRun>('/api/admin/health-run/next', { on }),
   settings: (signal?: AbortSignal) =>
     get<{ settings: AdminSetting[]; campaigns: { slug: string; name: string }[]; serversMissingDlc4: string[] }>('/api/admin/settings', signal),
   saveSetting: (key: string, value: unknown) => put<{ ok: true; value: string }>(`/api/admin/settings/${key}`, { value }),

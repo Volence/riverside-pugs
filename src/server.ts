@@ -2462,7 +2462,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     console.error('[balance] knob panel disabled, balance/knobs.json failed to load:', err);
   }
   await app.register(adminBalancePatchRoutes, { db: deps.db, knobs: panelKnobs });
-  await app.register(adminAltScoringRoutes, { db: deps.db, broadcast: (e: string) => hub.broadcast(e) });
+  await app.register(adminAltScoringRoutes, { db: deps.db, broadcast: (e: string) => hub.broadcast(e), lobbies: matchmaker });
   await app.register(scoringRecentRoutes, { db: deps.db });
   await app.register(adminBalanceKnobRoutes, { db: deps.db, knobs: panelKnobs, writer: deps.config.devMode ? undefined : balanceWriter });
   await app.register(peopleRoutes, { db: deps.db });

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DB } from '../db.js';
+import { nextPickView } from '../healthRunPicks.js';
 import { hasStaffFlag } from '../tickets/store.js';
 import type { Matchmaker } from '../matchmaker.js';
 import { makeRequireAdmin, makeRequireMod } from './guards.js';
@@ -418,7 +419,15 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     // open[].connect.password is a live match's sv_password. Staff open by
     // the same 2026-09-28 ruling that opened this route: a moderator already
     // sees it on the mod call card's Join line.
-    return { ...adminOverview(db, logAuth), queue: matchmaker.publicQueue().players, lobbies: matchmaker.adminLobbies() };
+    return {
+      ...adminOverview(db, logAuth), queue: matchmaker.publicQueue().players, lobbies: matchmaker.adminLobbies(),
+      // The one-shot "Next PUG is health-run" (src/healthRunPicks.ts), with
+      // the setter's name for the board.
+      healthRunNext: (() => {
+        const v = nextPickView(db);
+        return { ...v, byName: v.by ? (getPlayer(db, v.by)?.name ?? v.by) : null };
+      })(),
+    };
   });
 
   /** `leaveOut` is the dialog's ticked "Leave X out of the queue" boxes, as

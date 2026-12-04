@@ -1267,6 +1267,18 @@ CREATE TABLE IF NOT EXISTS reports (
   UNIQUE (match_id, reporter_id, target_id)
 );
 -- The queue and open lobbies, saved on every change so a restart resumes them.
+-- Health-run scoring, lobby pick (src/healthRunPicks.ts): a pop staff picked
+-- to be scored with health-run scoring, until it becomes a match (copied to
+-- matches.hr_pick) or ends without one (dropped; a pick that came from the
+-- one-shot "next PUG" toggle goes back to it). source: 'staff' picked on the
+-- lobby, 'next' taken from the one-shot. next_at: when the one-shot was set.
+CREATE TABLE IF NOT EXISTS hr_lobby_picks (
+  lobby_id  TEXT PRIMARY KEY,
+  picked_by TEXT NOT NULL,
+  picked_at TEXT NOT NULL,
+  source    TEXT NOT NULL CHECK (source IN ('staff','next')),
+  next_at   TEXT
+);
 CREATE TABLE IF NOT EXISTS matchmaker_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   json TEXT NOT NULL,

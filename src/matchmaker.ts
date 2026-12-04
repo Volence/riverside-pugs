@@ -1,5 +1,6 @@
 import { serverPasswordFor } from './matchToken.js';
 import { plannedScoringRule, scoringRuleForNewQueuePug } from './healthRunMode.js';
+import { claimNextPick, lobbyPickView, lobbyRule, releaseLobbyPick, releaseOrphanLobbyPicks, transferLobbyPick, type LobbyPickView } from './healthRunPicks.js';
 import type { DB } from './db.js';
 import { Queue, QUEUE_SIZE } from './queue.js';
 import { Lobby, realScheduler, type Scheduler, type LobbySnapshot, type LobbyPhase, type PersistedLobby } from './lobby.js';
@@ -80,6 +81,9 @@ export interface StateSnapshot {
        *  still missing from voice. Null once they may press Ready. */
       players: (NamedPlayer & { readyBlock: ReadyBlock | null })[];
       myVote: string | null;
+      /** This pop will be scored with health-run scoring if it becomes a
+       *  match now (src/healthRunPicks.ts lobbyRule): told before they ready. */
+      healthRun: boolean;
       /** Slot ballots only: options needing a download this viewer has
        *  probably not got (never finished a match that used it). A mark,
        *  never a restriction. */
@@ -237,6 +241,13 @@ export class Matchmaker {
       this.lobbyMap.set(p.id, lobby);
       for (const player of p.players) this.playerLobby.set(player, p.id);
     }
+    // Health-run lobby picks for lobbies that did not come back are released
+    // (a one-shot "next PUG" pick returns to the toggle).
+    try {
+      releaseOrphanLobbyPicks(this.db, this.lobbyMap.keys());
+    } catch (err) {
+      console.error('[matchmaker] could not release orphaned health-run lobby picks:', err);
+    }
     for (const id of state.queue ?? []) {
       if (!this.playerLobby.has(id)) this.queue.join(id, state.queueJoinedAt?.[id], state.queueRequeued?.includes(id) ?? false);
     }
@@ -295,14 +306,25 @@ export class Matchmaker {
   }
 
   /** The pops in progress, named, for the admin Live desk's Cancel pop. */
-  adminLobbies(): { id: string; phase: LobbyPhase; deadline: number; players: (NamedPlayer & { ready: boolean })[] }[] {
+  adminLobbies(): { id: string; phase: LobbyPhase; deadline: number; players: (NamedPlayer & { ready: boolean })[]; healthRun: LobbyPickView & { byName: string | null } }[] {
     return [...this.lobbyMap.values()]
       .map((l) => l.snapshot())
       .filter((s) => s.phase === 'ready_check' || s.phase === 'map_vote')
-      .map((s) => ({
-        id: s.id, phase: s.phase, deadline: s.deadline,
-        players: s.players.map((p) => ({ ...this.named(p), ready: s.ready.includes(p) })),
-      }));
+      .map((s) => {
+        const hr = lobbyPickView(this.db, s.id);
+        return {
+          id: s.id, phase: s.phase, deadline: s.deadline,
+          players: s.players.map((p) => ({ ...this.named(p), ready: s.ready.includes(p) })),
+          healthRun: { ...hr, byName: hr.by ? this.named(hr.by).name : null },
+        };
+      });
+  }
+
+  /** Whether a lobby is open (ready check or campaign vote), for the
+   *  health-run lobby pick. */
+  isOpenLobby(lobbyId: string): boolean {
+    const phase = this.lobbyMap.get(lobbyId)?.snapshot().phase;
+    return phase === 'ready_check' || phase === 'map_vote';
   }
 
   /** Who readied and who did not, for a lobby that failed in this process. */
@@ -775,6 +797,13 @@ export class Matchmaker {
       }
       const lobby = new Lobby(id, players, opts, this.lobbyEvents(id), this.deps.scheduler ?? realScheduler);
       this.lobbyMap.set(id, lobby);
+      // The one-shot "next PUG is health-run" pick, if set: the first lobby
+      // to form takes it (src/healthRunPicks.ts). Never stops a pop.
+      try {
+        claimNextPick(this.db, id);
+      } catch (err) {
+        console.error(`[matchmaker] could not apply the next-PUG health-run pick to ${id}:`, err);
+      }
       this.deps.notify?.('🔔 Queue popped, ready check started!');
       for (const p of players) this.playerLobby.set(p, id);
       this.emit('lobbyStarted', id, [...players]);
@@ -782,9 +811,19 @@ export class Matchmaker {
     this.trackHold();
   }
 
-  private dissolveLobby(id: string): string[] {
+  /** End a lobby. Every path but completion (failed ready check, cancel,
+   *  a player removed) also releases its health-run pick: dropped, or back
+   *  to the one-shot it came from. Completion moves it onto the match. */
+  private dissolveLobby(id: string, completing = false): string[] {
     const lobby = this.lobbyMap.get(id);
     if (!lobby) return [];
+    if (!completing) {
+      try {
+        releaseLobbyPick(this.db, id);
+      } catch (err) {
+        console.error(`[matchmaker] could not release the health-run pick of ${id}:`, err);
+      }
+    }
     lobby.destroy();
     this.lobbyMap.delete(id);
     for (const p of lobby.players) this.playerLobby.delete(p);
@@ -818,7 +857,7 @@ export class Matchmaker {
     try {
       // Read before dissolving: the tally the ballot record keeps.
       const votes = this.lobbyMap.get(id)?.snapshot().votes ?? {};
-      this.dissolveLobby(id);
+      this.dissolveLobby(id, true);
       // A slot ballot's winner plays its mirror mirror_roll_pct of the time
       // (src/ballot.ts rollMirror); the ballot still records what was voted.
       let campaign = result.campaign;
@@ -861,6 +900,7 @@ export class Matchmaker {
       }
       let decision: StatBalanceDecision | null = null;
       const season = currentSeasonId(this.db);
+      const lobbyIdForPick = id;
       const matchId = this.db.transaction(() => {
         // A first scoring rule from the setting ('hr2' only for all_pugs).
         // The orchestrator decides it for real when it sends the mode to the
@@ -870,6 +910,9 @@ export class Matchmaker {
           "INSERT INTO matches (season_id, state, campaign, origin, scoring_rule) VALUES (?, 'configuring', ?, 'queue', ?)",
         );
         const id = Number(insertMatch.run(season, campaign, scoringRuleForNewQueuePug(this.db)).lastInsertRowid);
+        // A health-run pick made on the lobby (or taken from the one-shot)
+        // becomes the match's pick, which the orchestrator reads at the push.
+        transferLobbyPick(this.db, lobbyIdForPick, id);
         let teamA: string[];
         let teamB: string[];
         try {
@@ -998,6 +1041,7 @@ export class Matchmaker {
           ...snap,
           players: snap.players.map((p) => ({ ...named(p), readyBlock: this.readyBlock(p) })),
           myVote: lobby.myVote(steamid),
+          healthRun: lobbyRule(this.db, lobby.id) === 'hr2',
           // Only on a slot ballot, so the 'all' vote's snapshot is unchanged.
           ...(hasBallot(this.db, lobby.id) ? { downloads: downloadMarks(this.db, steamid, snap.options) } : {}),
         }

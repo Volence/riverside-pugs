@@ -158,6 +158,19 @@ describe('renderLobby', () => {
   });
 });
 
+describe('renderLobby: health-run line', () => {
+  const players = [{ ...alice, ready: true }, { ...bob, ready: false }];
+  it('ready check and vote say so with a /scoring link when the pop is health-run; not otherwise', () => {
+    for (const phase of ['ready_check', 'map_vote'] as const) {
+      const base = { lobbyId: 'lob_1', phase, deadlineMs: 1_800_000_000_000, players, options: [{ campaign: 'dead_air', name: 'Dead Air', votes: 0 }], publicUrl: URL_ };
+      const p = renderLobby({ ...base, healthRun: true });
+      expect(text(p)).toContain('health-run scoring');
+      expect(text(p)).toContain(`(${URL_}/scoring)`);
+      expect(text(renderLobby(base))).not.toContain('health-run');
+    }
+  });
+});
+
 describe('renderLobbyFailed', () => {
   it('names who did not ready and removes the buttons', () => {
     const p = renderLobbyFailed({ ready: [alice], notReady: [bob] });
