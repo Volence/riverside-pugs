@@ -14,6 +14,7 @@ import { getRange, type R2Config } from '../r2.js';
 import { storedDemoShifts, type DemoSync } from '../logParse.js';
 import { canViewMatch, viewerFor, type Viewer } from '../matchVisibility.js';
 import { makeOptionalViewer } from './guards.js';
+import { MATCH_NOT_ON_TEST_REALM_SQL } from '../testRealm.js';
 
 /** How long a computed cutoff is reused.
  *
@@ -372,8 +373,10 @@ export async function replayRoutes(
     if (!liveDir) return reply.code(404).send({ error: 'live push is not configured' });
     const parsed = parsePush(req.body);
     if (!parsed.ok) return reply.code(parsed.status).send({ error: parsed.error });
+    // A match on a test realm takes no push either: its 404 is the same
+    // as an unknown token's (src/testRealm.ts).
     const live = db
-      .prepare("SELECT id FROM matches WHERE token = ? AND state = 'live'")
+      .prepare(`SELECT m.id FROM matches m WHERE m.token = ? AND m.state = 'live' AND ${MATCH_NOT_ON_TEST_REALM_SQL}`)
       .get(parsed.batch.token) as { id: number } | undefined;
     if (!live) return reply.code(404).send({ error: 'no live match for that token' });
     let result;

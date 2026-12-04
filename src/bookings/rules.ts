@@ -83,7 +83,7 @@ export function bookingLimits(db: DB): BookingLimits {
 }
 
 function enabledServers(db: DB, region: string): number {
-  return (db.prepare('SELECT COUNT(*) AS n FROM servers WHERE enabled = 1 AND region = ?').get(region) as { n: number }).n;
+  return (db.prepare('SELECT COUNT(*) AS n FROM servers WHERE enabled = 1 AND test_realm = 0 AND region = ?').get(region) as { n: number }).n;
 }
 
 /**

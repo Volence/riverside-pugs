@@ -2225,6 +2225,14 @@ body.is-theater { overflow: hidden; }
 .admin-status--invited, .admin-status--reserved, .admin-status--live { color: var(--rating); }
 .admin-warn { color: var(--loss); }
 
+/* Test realm group on the Live board (TestRealmPanel): a playtest box wears
+ * the same chip as a status, in the rating colour, so it never reads as a
+ * pool server. */
+.test-realm__badge { color: var(--rating); }
+.test-realm__ignored { font-variant-numeric: tabular-nums; }
+.test-realm__mark { margin-top: var(--sp-3); flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.test-realm__mark select { max-width: 100%; }
+
 /* Balance patches: the Public page block on the detail panel (publish state,
  * Publish/Unpublish, and the Preview button's rendered public entry). */
 .admin-preview { border: 1px solid var(--border); padding: var(--sp-3) var(--sp-4); margin-top: var(--sp-3); }

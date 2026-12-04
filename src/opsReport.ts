@@ -114,7 +114,12 @@ export function opsReportText(p: OpsPayload): string {
 
 export async function opsReportRoutes(
   app: FastifyInstance,
-  opts: { secret: string | null; now?: () => number },
+  opts: {
+    secret: string | null; now?: () => number;
+    /** True drops a verified report from this box name unposted, with the
+     *  same ok answer: a test realm's reports go nowhere (src/testRealm.ts). */
+    dropFrom?: (server: string) => boolean;
+  },
 ): Promise<void> {
   const now = opts.now ?? Date.now;
   const seen = new Map<string, number>();
@@ -136,6 +141,9 @@ export async function opsReportRoutes(
     seen.set(b.mac, nowMs);
     const p = parsePayload(b.payload);
     if (!p) return reply.code(400).send({ error: 'bad payload' });
+    // Before the rate count, so a playtest box's errors never use up the
+    // fleet's hourly allowance, and before any log line names it.
+    if (opts.dropFrom?.(p.server)) return reply.send({ ok: true });
     while (accepted.length && nowMs - accepted[0] > 3_600_000) accepted.shift();
     if (accepted.length >= RATE_PER_HOUR) {
       if (nowMs - lastRateWarn > 3_600_000) {

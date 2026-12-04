@@ -83,7 +83,7 @@ export async function campaignRoutes(
   });
 
   const defaultTargets = (): InstallTarget[] =>
-    (db.prepare('SELECT * FROM servers WHERE enabled = 1').all() as ServerRow[])
+    (db.prepare('SELECT * FROM servers WHERE enabled = 1 AND test_realm = 0').all() as ServerRow[])
       .map((s) => ({ id: s.id, transport: transportFor(s) }));
   const targets = opts.installTargets ?? defaultTargets;
 

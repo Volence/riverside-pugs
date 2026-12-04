@@ -124,6 +124,7 @@ import type { TreeWriter } from './fleetWrite.js';
 import { LogListener, type LogMeta } from './logListener.js';
 import { LogAuth, pushLogSecret } from './logAuth.js';
 import { SelfStartedMatches } from './selfStarted.js';
+import { noteDropped, testRealmByName, testRealmForDatagram } from './testRealm.js';
 import { SignonDropNotifier } from './signonDropNotify.js';
 import { runScoreCheck, recordScoreCheckLine, recordRoundParts, recordScoreNote } from './scoreCheck.js';
 import {
@@ -1726,6 +1727,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           console.error('[live] failed to record', ev.kind, err);
         }
       });
+      // A test realm's lines go nowhere: dropped before the verifier and
+      // before every handler above, counted for its admin group only.
+      // The feed host read here, not from the const below: a datagram can
+      // arrive while listen() is awaited, before that line has run.
+      const gateFeedHost = deps.config.logPublicAddress.split(':')[0];
+      logListener.setDropGate((address, port) => {
+        const realm = testRealmForDatagram(deps.db, address, gateFeedHost, port);
+        if (realm === null) return false;
+        noteDropped(realm);
+        return true;
+      });
       logListener.setAuthenticator((input) => logAuth.check(input));
       await logListener.listen(deps.config.logListenPort);
       // pending is declared before the orchestrator it depends on and assigned
@@ -2423,7 +2435,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     dm: () => deps.discordDm ?? (bot ? (userId: string, payload: MessagePayload) => bot!.transport.dm(userId, payload) : null),
   });
   await app.register(modCallRoutes, { db: deps.db });
-  await app.register(opsReportRoutes, { secret: deps.config.opsReportSecret });
+  await app.register(opsReportRoutes, {
+    secret: deps.config.opsReportSecret,
+    dropFrom: (name) => {
+      const realm = testRealmByName(deps.db, name);
+      if (realm === null) return false;
+      noteDropped(realm);
+      return true;
+    },
+  });
   await app.register(serverChatRoutes, {
     db: deps.db, rcon: deps.chatRcon ?? realServerRcon,
     notify: () => hub.sendTo('server_chat', (id) => isActiveStaff(deps.db, id)),

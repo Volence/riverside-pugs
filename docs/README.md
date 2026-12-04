@@ -8,6 +8,7 @@ What is here, and which of it is still current. Updated 2026-11-05.
 |---|---|---|
 | [CUSTOM_CAMPAIGNS.md](CUSTOM_CAMPAIGNS.md) | Setting up and checking custom campaign installs (env, per-server transport rows, verify steps, stop points) | Current. Server section rewritten 2026-11-05 for Dallas + Riverside #3 to #6 |
 | [theatre-3d.md](theatre-3d.md) | The match page's 3D view (the default on finished matches): syncing the viewer from the theatre spike into a small same-origin set and a versioned heavy set for R2, the upload, deploy and rollback steps, live (phase 2) | Built 2026-11-11 on branch theatre-3d, ready to deploy |
+| [test-realm.md](test-realm.md) | Test realm servers for private playtests: what the flag guarantees and what it does not, how to mark a server, how to check the ignored-line counter | Current. Built 2026-12-04 |
 | [vault.md](vault.md) | The clearance vault (`/clearance`): adding a test file, clearing players, checking who has downloaded it, what is stored | Current |
 | [season-wrapped.md](season-wrapped.md) | What `src/seasonWrapped.ts` computes at season close, and the data study behind it | Current |
 | [season1-launch-runbook.md](season1-launch-runbook.md) | Season 1 launch checklist | Done (Season 1 started 2026-11-03); the template for Season 2 |

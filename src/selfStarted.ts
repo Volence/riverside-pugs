@@ -9,6 +9,7 @@ import { hasActiveBan } from './banState.js';
 import { bookingOnServer, bookingSideForTeamA, liveBookingGame } from './bookings/games.js';
 import { logBookingEvent, markActive, type BookingRow } from './bookings/bookings.js';
 import { holdFor } from './serverHolds.js';
+import { isTestRealm } from './testRealm.js';
 
 /** How long to wait after MATCH_CREATE before committing with whatever roster
  *  lines arrived. The burst is emitted in one tick by the plugin, so this only
@@ -253,6 +254,18 @@ export class SelfStartedMatches {
     const p = this.pending.get(token);
     if (!p || p.committed) return;
     if (!p.map || p.roster.size === 0) return;
+
+    // A test realm is never adopted, whatever let the burst this far: the
+    // listener drops its lines at the door, and this is the second lock
+    // (src/testRealm.ts). First, before anything below can post about the
+    // roster, and quietly: an admin feed post would name a playtest to
+    // everyone who reads the feed.
+    const realm = this.deps.resolveServerId(p.source);
+    if (realm !== null && isTestRealm(this.deps.db, realm)) {
+      console.log(`[selfStarted] server ${realm} is a test realm; not adopting`);
+      this.finish(token, p);
+      return;
+    }
 
     // Banned accounts come off the roster before anything else looks at it,
     // so the both-sides rule below judges the match that will actually be

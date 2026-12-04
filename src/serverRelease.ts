@@ -290,12 +290,16 @@ function lastTokenOn(db: DB, serverId: number): string | null {
  * recover() has just held again for a restart a site restart lost. Freeing
  * one would put it back in the pool without that restart, running the old
  * binaries over the new files.
+ *
+ * A test realm is never reconciled: a release dials the box (sm_pug_abort,
+ * exec secrets.cfg), and a site restart must not reach into a playtest.
  */
 export function reconcileServers(db: DB, releaser: ServerReleaser, keep: readonly number[] = []): number[] {
   const rows = db
     .prepare(
       `SELECT id FROM servers
        WHERE status IN ('reserved', 'live')
+       AND test_realm = 0
        AND id NOT IN (
          SELECT server_id FROM matches
          WHERE state = 'live' AND server_id IS NOT NULL

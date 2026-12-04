@@ -4,7 +4,7 @@ import type { LiveBoard, LiveBoardPlayer, LiveBoardStatus, LiveBoardReason } fro
 import { ConfirmHost } from '../../components/Confirm';
 
 const { mockAdmin, mockMod } = vi.hoisted(() => ({
-  mockAdmin: { live: vi.fn(), overview: vi.fn(), setHealthRunPick: vi.fn(), setLobbyHealthRun: vi.fn(), setHealthRunNext: vi.fn(), healthRunMode: vi.fn(), setHealthRunMode: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
+  mockAdmin: { live: vi.fn(), overview: vi.fn(), testRealm: vi.fn(async () => ({ servers: [], candidates: [] })), setHealthRunPick: vi.fn(), setLobbyHealthRun: vi.fn(), setHealthRunNext: vi.fn(), healthRunMode: vi.fn(), setHealthRunMode: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
   mockMod: { chatServers: vi.fn(), chatLines: vi.fn(), chatSend: vi.fn() },
 }));
 
@@ -75,6 +75,18 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); history.replaceState(null, '
 const row = async (name: string) => (await screen.findByText(name)).closest('li') as HTMLElement;
 
 describe('the live board', () => {
+  it('asks for the Test realm group for an admin only: a moderator never requests it', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board(), matches: [] });
+    mockAdmin.testRealm.mockClear();
+    render(<AdminLive isAdmin={false} />);
+    await screen.findByText('No match is running.');
+    expect(mockAdmin.testRealm).not.toHaveBeenCalled();
+    expect(screen.queryByText('Test realm', { exact: false })).toBeNull();
+    cleanup();
+    render(<AdminLive isAdmin />);
+    await waitFor(() => expect(mockAdmin.testRealm).toHaveBeenCalled());
+  });
+
   it('says so when nothing is running', async () => {
     mockAdmin.live.mockResolvedValue({ ...board(), matches: [] });
     render(<AdminLive isAdmin />);

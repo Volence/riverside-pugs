@@ -631,7 +631,7 @@ export class BookingRunner {
     const releasing = this.deps.releasing;
     if (!releasing) return 0;
     const rows = this.db.prepare(
-      `SELECT id FROM servers WHERE status = 'offline' AND enabled = 1 AND region = ? AND gone_since IS NULL
+      `SELECT id FROM servers WHERE status = 'offline' AND enabled = 1 AND test_realm = 0 AND region = ? AND gone_since IS NULL
          AND id NOT IN (SELECT server_id FROM open_server_holds WHERE kind <> 'booking')
          AND id NOT IN (SELECT server_id FROM bookings WHERE server_id IS NOT NULL AND ended_at IS NULL AND (ending_at IS NULL OR end_reason = 'bumped'))`,
     ).all(region) as { id: number }[];

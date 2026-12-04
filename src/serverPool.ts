@@ -41,6 +41,10 @@ export interface ServerRow {
   /** 1 for a box that is gone for good: kept only so past matches still name
    *  it, never listed, ordered, enabled or claimed. See retireServer. */
   retired: number;
+  /** 1 for a test realm: a box for private in-house playtests. Its log lines
+   *  are dropped at the door, nothing claims it, and only admins see it.
+   *  Kept disabled while set. See src/testRealm.ts and docs/test-realm.md. */
+  test_realm: number;
 }
 
 /** The order boxes are claimed in: the admin-set pick order, then id. A row
@@ -116,9 +120,9 @@ export const markOffline = (db: DB, id: number) => setStatus(db, id, 'offline');
  *  sourced from 127.0.0.1, so that and the feed host both mean the servers whose
  *  host IS the feed host. With a single server row, anything admitted belongs to
  *  it (the original one-box behaviour). */
-function serversAtAddress(db: DB, source: string, feedHost: string): { id: number; name: string; port: number }[] {
-  const rows = db.prepare('SELECT id, name, host, port FROM servers ORDER BY id')
-    .all() as { id: number; name: string; host: string; port: number }[];
+function serversAtAddress(db: DB, source: string, feedHost: string): { id: number; name: string; port: number; test_realm: number }[] {
+  const rows = db.prepare('SELECT id, name, host, port, test_realm FROM servers ORDER BY id')
+    .all() as { id: number; name: string; host: string; port: number; test_realm: number }[];
   const exact = rows.filter((r) => r.host === source);
   if (exact.length > 0) return exact;
   if (source === '127.0.0.1' || (feedHost && source === feedHost)) {
@@ -141,6 +145,25 @@ export function serverIdsAtAddress(db: DB, source: string, feedHost: string): nu
  *  admission gate must not start refusing a real game server over it. */
 export function isKnownServerAddress(db: DB, source: string, feedHost: string): boolean {
   return serversAtAddress(db, source, feedHost).length > 0;
+}
+
+/** The test realm server a datagram from this address and port belongs to,
+ *  or null to let it through (src/testRealm.ts, the listener's first gate).
+ *
+ *  An exact host and port match decides, as in resolveServerBySource. When
+ *  the port settles nothing and a test realm shares the address, the answer
+ *  is that test realm: it fails closed, because a line that cannot be shown
+ *  to come from somewhere else must be assumed to come from the box whose
+ *  data must never be taken in. srcds sends from its game port, so on a
+ *  shared host this only bites a NAT that rewrites ports, and that already
+ *  costs the other server its attribution today. */
+export function testRealmAtSource(db: DB, source: string, feedHost: string, port: number): number | null {
+  const at = serversAtAddress(db, source, feedHost);
+  const realm = at.find((r) => r.test_realm === 1);
+  if (!realm) return null;
+  const exact = at.find((r) => r.port === port);
+  if (exact) return exact.test_realm === 1 ? exact.id : null;
+  return realm.id;
 }
 
 /** When each shared address was last reported as unattributable, epoch ms. */
@@ -205,9 +228,10 @@ export function setRestartAfterMatch(db: DB, id: number, on: boolean): void {
   db.prepare('UPDATE servers SET restart_after_match = ? WHERE id = ?').run(on ? 1 : 0, id);
 }
 
-/** A retired box stays disabled: enabling one is a no-op. */
+/** A retired box stays disabled, and so does a test realm: enabling either
+ *  is a no-op. */
 export function setEnabled(db: DB, id: number, enabled: boolean): void {
-  db.prepare('UPDATE servers SET enabled = ? WHERE id = ? AND retired = 0').run(enabled ? 1 : 0, id);
+  db.prepare('UPDATE servers SET enabled = ? WHERE id = ? AND retired = 0 AND test_realm = 0').run(enabled ? 1 : 0, id);
 }
 
 /** Take a box out of service for good. Its row stays (matches, pings and
@@ -217,10 +241,12 @@ export function retireServer(db: DB, id: number): void {
   db.prepare('UPDATE servers SET retired = 1, enabled = 0, pick_order = NULL WHERE id = ?').run(id);
 }
 
-/** Every server still in service, for the admin panel. Ordered by id so the
- *  list is stable. Retired boxes are left out; getServer still finds them. */
+/** Every server still in service, for the admin panel and the fleet tools.
+ *  Ordered by id so the list is stable. Retired boxes are left out, and so
+ *  are test realms, which have an admin-only list of their own
+ *  (src/testRealm.ts); getServer still finds both. */
 export function listServers(db: DB): ServerRow[] {
-  return db.prepare('SELECT * FROM servers WHERE retired = 0 ORDER BY id').all() as ServerRow[];
+  return db.prepare('SELECT * FROM servers WHERE retired = 0 AND test_realm = 0 ORDER BY id').all() as ServerRow[];
 }
 
 /** Move a server one place earlier (-1) or later (+1) in the claim order,
@@ -230,7 +256,7 @@ export function listServers(db: DB): ServerRow[] {
  *  False when there is no such server or it is already at that end. */
 export function moveServer(db: DB, id: number, dir: -1 | 1): boolean {
   return db.transaction(() => {
-    const ids = (db.prepare(`SELECT id FROM servers WHERE retired = 0 ORDER BY ${PICK_ORDER_SQL}`).all() as { id: number }[])
+    const ids = (db.prepare(`SELECT id FROM servers WHERE retired = 0 AND test_realm = 0 ORDER BY ${PICK_ORDER_SQL}`).all() as { id: number }[])
       .map((r) => r.id);
     const at = ids.indexOf(id);
     const to = at + dir;
@@ -251,21 +277,23 @@ export function setHasDlc4(db: DB, serverId: number, has: boolean): void {
  *  which box is holding the dlc4 campaigns out of the pool. */
 export function serversMissingDlc4(db: DB): string[] {
   return (db
-    .prepare('SELECT name FROM servers WHERE enabled = 1 AND has_dlc4 = 0 ORDER BY id')
+    .prepare('SELECT name FROM servers WHERE enabled = 1 AND test_realm = 0 AND has_dlc4 = 0 ORDER BY id')
     .all() as { name: string }[]).map((s) => s.name);
 }
 
 /** True when every enabled server carries the dlc4 mappack. */
 export function allServersHaveDlc4(db: DB): boolean {
   const row = db
-    .prepare('SELECT COUNT(*) AS n FROM servers WHERE enabled = 1 AND has_dlc4 = 0')
+    .prepare('SELECT COUNT(*) AS n FROM servers WHERE enabled = 1 AND test_realm = 0 AND has_dlc4 = 0')
     .get() as { n: number };
   return row.n === 0;
 }
 
 /** The servers a custom campaign must be on before it can be pooled: every
- *  server actually in play, matching campaignInstall's own install targets. */
+ *  server actually in play, matching campaignInstall's own install targets.
+ *  Never a test realm: a playtest box is not in play and must not hold a
+ *  campaign out of the pool. */
 export function enabledServerIds(db: DB): number[] {
-  return (db.prepare('SELECT id FROM servers WHERE enabled = 1').all() as { id: number }[])
+  return (db.prepare('SELECT id FROM servers WHERE enabled = 1 AND test_realm = 0').all() as { id: number }[])
     .map((s) => s.id);
 }

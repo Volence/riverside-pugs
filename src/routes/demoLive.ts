@@ -7,6 +7,7 @@ import {
 import { errCode } from '../replayPush.js';
 import { canViewMatch, viewerFor } from '../matchVisibility.js';
 import { makeOptionalViewer } from './guards.js';
+import { MATCH_NOT_ON_TEST_REALM_SQL } from '../testRealm.js';
 
 const NOT_FOUND = { error: 'no live demo for that match' };
 const TOO_MANY = { error: 'too many live streams from this address' };
@@ -90,8 +91,10 @@ export async function demoLiveRoutes(app: FastifyInstance, opts: { db: DB; feed:
     if (!feed.liveDir) return reply.code(404).send({ error: 'live demo push is not configured' });
     const parsed = parseDemoPush(req.headers, req.body);
     if (!parsed.ok) return reply.code(parsed.status).send({ error: parsed.error });
+    // A match on a test realm takes no push either: its 404 is the same
+    // as an unknown token's (src/testRealm.ts).
     const live = db
-      .prepare("SELECT id FROM matches WHERE token = ? AND state = 'live'")
+      .prepare(`SELECT m.id FROM matches m WHERE m.token = ? AND m.state = 'live' AND ${MATCH_NOT_ON_TEST_REALM_SQL}`)
       .get(parsed.meta.token) as { id: number } | undefined;
     if (!live) return reply.code(404).send({ error: 'no live match for that token' });
     let result;

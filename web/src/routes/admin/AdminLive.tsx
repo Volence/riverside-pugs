@@ -12,6 +12,7 @@ import { ActivityPanel } from '../../components/ActivityPanel';
 import { AdminQueuePanel, AdminServersPanel, OpenMatchesPanel, RecentResultsPanel, abortMatchAsked } from './MatchPanels';
 import { BookingsPanel } from './BookingsPanel';
 import { PracticeLeasesPanel } from './PracticeLeasesPanel';
+import { TestRealmPanel } from './TestRealmPanel';
 import { ChatDrawer } from './ChatDrawer';
 import { fileUrl } from './adminRoutes';
 import { BOOKING_REASON, chatFromUrl, liveStateLabel, OLD_PLUGIN_REASON, SELF_STARTED_REASON, countdown, countUp, funnelText, isLow, liveFromUrl, reasonText } from '../../liveBoard';
@@ -121,6 +122,8 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
           <RecentResultsPanel data={overview.data} busy={panels.busy} run={panels.run} isAdmin={isAdmin} />
         </>
       )}
+      {/* Its own request, admin only: a moderator never asks for it. */}
+      {isAdmin && <TestRealmPanel nudge={nudge} />}
       {isAdmin && <ActivityPanel />}
 
       {chat !== null && <ChatDrawer serverId={chat} onPick={openChat} onClose={() => openChat(null)} />}

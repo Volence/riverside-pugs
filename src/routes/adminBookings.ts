@@ -59,7 +59,7 @@ export async function adminBookingRoutes(app: FastifyInstance, opts: { db: DB; r
     });
     const limits = bookingLimits(db);
     const regions = (db.prepare(
-      `SELECT region FROM servers WHERE enabled = 1
+      `SELECT region FROM servers WHERE enabled = 1 AND test_realm = 0
         UNION SELECT region FROM bookings WHERE purpose = 'scrim' AND server_id IS NOT NULL AND ended_at IS NULL
         ORDER BY region`,
     ).all() as { region: string }[]).map(({ region }) => ({ region, scrimsHolding: scrimsHolding(db, region) }));

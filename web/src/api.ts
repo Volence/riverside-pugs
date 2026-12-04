@@ -1225,6 +1225,19 @@ export class CutChangedError extends ApiError {
   }
 }
 
+/** Servers kept for private playtests (src/testRealm.ts): nothing they send
+ *  is taken in. `ignored` counts their dropped log lines since the site last
+ *  started; no line's content is kept. */
+export interface TestRealmServer {
+  id: number; name: string; host: string; port: number; status: string; retired: number;
+  ignored: { count: number; lastAt: string | null };
+}
+export interface TestRealmBoard {
+  servers: TestRealmServer[];
+  /** Every other server, retired ones included, as something to mark. */
+  candidates: { id: number; name: string; host: string; port: number; retired: number; enabled: number }[];
+}
+
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { signal });
   if (!res.ok) throw new ApiError(res.status, `GET ${path} → ${res.status}`);
@@ -3559,6 +3572,9 @@ export const adminApi = {
     post(`/api/admin/matches/${matchId}/restore-abandon-rating`, { steamid, reason }),
   serverIdle: (id: number) => post(`/api/admin/servers/${id}/idle`),
   serverEnabled: (id: number, enabled: boolean) => post(`/api/admin/servers/${id}/enabled`, { enabled }),
+  /** The Test realm group (admin only; src/testRealm.ts). */
+  testRealm: (signal?: AbortSignal) => get<TestRealmBoard>('/api/admin/test-realm', signal),
+  serverTestRealm: (id: number, on: boolean) => post<{ ok: true; changed: boolean }>(`/api/admin/servers/${id}/test-realm`, { on }),
   serverSourcetv: (id: number, enabled: boolean, port: string, password: string) =>
     post(`/api/admin/servers/${id}/sourcetv`, { enabled, port, password }),
   queueRemove: (steamid: string) => post('/api/admin/queue/remove', { steamid }),

@@ -155,7 +155,7 @@ export function pingTable(db: DB, nowMs: number = Date.now()): PingTable {
 
   // Columns: hosts of today's servers in pick order, then any host only old
   // samples name (a box since moved or retired), labelled by its address.
-  const servers = db.prepare('SELECT name, host FROM servers ORDER BY COALESCE(pick_order, id), id')
+  const servers = db.prepare('SELECT name, host FROM servers WHERE test_realm = 0 ORDER BY COALESCE(pick_order, id), id')
     .all() as { name: string; host: string }[];
   const labels = new Map<string, string[]>();
   for (const s of servers) labels.set(s.host, [...(labels.get(s.host) ?? []), s.name]);

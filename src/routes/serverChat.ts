@@ -8,6 +8,7 @@ import { holdFor } from '../serverHolds.js';
 import { hasLinesBefore, listLines, listLinesBefore, listMatchLines, liveMatchOn, type ChatLineRow } from '../serverChat.js';
 import { SendLimiter, cleanChatText, sendStaffChat, MESSAGE_MAX, MESSAGE_MAX_BYTES, NAME_MAX, NAME_MAX_BYTES, type SendTarget } from '../staffChatSend.js';
 import { makeRequireMod } from './guards.js';
+import { isTestRealm } from '../testRealm.js';
 
 export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
 export interface ChatLineView {
@@ -37,9 +38,12 @@ export async function serverChatRoutes(
   const limiter = new SendLimiter();
   const lastAt = db.prepare('SELECT MAX(at) AS at FROM server_chat WHERE server_id = ?');
 
+  // A test realm is no server at all here: staff chat is moderators' too,
+  // and its drawer would show who is on a playtest box and record lines
+  // about it (src/testRealm.ts).
   const serverId = (raw: unknown): number | null => {
     const n = Number(raw);
-    return Number.isInteger(n) && n > 0 && getServer(db, n) ? n : null;
+    return Number.isInteger(n) && n > 0 && getServer(db, n) && !isTestRealm(db, n) ? n : null;
   };
 
   app.get('/api/mod/chat/servers', async (req, reply) => {

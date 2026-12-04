@@ -51,6 +51,7 @@ import { METRICS } from '../metrics/registry.js';
 import { SUB_PHASES, type Phase } from '../metrics/types.js';
 import { scrimRecordOf } from '../scrims/reliability.js';
 import { scrimReviewsOf } from '../scrims/reviews.js';
+import { isTestRealm, listTestRealm, setTestRealm } from '../testRealm.js';
 
 export interface AdminRouteOpts {
   db: DB;
@@ -742,6 +743,7 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     if (!getServer(db, id)) return reply.code(404).send({ error: 'no such server' });
     const { enabled } = (req.body ?? {}) as { enabled?: unknown };
     if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'enabled must be true or false' });
+    if (enabled && isTestRealm(db, id)) return reply.code(409).send({ error: 'a test realm stays out of the pool; turn the test realm off first' });
     setEnabled(db, id, enabled);
     // A match may be waiting for exactly this box. Only a release used to wake
     // one, so re-enabling an idle server left it sitting there unclaimed.
@@ -850,6 +852,32 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     logAdmin(db, adminId, 'server_log_auth', id, { mode });
     broadcast('refresh');
     return { ok: true };
+  });
+
+  /** The Test realm group (src/testRealm.ts, docs/test-realm.md): every test
+   *  realm with its ignored-line counter, and the servers that could be
+   *  marked. Admin only, moderators included in the 403: this is the one
+   *  place a test realm is named. */
+  app.get('/api/admin/test-realm', async (req, reply) => {
+    if (!requireAdmin(req, reply)) return reply;
+    return listTestRealm(db);
+  });
+
+  /** Mark a server as a test realm or unmark it. Refused while it has a live
+   *  or pending match or a hold. Audited quietly: the admin feed, and with it
+   *  Discord, never hears of a test realm. */
+  app.post('/api/admin/servers/:id/test-realm', async (req, reply) => {
+    const adminId = requireAdmin(req, reply);
+    if (!adminId) return reply;
+    const id = Number((req.params as { id: string }).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(404).send({ error: 'no such server' });
+    const { on } = (req.body ?? {}) as { on?: unknown };
+    if (typeof on !== 'boolean') return reply.code(400).send({ error: 'on must be true or false' });
+    const r = setTestRealm(db, id, on);
+    if (!r.ok) return reply.code(r.status).send({ error: r.error });
+    if (r.changed) logAdmin(db, adminId, 'server_test_realm', id, { on }, { quiet: true });
+    broadcast('refresh');
+    return { ok: true, changed: r.changed };
   });
 
   app.post('/api/admin/servers/:id/sourcetv', async (req, reply) => {

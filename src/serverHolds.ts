@@ -33,8 +33,13 @@ export interface Hold {
 }
 
 /** "Nothing but a match may use this box": AND it into a WHERE on servers.
- *  Unaliased, so the query must not alias servers. */
-export const NOT_HELD_SQL = 'id NOT IN (SELECT server_id FROM open_server_holds)';
+ *  Unaliased, so the query must not alias servers.
+ *
+ *  A test realm (src/testRealm.ts) is held for good by its own flag: not even
+ *  a match may take it. Folded in here so every statement that takes an idle
+ *  box (and the guard test that checks they all say so) leaves it alone,
+ *  whatever servers.enabled says. */
+export const NOT_HELD_SQL = 'test_realm = 0 AND id NOT IN (SELECT server_id FROM open_server_holds)';
 
 /** The hold on this box, or null. Two holds on one box (which nothing should
  *  create) answer with the lower rank. */

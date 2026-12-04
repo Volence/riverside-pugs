@@ -2886,6 +2886,10 @@ export function openDb(path: string): DB {
   // row stays because past matches point at it; retired takes it off every
   // admin list and pick order and keeps it disabled. See retireServer.
   ensureColumn(db, 'servers', 'retired', 'INTEGER NOT NULL DEFAULT 0');
+  // A box for private in-house playtests (docs/test-realm.md). Nothing it
+  // sends is taken in, nothing claims it, and only admins see it. See
+  // src/testRealm.ts.
+  ensureColumn(db, 'servers', 'test_realm', 'INTEGER NOT NULL DEFAULT 0');
   // Bookings by campaign: a booking is games_allowed campaigns, and ends_at
   // only holds the estimated slot. close_at is the "gg" grace deadline once
   // the last allowed campaign has finished, null when none is running. A

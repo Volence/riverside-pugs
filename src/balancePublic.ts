@@ -237,7 +237,7 @@ export function publicEntry(db: DB, id: number, opts: { knobs: KnobLabels | null
   // config still in triage) the newest patch is the live one. A retired box's
   // last config is not running anywhere.
   const running = new Set((db.prepare(`SELECT patch_id FROM balance_server_state
-      WHERE server_id NOT IN (SELECT id FROM servers WHERE retired = 1)`).all() as { patch_id: number }[])
+      WHERE server_id NOT IN (SELECT id FROM servers WHERE retired = 1 OR test_realm = 1)`).all() as { patch_id: number }[])
     .map((st) => resolvePatch(db, st.patch_id)));
   const live = line.some((p) => running.has(p.id)) ? running.has(id) : line[line.length - 1].id === id;
   return { ...strip(self), live, previous: base ? { id: base.id, name: base.name } : null, status, changes, changesUnavailable, effect };

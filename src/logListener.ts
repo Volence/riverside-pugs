@@ -42,12 +42,16 @@ export type LogAuthenticator = (
   input: { ev: LogEvent; trailer: LogAuthTrailer | null; address: string; port: number },
 ) => { accept: boolean; serverId: number | null };
 
+/** Decides from the sender alone whether a datagram is dropped unread. */
+export type DropGate = (address: string, port: number) => boolean;
+
 export class LogListener {
   private sock: dgram.Socket | null = null;
   private tokens = new Set<string>();
   private matchCreateSources = new Set<string>();
   private matchCreateCheck: ((address: string) => boolean) | null = null;
   private authenticate: LogAuthenticator | null = null;
+  private dropGate: DropGate | null = null;
 
   /** `source` is the datagram's sender address, which self-started matches use
    *  to tell which game server they are on; `meta` carries the rest. */
@@ -69,6 +73,17 @@ export class LogListener {
       this.sock = sock;
       sock.on('error', reject);
       sock.on('message', (msg, rinfo) => {
+        // A test realm's datagrams stop here, before they are even parsed:
+        // nothing a playtest box sends may reach a handler, the verifier or
+        // the admin feed (src/testRealm.ts). Guarded, so a database error in
+        // the gate cannot take down the listener that also carries match_end.
+        if (this.dropGate) {
+          let drop = false;
+          try { drop = this.dropGate(rinfo.address, rinfo.port); } catch (err) {
+            console.error('[logListener] drop gate failed:', err);
+          }
+          if (drop) return;
+        }
         const ev = parseLogDatagram(msg);
         if (!ev) return;
         // The signature first, and IN ADDITION to the gates below, never
@@ -131,6 +146,10 @@ export class LogListener {
 
   /** Hold every datagram to this before anything else sees it. */
   setAuthenticator(fn: LogAuthenticator): void { this.authenticate = fn; }
+
+  /** Asked first, before parsing and before the authenticator: true drops the
+   *  datagram outright. Used for test realm servers (src/testRealm.ts). */
+  setDropGate(fn: DropGate): void { this.dropGate = fn; }
 
   /** Permit the in-game match-create burst from this source address. Call once
    *  per known game server. Without it, self-started matches are ignored. */

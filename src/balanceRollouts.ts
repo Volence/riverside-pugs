@@ -102,7 +102,7 @@ export function activeRollout(db: DB): RolloutRow | null {
  *  after the apply still gets the file. */
 export function ensureServerRows(db: DB, rolloutId: number): void {
   db.prepare(`INSERT OR IGNORE INTO balance_rollout_servers (rollout_id, server_id, state)
-    SELECT ?, id, 'pending' FROM servers WHERE enabled = 1`).run(rolloutId);
+    SELECT ?, id, 'pending' FROM servers WHERE enabled = 1 AND test_realm = 0`).run(rolloutId);
 }
 
 export function markWritten(db: DB, rolloutId: number, serverId: number, now: string = sqlNow()): void {
