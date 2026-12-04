@@ -204,7 +204,8 @@ Nothing deployed or pushed. pug-match built with `plugin/build.sh` inside the wo
 
 1. Storage. `matches.scoring_rule TEXT NOT NULL DEFAULT 'std'` and `matches.scoring_seen TEXT`, plus
    `match_round_feeds.parts_stock INTEGER` (ROUND_PARTS `stock=`).
-2. The setting. The settings row `health_run_real_mode` is `off` (or missing) or `all_pugs`. Any other
+2. The setting. (Superseded by "Staff pick" below: three values, staff not admin only, the rule decided
+   at the push.) The settings row `health_run_real_mode` is `off` (or missing) or `all_pugs`. Any other
    value counts as off (`src/healthRunMode.ts`). Admin toggle: `GET/POST /api/admin/balance/alt-scoring/mode`
    (admin only, audited as `health_run_mode`). On the page it is a "Scoring for new PUGs: Stock scoring /
    Health-run scoring" switch on Balance > Alt scoring, with a confirm before turning it on and a plain
@@ -427,6 +428,66 @@ in the Scoring, HealthRunPanel and AltScoring tests.
 
 The site has no separate half ceiling. The ceiling is the plugin's `!gg` rule above, plus the public
 maxima.
+
+### Staff pick: off | selected | all_pugs (owner decision 2026-12-03)
+
+Owner: a trial position so staff can pick single matches, and staff can also turn it on permanently
+("let it be staff to choose it and also to turn it on permanently").
+
+1. The setting. `health_run_real_mode` is `off`, `selected` or `all_pugs`; anything else (missing,
+   blank, a typo, another case) reads as `off`. Stored `off` / `all_pugs` rows from before are not
+   migrated and read exactly as before. Names on screen: "Off", "Selected matches (staff pick)", "All
+   PUGs" (`HEALTH_RUN_MODE_LABELS`).
+2. The decision (`decideScoringRule`): `hr2` when the setting is `all_pugs`, or it is `selected` and the
+   match is picked; `std` otherwise. Only a queue PUG (`origin = 'queue'`, kind `pug`, no booking) can be
+   `hr2`; scrims, tournament games, bookings and self-started matches are always `std`.
+3. When it is decided. `pushScoreMode` (orchestrator, just before `exec pug_match`, as before) first calls
+   `lockScoringRule`: in one synchronous transaction it reads the setting NOW and the pick, writes
+   `matches.scoring_rule` and stamps `matches.score_mode_sent_at`. Then probe, fallback to `std` with the
+   staff alert, the release reset and every alert work unchanged. A setup retried after the push keeps
+   the stored rule (only ever moved down). `matchmaker.ts` still writes a first rule at creation
+   (`hr2` only for `all_pugs`); it is what the row says until the push. Change from before: the setting
+   is read at the push, not at creation, so turning it off also covers a match still waiting for a box.
+4. The pick. Columns `matches.hr_pick INTEGER NOT NULL DEFAULT 0`, `hr_pick_by TEXT` (steamid),
+   `hr_pick_at TEXT`, `score_mode_sent_at TEXT`. `POST /api/admin/live/:matchId/health-run {picked}`
+   (`setHrPick`). Allowed while the match is `configuring` and `score_mode_sent_at` is null. Refused (409,
+   plain message) once the mode was sent ("Locked: the scoring mode was already sent to the server for
+   this match..."), for a match that is not a queue PUG, and for a new pick unless the setting is
+   `selected` (off: "Health-run scoring is off..."; all_pugs: "Every PUG uses health-run scoring...").
+   Unpicking is always allowed before the lock. The UPDATE re-checks the lock in its WHERE. A change is
+   audited as `health_run_pick` (target the match id, detail `{picked}`, actor the staff member) and
+   posted in the admin feed.
+5. The cut-off in practice. The match row is created when the lobby completes (ready check and map
+   vote done) and `setupMatch` runs at once; the push is the first thing after logaddress, the log
+   secret and the ban push. So in the normal flow the window is the few seconds of rcon connect and the
+   ban push, plus however long the match waits for a free server ("Waiting for a server"). Before the
+   row exists the forming match is a lobby (Live board > Queue: lobbies, which staff can already
+   cancel). A "next pop is health-run" pick would have to live on the lobby; not built.
+6. Where staff do it. Live board (`/admin/live`), on each match card: a line "Stock scoring" / "Health-run
+   scoring (picked by NAME)" with "Pick for health-run" / "Unpick health-run" while it can change, the
+   reason when the button is off, and "locked, sent to the server" after. Hidden for a stock match
+   already sent, for non-PUGs, and while the setting is off with nothing picked. The setting itself is
+   on the Live board too (a moderator has no Balance desk) and on Balance > Alt scoring (admins). Both
+   are `RealModeSetting`, three buttons, a confirm only before All PUGs.
+7. Permissions. Staff (`makeRequireMod`: admins and moderators, active) for `GET/POST
+   /api/admin/balance/alt-scoring/mode` (all three values) and for the pick. The alt scoring report
+   (`GET /api/admin/balance/alt-scoring`) stays admin only. Setting changes are audited as
+   `health_run_mode` `{from, to}` with the actor, as before, and now broadcast a refresh.
+8. Players are told (`plannedScoringRule`: before the push the decision as it would be made now, after
+   it the stored rule): the Play page match panel, the in-progress match page (`/api/matches/:id`
+   `ongoing` payload `healthRun`), the Live page card (`LiveMatch.healthRun`, stored rule), the Discord
+   match card while it is open (`MatchView.healthRun`, one line with a "How it works" link to /scoring,
+   no new post), and the in-game ready-up panel line (`readyNotice`: "S1 - PUG #123 - Health-run
+   scoring", or "PUG #123 - Health-run scoring" when the season name would not fit the 43 characters the
+   panel leaves). All link or point to /scoring.
+9. /scoring. `/api/scoring/recent` `mode` can be `selected`. Consumers: `/scoring` (title and testing
+   text unless `all_pugs`; in `selected` the banner says "Some matches, picked by staff, are scored this
+   way for real", and the "This is a test" panel says so too), How to play (`all_pugs` only, so
+   `selected` keeps the testing wording) and the tab title (`pageTitle.ts`, `all_pugs` only). The SEO
+   title (`src/seo.ts`) drops "(in testing)" only on `all_pugs`.
+10. Rating: unchanged. `src/rating.ts` reads only `matches.winner` (rank order) and the roster, never a
+    score or a margin, so a health-run match is rated like any other on the score it was played under.
+    Score-margin stats stay behind `stockScored` as listed above.
 
 ## Hold finales (owner rulings 2026-12-03)
 
