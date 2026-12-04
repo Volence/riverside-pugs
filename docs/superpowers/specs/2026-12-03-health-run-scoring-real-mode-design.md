@@ -549,15 +549,17 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    `pushScoreMode`'s comment now says that rcon answers, timeouts and send failures never throw, while
    a database error does and setupMatch aborts the match as a setup failure. The `matchmaker_state`
    comment in the schema is back above its table.
-5. In-game line. l4dready reads `l4d_ready_league_notice` into `Notice[64]` (63 bytes kept, its own
-   "  ·  riversidepug.com" goes into a separate 128-byte line), and the !info panel
-   (`l4d_Harry_Roto2-AZ_mod_info.sp`) into `Config[25]` (24 bytes). A health-run match keeps the stock
-   line, padded with spaces to 24 bytes when shorter, and appends " - Health-run scoring" after it, so
-   !info shows exactly what a stock match shows. A long season name is shortened (never below 24
-   bytes) to keep the whole within 63 bytes. Final strings for match 1234:
-   - season "S1": stock `S1 - PUG #1234`, health-run `S1 - PUG #1234           - Health-run scoring` (45 bytes)
-   - no season: stock `Riverside PUG #1234`, health-run `Riverside PUG #1234      - Health-run scoring` (45 bytes)
-   The ready panel shows the padding as a gap before the marker.
+5. In-game line. l4dready reads `l4d_ready_league_notice` into `Notice[64]` (63 bytes kept; its own
+   "  ·  riversidepug.com" goes into a separate 128-byte line). A health-run match sends the stock line
+   followed directly by " - Health-run scoring", the season name shortened when the whole would pass 63
+   bytes. (A first version padded the stock line to 24 bytes for the !info panel; the owner's
+   coordinator dropped that, because the gap looked broken in the ready panel every player sees.)
+   Final strings for match 1234:
+   - season "S1": stock `S1 - PUG #1234`, health-run `S1 - PUG #1234 - Health-run scoring` (35 bytes)
+   - no season: stock `Riverside PUG #1234`, health-run `Riverside PUG #1234 - Health-run scoring` (40 bytes)
+   Known cut: the !info panel (`l4d_Harry_Roto2-AZ_mod_info.sp`, `Config[25]`) keeps 24 bytes and shows
+   `S1 - PUG #1234 - Health-`. The clean fix is widening `Config[25]` in that plugin in the deploy repo,
+   not part of this branch.
 6. How to play, Selected: "Some matches, picked by staff, are scored with Health-run scoring for real;
    you are told before such a match starts, and there these commands show its points: walking, tank and
    saferoom." No "next to the real score" for everyone.
@@ -565,7 +567,7 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    with real rows, the restart releasing an orphan and keeping a restored lobby's pick, the Discord sync
    editing the pop card when a pick is made, abort restore (helper, archive and the real staff abort),
    the mode change clearing the one-shot (helper and route), the setting control following refreshed
-   data, and the byte limits of the in-game line.
+   data, and the byte limit of the in-game line.
 
 ## Hold finales (owner rulings 2026-12-03)
 

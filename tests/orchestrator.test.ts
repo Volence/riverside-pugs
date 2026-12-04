@@ -1011,20 +1011,20 @@ describe('readyNotice', () => {
     expect(readyNotice(db, mid)).toBe(`Riverside PUG #${mid}`);
   });
 
-  it('says health-run scoring after the first 24 bytes, which stay what a stock match sends, within 63 bytes', () => {
+  it('appends health-run scoring to the stock line, within l4dready\'s 63 bytes', () => {
     const db = openDb(':memory:');
     const id = 1234;
     db.prepare("INSERT INTO matches (id, season_id, state, campaign) VALUES (?, ?, 'configuring', 'no_mercy')").run(id, currentSeasonId(db));
-    const at = (name: string) => readyNoticeOf(db, id, name);
-    // Short lines are padded to 24, so !info (24 bytes) shows the stock text.
-    expect(readyNoticeOf(db, id, 'S1')).toEqual({ stock: 'S1 - PUG #1234', hr: 'S1 - PUG #1234           - Health-run scoring' });
-    expect(readyNoticeOf(db, id, '   ')).toEqual({ stock: 'Riverside PUG #1234', hr: 'Riverside PUG #1234      - Health-run scoring' });
+    expect(readyNoticeOf(db, id, 'S1')).toEqual({ stock: 'S1 - PUG #1234', hr: 'S1 - PUG #1234 - Health-run scoring' });
+    expect(readyNoticeOf(db, id, '   ')).toEqual({ stock: 'Riverside PUG #1234', hr: 'Riverside PUG #1234 - Health-run scoring' });
     for (const name of ['S1', '   ', 'Season 1: Wrong Way', 'Season One of the Riverside League!!', 'x'.repeat(40)]) {
-      const { stock, hr } = at(name);
+      const { stock, hr } = readyNoticeOf(db, id, name);
       expect(Buffer.byteLength(hr)).toBeLessThanOrEqual(63);
-      expect(hr.slice(0, 24).trimEnd()).toBe(stock.slice(0, 24).trimEnd());
-      expect(hr.slice(24)).toMatch(/Health-run scoring$/);
+      expect(hr.endsWith(' - Health-run scoring')).toBe(true);
       expect(hr).toContain('PUG #1234');
+      // The stock line, unchanged, unless the season had to be shortened to fit.
+      if (Buffer.byteLength(stock) + 21 <= 63) expect(hr.startsWith(stock)).toBe(true);
+      else expect(stock.startsWith(hr.slice(0, hr.indexOf(' - PUG #')))).toBe(true);
     }
   });
 });
