@@ -482,8 +482,7 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    `ongoing` payload `healthRun`), the Live page card (`LiveMatch.healthRun`, stored rule), the Discord
    match card while it is open (`MatchView.healthRun`, one line with a "How it works" link to /scoring,
    no new post), and the in-game ready-up panel line (`readyNotice`: "S1 - PUG #123 - Health-run
-   scoring", or "PUG #123 - Health-run scoring" when the season name would not fit the 43 characters the
-   panel leaves). All link or point to /scoring.
+   scoring" after the first 24 bytes, see "Review fixes" below). All link or point to /scoring.
 9. /scoring. `/api/scoring/recent` `mode` can be `selected`. Consumers: `/scoring` (title and testing
    text unless `all_pugs`; in `selected` the banner says "Some matches, picked by staff, are scored this
    way for real", and the "This is a test" panel says so too), How to play (`all_pugs` only, so
@@ -524,6 +523,49 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
 13. Rating: unchanged. `src/rating.ts` reads only `matches.winner` (rank order) and the roster, never a
     score or a margin, so a health-run match is rated like any other on the score it was played under.
     Score-margin stats stay behind `stockScored` as listed above.
+
+### Review fixes (2026-12-03, after 1bde54b8)
+
+1. One-shot lost on abort. `matches.hr_pick_source` ('staff' | 'next' | 'next_restored') and
+   `matches.hr_next_at` record where a pick came from (`transferLobbyPick` copies the lobby's source;
+   the match pick writes 'staff'). `restoreNextFromAbortedMatch` runs from `archiveAborted`, the ending
+   every abort path that can reach a match before its mode was sent goes through (staff abort or cancel,
+   setup failure, abandon). For an aborted match with a 'next' pick and `score_mode_sent_at` NULL it gives
+   the one-shot back (original setter and time; not over a newer one; only in `selected`), audited
+   `health_run_next_restore` (actor `system`, target the match id), and marks the match 'next_restored'
+   so it never gives it back twice. A match whose mode was sent keeps it spent. A no-show abort only
+   happens to a live match, after the push.
+2. The setting control (`RealModeSetting`) is driven by refreshed data: on the Live board by the board's
+   `healthRunMode` (null until the board loads, no request of its own); elsewhere it loads the setting
+   itself and again on every hub refresh. A click is always sent, even on the position shown, and the
+   answer shown (the All PUGs confirm only asks when the setting is not already All PUGs).
+   `useHubEvent` opens no socket for an empty name list.
+3. Leaving Selected (to Off or All PUGs, through the setting route) clears the one-shot, audited
+   `health_run_next {on: false, reason: "the setting changed from selected to <mode>"}` with the actor
+   who changed the setting. `nextPickView.on` is never true outside `selected`, so the board never says
+   the next pop takes it then. A lobby pick taken from the one-shot is not given back outside
+   `selected` either.
+4. `transferLobbyPick` is wrapped: a failure is logged and the match is played unpicked, never lost.
+   `pushScoreMode`'s comment now says that rcon answers, timeouts and send failures never throw, while
+   a database error does and setupMatch aborts the match as a setup failure. The `matchmaker_state`
+   comment in the schema is back above its table.
+5. In-game line. l4dready reads `l4d_ready_league_notice` into `Notice[64]` (63 bytes kept, its own
+   "  ·  riversidepug.com" goes into a separate 128-byte line), and the !info panel
+   (`l4d_Harry_Roto2-AZ_mod_info.sp`) into `Config[25]` (24 bytes). A health-run match keeps the stock
+   line, padded with spaces to 24 bytes when shorter, and appends " - Health-run scoring" after it, so
+   !info shows exactly what a stock match shows. A long season name is shortened (never below 24
+   bytes) to keep the whole within 63 bytes. Final strings for match 1234:
+   - season "S1": stock `S1 - PUG #1234`, health-run `S1 - PUG #1234           - Health-run scoring` (45 bytes)
+   - no season: stock `Riverside PUG #1234`, health-run `Riverside PUG #1234      - Health-run scoring` (45 bytes)
+   The ready panel shows the padding as a gap before the marker.
+6. How to play, Selected: "Some matches, picked by staff, are scored with Health-run scoring for real;
+   you are told before such a match starts, and there these commands show its points: walking, tank and
+   saferoom." No "next to the real score" for everyone.
+7. Tests: two pops formed in one `maybeStartLobby` pass (`requeueAfterAbort` of 16), release and transfer
+   with real rows, the restart releasing an orphan and keeping a restored lobby's pick, the Discord sync
+   editing the pop card when a pick is made, abort restore (helper, archive and the real staff abort),
+   the mode change clearing the one-shot (helper and route), the setting control following refreshed
+   data, and the byte limits of the in-game line.
 
 ## Hold finales (owner rulings 2026-12-03)
 
