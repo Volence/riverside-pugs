@@ -79,6 +79,11 @@ function Footer() {
   );
 }
 
+/** The footer once under a page of file documents, rather than on each. */
+function PageFooter() {
+  return <div class="clr-pagefoot"><Footer /></div>;
+}
+
 function Memo({ children, title, docno }: { children: preact.ComponentChildren; title: string; docno: string }) {
   return (
     <article class="clr-doc">
@@ -191,7 +196,24 @@ function DefaultMemo({ code }: { code: string }) {
   );
 }
 
-/** One file, as its own classified document with its own Form CEDA-7. */
+/** Which signed documents this browser has unfolded. A convenience: private
+ *  windows and cleared storage just show every signed one folded. */
+const EXPANDED_KEY = 'clearance-expanded';
+export function readExpanded(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string') : [];
+  } catch { return []; }
+}
+function writeExpanded(code: string, on: boolean): void {
+  try {
+    const rest = readExpanded().filter((c) => c !== code);
+    localStorage.setItem(EXPANDED_KEY, JSON.stringify(on ? [...rest, code] : rest));
+  } catch { /* private window: it just does not remember */ }
+}
+
+/** One file, as its own classified document with its own Form CEDA-7. Signed,
+ *  it folds down to the download unless this browser unfolded it. */
 export function FileDoc({ initial }: { initial: VaultFile }) {
   const [file, setFile] = useState(initial);
   const [ticks, setTicks] = useState([false, false, false]);
@@ -199,6 +221,8 @@ export function FileDoc({ initial }: { initial: VaultFile }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [justSigned, setJustSigned] = useState(false);
+  const [expanded, setExpandedState] = useState(() => readExpanded().includes(initial.code));
+  const setExpanded = (on: boolean) => { setExpandedState(on); writeExpanded(initial.code, on); };
   const missing = missingLine(ticks, name);
   const idBase = `clr-${file.code}`;
 
@@ -218,112 +242,153 @@ export function FileDoc({ initial }: { initial: VaultFile }) {
     }
   };
 
+  const docno = <>Document No. <a class="clr-docno__link" href={`/clearance/${file.code}`}>CEDA-GF/{file.code}</a> &middot; Copy <Bar w={3} /> of <Bar w={3} /></>;
+  const title = file.title || 'Release of Controlled Material';
+  const revisedBox = file.revised && file.uploadedAt && (
+    <div class="clr-revised" role="status">
+      <span class="clr-stamp clr-stamp--revised" aria-hidden="true">Revised</span>
+      <p>This material was revised on {when(file.uploadedAt)}. Download it again.</p>
+    </div>
+  );
+  const toggle = file.signed && (
+    <button type="button" class="clr-toggle" aria-expanded={expanded} aria-controls={`${idBase}-full`}
+      onClick={() => setExpanded(!expanded)}>
+      {expanded ? 'Hide document' : 'Show full document'}
+    </button>
+  );
+
+  // Signed and folded away: the slim header, the stamp line and what to do
+  // with the file. The memo and the signed form are one button away.
+  if (file.signed && !expanded) {
+    return (
+      <article class="clr-doc clr-doc--compact" aria-label={`File ${file.code}`}>
+        <p class="clr-banner clr-banner--slim">Classified &middot; Survivor eyes only</p>
+        <header class="clr-mini">
+          <Seal />
+          <div class="clr-mini__text">
+            <h1 class="clr-title clr-title--mini">{title}</h1>
+            <p class="clr-docno">{docno}</p>
+            <p class="clr-mini__signed">
+              <span class={`clr-mark${justSigned ? ' is-fresh' : ''}`} aria-hidden="true">Cleared</span>
+              Signed by <span class="clr-sig clr-sig--small">{file.signed.name}</span> on {when(file.signed.at)}
+            </p>
+          </div>
+        </header>
+        {revisedBox}
+        <Release file={file} setFile={setFile} idBase={idBase} />
+        <div class="clr-togglebar">{toggle}</div>
+      </article>
+    );
+  }
+
   return (
     <article class="clr-doc" aria-label={`File ${file.code}`}>
-      <Head title={file.title || 'Release of Controlled Material'}
-        docno={<>Document No. <a class="clr-docno__link" href={`/clearance/${file.code}`}>CEDA-GF/{file.code}</a> &middot; Copy <Bar w={3} /> of <Bar w={3} /></>} />
+      <Head title={title} docno={docno} />
+      {toggle && <div class="clr-togglebar clr-togglebar--top">{toggle}</div>}
+      {revisedBox}
 
-      {file.revised && file.uploadedAt && (
-        <div class="clr-revised" role="status">
-          <span class="clr-stamp clr-stamp--revised" aria-hidden="true">Revised</span>
-          <p>This material was revised on {when(file.uploadedAt)}. Download it again.</p>
-        </div>
-      )}
+      <div id={`${idBase}-full`}>
+        <dl class="clr-memo">
+          <dt>To</dt><dd>Field personnel of the Riverside evacuation effort (you)</dd>
+          <dt>From</dt><dd>Directorate of <Bar w={9} /> Affairs</dd>
+          <dt>Re</dt><dd>File {file.code} ("the material")</dd>
+          <dt>Date</dt><dd>Day <Bar w={3} /> of the situation, which is under control</dd>
+        </dl>
 
-      <dl class="clr-memo">
-        <dt>To</dt><dd>Field personnel of the Riverside evacuation effort (you)</dd>
-        <dt>From</dt><dd>Directorate of <Bar w={9} /> Affairs</dd>
-        <dt>Re</dt><dd>File {file.code} ("the material")</dd>
-        <dt>Date</dt><dd>Day <Bar w={3} /> of the situation, which is under control</dd>
-      </dl>
+        <section class="clr-body">
+          {file.memo ? file.memo.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>) : <DefaultMemo code={file.code} />}
+        </section>
 
-      <section class="clr-body">
-        {file.memo ? file.memo.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>) : <DefaultMemo code={file.code} />}
-      </section>
-
-      <section class="clr-nda" aria-labelledby={`${idBase}-nda`}>
-        <h2 id={`${idBase}-nda`} class="clr-nda__title">Form CEDA-7: Non-Disclosure Agreement</h2>
-        <p class="clr-nda__sub">(Survivor edition. Supersedes Form CEDA-6, which was lost in the evacuation.)</p>
-        {file.signed ? (
-          <div class="clr-signed">
-            <p>Signed by <span class="clr-sig clr-sig--done">{file.signed.name}</span> on {when(file.signed.at)}, who agreed to all of it.</p>
-            <span class={`clr-stamp clr-stamp--cleared${justSigned ? ' is-fresh' : ''}`} aria-hidden="true">Cleared</span>
-          </div>
-        ) : (
-          <form class="clr-form" onSubmit={submit}>
-            <p>I, the undersigned survivor, immune or otherwise, agree that:</p>
-            <ol class="clr-clauses">
-              {CLAUSES.map((c, i) => (
-                <li key={c.id}>
-                  <label class="clr-clause">
-                    <input type="checkbox" checked={ticks[i]}
-                      onChange={(e) => {
-                        const on = (e.currentTarget as HTMLInputElement).checked;
-                        setTicks((t) => t.map((v, j) => (j === i ? on : v)));
-                      }} />
-                    <span>{c.text(file.code)}</span>
-                  </label>
-                </li>
-              ))}
-            </ol>
-            <ol class="clr-fine" start={4}>
-              <li>A spoiler of any size will result in reassignment to evacuation-centre latrine duty,
-                followed by being left outside the next safe room. The door will be closed. It will not be
-                opened. We will hear you knocking.</li>
-              <li>CEDA's total liability for anything is one (1) bottle of pain pills, expired.</li>
-              <li>Should any clause above be found unenforceable, it will be enforced anyway, by Bill.</li>
-              <li>This agreement survives the end of the world, which is not happening.</li>
-            </ol>
-            <label class="clr-sigline">
-              <span class="clr-sigline__label">Survivor signature (type your name)</span>
-              <input class="clr-sig" type="text" maxLength={60} autoComplete="off" spellcheck={false}
-                value={name} onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
-            </label>
-            <button class="clr-sign" type="submit" disabled={!!missing || busy}>
-              {busy ? 'Filing...' : missing ?? 'Sign and submit to CEDA'}
-            </button>
-            {error && <p class="clr-error" role="alert">{error}</p>}
-          </form>
-        )}
-      </section>
-
-      {file.signed && (
-        <section class="clr-release" aria-labelledby={`${idBase}-rel`}>
-          <h2 id={`${idBase}-rel`} class="clr-release__title">Material released</h2>
-          <div class="clr-file">
-            <a class="clr-download" href={vaultApi.downloadUrl(file.code)}
-              onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString(), revised: false }))}>
-              {file.revised ? 'Download revised file' : `Download ${file.filename}`}
-            </a>
-            <dl class="clr-facts">
-              <dt>File</dt><dd><code>{file.filename}</code></dd>
-              {file.bytes !== null && <><dt>Size</dt><dd>{fileSize(file.bytes)}</dd></>}
-              {file.sha256 && <><dt>SHA-256</dt><dd><code class="clr-hash">{file.sha256}</code></dd></>}
-              {file.uploadedAt && <><dt>{file.revised ? 'Revised' : 'Issued'}</dt><dd>{when(file.uploadedAt)}</dd></>}
-              {file.downloadedAt && <><dt>Downloaded</dt><dd>{when(file.downloadedAt)}{file.revised && ' (old copy)'}</dd></>}
-              {file.expiresAt && <><dt>Withdrawn</dt><dd>{when(file.expiresAt)}</dd></>}
-            </dl>
-          </div>
-          <ol class="clr-steps">
-            <li>Close Left 4 Dead.</li>
-            <li>Put <code>{file.filename}</code> in{' '}
-              <code>Steam/<wbr />steamapps/<wbr />common/<wbr />left 4 dead/<wbr />left4dead/<wbr />addons</code>.</li>
-            <li>Start the game.</li>
-          </ol>
-          <p class="clr-plain">
-            In plain English: if you want the surprise, do not open the file or share it before the test.
-          </p>
-          {(file.when || file.where) && (
-            <p class="clr-when">
-              {file.when && <>When: <strong>{file.when}</strong></>}
-              {file.when && file.where && ' · '}
-              {file.where && <>Where: <strong>{file.where}</strong></>}
-            </p>
+        <section class="clr-nda" aria-labelledby={`${idBase}-nda`}>
+          <h2 id={`${idBase}-nda`} class="clr-nda__title">Form CEDA-7: Non-Disclosure Agreement</h2>
+          <p class="clr-nda__sub">(Survivor edition. Supersedes Form CEDA-6, which was lost in the evacuation.)</p>
+          {file.signed ? (
+            <div class="clr-signed">
+              <p>Signed by <span class="clr-sig clr-sig--done">{file.signed.name}</span> on {when(file.signed.at)}, who agreed to all of it.</p>
+              <span class="clr-stamp clr-stamp--cleared" aria-hidden="true">Cleared</span>
+            </div>
+          ) : (
+            <form class="clr-form" onSubmit={submit}>
+              <p>I, the undersigned survivor, immune or otherwise, agree that:</p>
+              <ol class="clr-clauses">
+                {CLAUSES.map((c, i) => (
+                  <li key={c.id}>
+                    <label class="clr-clause">
+                      <input type="checkbox" checked={ticks[i]}
+                        onChange={(e) => {
+                          const on = (e.currentTarget as HTMLInputElement).checked;
+                          setTicks((t) => t.map((v, j) => (j === i ? on : v)));
+                        }} />
+                      <span>{c.text(file.code)}</span>
+                    </label>
+                  </li>
+                ))}
+              </ol>
+              <ol class="clr-fine" start={4}>
+                <li>A spoiler of any size will result in reassignment to evacuation-centre latrine duty,
+                  followed by being left outside the next safe room. The door will be closed. It will not be
+                  opened. We will hear you knocking.</li>
+                <li>CEDA's total liability for anything is one (1) bottle of pain pills, expired.</li>
+                <li>Should any clause above be found unenforceable, it will be enforced anyway, by Bill.</li>
+                <li>This agreement survives the end of the world, which is not happening.</li>
+              </ol>
+              <label class="clr-sigline">
+                <span class="clr-sigline__label">Survivor signature (type your name)</span>
+                <input class="clr-sig" type="text" maxLength={60} autoComplete="off" spellcheck={false}
+                  value={name} onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
+              </label>
+              <button class="clr-sign" type="submit" disabled={!!missing || busy}>
+                {busy ? 'Filing...' : missing ?? 'Sign and submit to CEDA'}
+              </button>
+              {error && <p class="clr-error" role="alert">{error}</p>}
+            </form>
           )}
         </section>
-      )}
-      <Footer />
+      </div>
+
+      {file.signed && <Release file={file} setFile={setFile} idBase={idBase} />}
     </article>
+  );
+}
+
+/** The download and what to do with it: the part a signed player came for. */
+function Release({ file, setFile, idBase }: {
+  file: VaultFile; setFile: (fn: (f: VaultFile) => VaultFile) => void; idBase: string;
+}) {
+  return (
+    <section class="clr-release" aria-labelledby={`${idBase}-rel`}>
+      <h2 id={`${idBase}-rel`} class="clr-release__title">Material released</h2>
+      <div class="clr-file">
+        <a class="clr-download" href={vaultApi.downloadUrl(file.code)}
+          onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString(), revised: false }))}>
+          {file.revised ? 'Download revised file' : `Download ${file.filename}`}
+        </a>
+        <dl class="clr-facts">
+          <dt>File</dt><dd><code>{file.filename}</code></dd>
+          {file.bytes !== null && <><dt>Size</dt><dd>{fileSize(file.bytes)}</dd></>}
+          {file.sha256 && <><dt>SHA-256</dt><dd><code class="clr-hash">{file.sha256}</code></dd></>}
+          {file.uploadedAt && <><dt>{file.revised ? 'Revised' : 'Issued'}</dt><dd>{when(file.uploadedAt)}</dd></>}
+          {file.downloadedAt && <><dt>Downloaded</dt><dd>{when(file.downloadedAt)}{file.revised && ' (old copy)'}</dd></>}
+          {file.expiresAt && <><dt>Withdrawn</dt><dd>{when(file.expiresAt)}</dd></>}
+        </dl>
+      </div>
+      <ol class="clr-steps">
+        <li>Close Left 4 Dead.</li>
+        <li>Put <code>{file.filename}</code> in{' '}
+          <code>Steam/<wbr />steamapps/<wbr />common/<wbr />left 4 dead/<wbr />left4dead/<wbr />addons</code>.</li>
+        <li>Start the game.</li>
+      </ol>
+      <p class="clr-plain">
+        In plain English: if you want the surprise, do not open the file or share it before the test.
+      </p>
+      {(file.when || file.where) && (
+        <p class="clr-when">
+          {file.when && <>When: <strong>{file.when}</strong></>}
+          {file.when && file.where && ' · '}
+          {file.where && <>Where: <strong>{file.where}</strong></>}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -363,9 +428,9 @@ export function Clearance({ code, session }: { code?: string; session: Session }
   else if (load.kind === 'out') body = <Cover next={path} pending />;
   else if (load.kind === 'none') body = <NoRecord />;
   else if (load.kind === 'error') body = <Memo title="Records Unavailable" docno="Re: a filing problem"><p>The records office could not be reached. Try again in a minute.</p></Memo>;
-  else if (load.kind === 'one') body = <FileDoc initial={load.file} />;
+  else if (load.kind === 'one') body = <><FileDoc initial={load.file} /><PageFooter /></>;
   else if (load.files.length === 0) body = <NothingForYou />;
-  else body = load.files.map((f) => <FileDoc key={f.code} initial={f} />);
+  else body = <>{load.files.map((f) => <FileDoc key={f.code} initial={f} />)}<PageFooter /></>;
 
   return <div class="page clr-page">{body}</div>;
 }

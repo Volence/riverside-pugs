@@ -12,7 +12,7 @@ const FILE: VaultFile = {
   uploadedAt: '2026-12-04T09:00:00.000Z', revised: false,
 };
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 /** fetch stub: a table of path -> [status, body]; POSTs go to `onPost`. */
 function stub(routes: Record<string, [number, unknown]>, onPost?: (url: string, body: unknown) => [number, unknown]) {
@@ -127,6 +127,71 @@ describe('the clearance vault page', () => {
     render(<Clearance session={ACTIVE} />);
     expect(await screen.findAllByText('Download test_pack.vpk')).toHaveLength(2);
     expect(screen.queryByText(/revised/i)).toBeNull();
+  });
+
+  it('a signed file is folded by default: download and steps shown, memo and form hidden, one footer', async () => {
+    const SIGNED = { name: 'Zoey', at: '2026-12-01T10:00:00Z' };
+    stub({ '/api/vault': [200, { files: [
+      { ...FILE, code: 'a1', signed: SIGNED, memo: 'Secret memo text.' },
+      { ...FILE, code: 'b2' },
+    ] }] });
+    render(<Clearance session={ACTIVE} />);
+    await screen.findByText('Show full document');
+    // The signed one: folded.
+    expect(screen.queryByText('Secret memo text.')).toBeNull();
+    expect(screen.getAllByText('Download test_pack.vpk')).toHaveLength(1);
+    expect(screen.getByText('Close Left 4 Dead.')).toBeTruthy();
+    expect(screen.getByText(/Signed by/)).toBeTruthy();
+    // The unsigned one: the full document and its form, no toggle.
+    expect(screen.getAllByText('Form CEDA-7: Non-Disclosure Agreement')).toHaveLength(1);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /full document|Hide document/ })).toHaveLength(1);
+    expect(document.querySelectorAll('.clr-foot')).toHaveLength(1);
+  });
+
+  it('Show full document unfolds it, Hide document folds it, and the browser remembers', async () => {
+    const SIGNED = { name: 'Zoey', at: '2026-12-01T10:00:00Z' };
+    stub({ '/api/vault/a1': [200, { file: { ...FILE, code: 'a1', signed: SIGNED, memo: 'Secret memo text.' } }] });
+    const first = render(<Clearance code="a1" session={ACTIVE} />);
+    const show = await screen.findByRole('button', { name: 'Show full document' });
+    expect(show.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(show);
+    expect(screen.getByText('Secret memo text.')).toBeTruthy();
+    expect(screen.getByText('Form CEDA-7: Non-Disclosure Agreement')).toBeTruthy();
+    const hide = screen.getByRole('button', { name: 'Hide document' });
+    expect(hide.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(hide.getAttribute('aria-controls')!)).toBeTruthy();
+    expect(screen.getByText('Download test_pack.vpk')).toBeTruthy();
+    first.unmount();
+    // Unfolded survives a reload in this browser.
+    const second = render(<Clearance code="a1" session={ACTIVE} />);
+    expect(await screen.findByText('Secret memo text.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide document' }));
+    expect(screen.queryByText('Secret memo text.')).toBeNull();
+    second.unmount();
+    render(<Clearance code="a1" session={ACTIVE} />);
+    await screen.findByRole('button', { name: 'Show full document' });
+    expect(screen.queryByText('Secret memo text.')).toBeNull();
+  });
+
+  it('the REVISED box stays visible when folded', async () => {
+    const SIGNED = { name: 'Zoey', at: '2026-12-01T10:00:00Z' };
+    stub({ '/api/vault/a1': [200, { file: { ...FILE, code: 'a1', signed: SIGNED, downloadedAt: '2026-12-02T10:00:00.000Z', uploadedAt: '2026-12-03T10:00:00.000Z', revised: true } }] });
+    render(<Clearance code="a1" session={ACTIVE} />);
+    await screen.findByRole('button', { name: 'Show full document' });
+    expect(screen.getByText(/This material was revised on/)).toBeTruthy();
+    expect(screen.getByText('Download revised file')).toBeTruthy();
+  });
+
+  it('signing folds the document down to the download', async () => {
+    stub({ '/api/vault': [200, { files: [{ ...FILE, memo: 'Secret memo text.' }] }] },
+      () => [200, { file: { ...FILE, memo: 'Secret memo text.', signed: { name: 'Zoey', at: '2026-12-04T10:00:00Z' } } }]);
+    render(<Clearance session={ACTIVE} />);
+    expect(await screen.findByText('Secret memo text.')).toBeTruthy();
+    tickAllAndSign();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign and submit to CEDA' }));
+    expect(await screen.findByRole('button', { name: 'Show full document' })).toBeTruthy();
+    expect(screen.queryByText('Secret memo text.')).toBeNull();
   });
 
   it('shows the server\'s refusal when signing fails', async () => {
