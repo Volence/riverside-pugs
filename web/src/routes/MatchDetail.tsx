@@ -22,6 +22,7 @@ import { Theatre3D, useTheatreManifest } from '../replay/Theatre3D';
 import { deviceView, hashView, storeView, storedView, theatreGap, type TheatreView } from '../theatre';
 import { WinChart } from '../components/WinChart';
 import { HealthRunPanel } from '../components/HealthRunPanel';
+import { HealthRunNotice } from '../components/HealthRunNotice';
 
 /**
  * One map's round switch and replay viewer.
@@ -381,6 +382,7 @@ function OngoingMatch({ data }: { data: MatchOngoing }) {
           Match #{data.id} is still being played. {ONGOING_LINE[data.state]}
           {' '}Watch it on the <a href={livePage}>Live page</a>, or come back here once it has finished.
         </Empty>
+        {data.healthRun && <HealthRunNotice />}
       </Panel>
     </div>
   );

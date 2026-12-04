@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { plannedScoringRule } from '../healthRunMode.js';
 import { avatarsOf } from '../avatars.js';
 import { mapLooksFor } from '../mapLooks.js';
 import type { DB } from '../db.js';
@@ -373,7 +374,10 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     if (!canViewMatch(db, viewerFor(db, viewer), id)) return reply.code(404).send({ error: 'no such match' });
     if (inProgress.state === 'configuring' || inProgress.state === 'live') {
       const state = inProgress.state === 'live' ? 'live' : inProgress.serverId === null ? 'waiting' : 'configuring';
-      return { ongoing: true, id, campaign: inProgress.campaign, state };
+      // Players are told before they play when it is health-run scored
+      // (src/healthRunMode.ts plannedScoringRule: the staff pick counts until
+      // the mode is sent, the stored rule after).
+      return { ongoing: true, id, campaign: inProgress.campaign, state, healthRun: plannedScoringRule(db, id) === 'hr2' };
     }
     // 'aborted' as well as 'completed'. An abandoned or reaped match used to
     // 404 here, which meant the Discord card's own "Match page" link led

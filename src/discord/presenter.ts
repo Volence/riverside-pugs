@@ -318,6 +318,9 @@ export interface MatchView {
   canSpectate?: boolean;
   /** A queue PUG, so the card offers "Queue again after" (src/matchRequeue.ts). */
   canRequeue?: boolean;
+  /** Scored with health-run scoring (src/healthRunMode.ts plannedScoringRule),
+   *  so the open card tells the players, with a link to /scoring. */
+  healthRun?: boolean;
   /** For the admin channel's copy of an aborted card only: why, and who
    *  never got in or walked, with what it cost them. */
   abort?: { reason: string | null; parties: { name: string; team: 'a' | 'b' | null; what: string; outcome: string }[] };
@@ -331,6 +334,9 @@ const STATE_LINE: Record<MatchCardState, string> = {
   aborted: 'Match aborted. No result, no rating change for anyone who stayed. The roster and how far it got are on the match page.',
 };
 
+/** The match card's line for a health-run scored match. */
+export const HEALTH_RUN_CARD_LINE = 'This match uses **health-run scoring**: points for walking, the tank and the saferoom, paid by health.';
+
 export function renderMatch(v: MatchView): MessagePayload {
   const team = (players: PlayerView[]) => players.map((p) => playerLabel(p)).join('\n') || '_nobody_';
   const extra: string[] = [];
@@ -339,6 +345,9 @@ export function renderMatch(v: MatchView): MessagePayload {
     if (v.unlinked.length) {
       extra.push(`Discord not linked, so not moved: ${v.unlinked.map(escapeName).join(', ')}`);
     }
+  }
+  if (v.healthRun && (v.state === 'configuring' || v.state === 'waiting' || v.state === 'live')) {
+    extra.push(`${HEALTH_RUN_CARD_LINE} [How it works](${v.publicUrl}/scoring)`);
   }
   if (v.state === 'aborted' && v.abort) {
     if (v.abort.reason) extra.push(`Why: ${v.abort.reason}.`);

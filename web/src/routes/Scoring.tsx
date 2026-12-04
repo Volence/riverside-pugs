@@ -186,6 +186,9 @@ export function Scoring() {
   // The admin setting (src/healthRunMode.ts): 'all_pugs' when PUGs are scored
   // this way. Until the list loads, and on any error, the testing text shows.
   const real = recent.data?.mode === 'all_pugs';
+  // 'selected': staff pick some PUGs to be scored this way for real. The page
+  // stays "in testing" and says so in the banner and the test panel.
+  const selected = recent.data?.mode === 'selected';
   // The site's rule numbers (one helper: hooks/useHrRules.ts), the built-in
   // ones until the list loads or when it fails.
   const rules = hrRulesOf(recent.data);
@@ -206,11 +209,20 @@ export function Scoring() {
         ) : (
           <>
             <PageHeader eyebrow="In testing" title="Health-run scoring (in testing)" />
-            <p class="balance-banner">
-              A new way to score versus rounds that we are testing in the background.{' '}
-              <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
-              real score.
-            </p>
+            {selected ? (
+              <p class="balance-banner" data-testid="scoring-selected">
+                A new way to score versus rounds that we are testing.{' '}
+                <strong>Some matches, picked by staff, are scored this way for real.</strong> In those matches
+                this score decides wins, losses and ranks, and the match page, the Discord match card and the
+                server say so before it starts. Every other match is still scored the usual way.
+              </p>
+            ) : (
+              <p class="balance-banner">
+                A new way to score versus rounds that we are testing in the background.{' '}
+                <strong>The real score has not changed.</strong> Wins, losses and ranks still come from the
+                real score.
+              </p>
+            )}
           </>
         )}
         <DocLayout sections={sectionsFor(real)}>
@@ -403,10 +415,17 @@ export function Scoring() {
           ) : (
           <Panel id="test">
             <h3>This is a test</h3>
-            <p>
-              It runs on every server next to the real score. <strong>The real score has not
-              changed.</strong> Wins, losses and ranks still come from the real score.
-            </p>
+            {selected ? (
+              <p>
+                It runs on every server next to the real score. Staff pick some matches to be scored this way
+                for real; those are marked before they start. Every other match is still scored the usual way.
+              </p>
+            ) : (
+              <p>
+                It runs on every server next to the real score. <strong>The real score has not
+                changed.</strong> Wins, losses and ranks still come from the real score.
+              </p>
+            )}
             <p>
               Tell us what you think in the{' '}
               <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">feedback thread on Discord</a>.

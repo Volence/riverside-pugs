@@ -662,9 +662,12 @@ describe('MatchDetail', () => {
     expect((screen.getByText('Live page') as HTMLAnchorElement).getAttribute('href')).toBe('/live#match-104');
     expect(window.location.pathname).toBe('/match/104');
 
-    mockApi.match.mockResolvedValue({ ongoing: true, id: 105, campaign: 'no_mercy', state: 'configuring' });
+    expect(screen.queryByTestId('health-run-notice')).toBeNull();
+
+    mockApi.match.mockResolvedValue({ ongoing: true, id: 105, campaign: 'no_mercy', state: 'configuring', healthRun: true });
     render(<LocationProvider><MatchDetail id="105" me={null} /></LocationProvider>);
     await waitFor(() => expect(screen.getByText(/Setting up the server/)).toBeTruthy());
+    expect(screen.getByTestId('health-run-notice').querySelector('a')!.getAttribute('href')).toBe('/scoring');
     window.history.replaceState(null, '', '/');
   });
 
@@ -1196,6 +1199,30 @@ describe('Play', () => {
     expect(screen.getByText('No Mercy')).toBeTruthy();
     expect(screen.getByText('Team A')).toBeTruthy();
     expect(screen.getByText('Team B')).toBeTruthy();
+    // A stock match says nothing about scoring.
+    expect(screen.queryByTestId('health-run-notice')).toBeNull();
+  });
+
+  it('tells the players a health-run match is scored that way, with a link to /scoring', () => {
+    render(
+      <Play
+        session={active}
+        state={{
+          queue: { count: 0, joined: false, players: [] },
+          lobby: null,
+          match: {
+            id: 1, state: 'configuring', campaign: 'no_mercy',
+            teamA: [{ steamid: '1', name: 'alice', avatar: null }],
+            teamB: [{ steamid: '2', name: 'bob', avatar: null }],
+            connect: null, waitingForServer: false, healthRun: true,
+          },
+        }}
+        refresh={noop}
+      />,
+    );
+    const note = screen.getByTestId('health-run-notice');
+    expect(note.textContent).toMatch(/This match uses health-run scoring/);
+    expect(note.querySelector('a')!.getAttribute('href')).toBe('/scoring');
   });
 
   it('shows the connect panel and an in-progress eyebrow for a live match with connect details', () => {

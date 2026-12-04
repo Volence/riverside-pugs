@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { adminApi, type LiveBoard, type LiveBoardMatch, type LiveBoardPlayer } from '../../api';
+import { adminApi, type LiveBoard, type HealthRunRealMode, type LiveBoardHealthRun, type LiveBoardMatch, type LiveBoardPlayer } from '../../api';
+import { RealModeSetting } from './balance/AltScoring';
 import { useFetch } from '../../hooks/useFetch';
 import { useHubEvent } from '../../hooks/useHubEvent';
 import { useElapsedSince } from '../../hooks/useElapsedSince';
@@ -82,7 +83,7 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
           ) : board.data.matches.map((m) => (
             <MatchCard key={m.id} match={m} elapsedS={elapsedS} holdMaxMinutes={board.data.holdMaxMinutes}
               lowAlertSeconds={board.data.lowAlertSeconds} reload={live.reload} isTarget={m.id === target} onChat={openChat}
-              onAbortNotice={setAbortNotice} />
+              onAbortNotice={setAbortNotice} healthRunMode={board.data.healthRunMode ?? 'off'} />
           ))}
         </>
       ) : live.error ? (
@@ -90,6 +91,13 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
       ) : (
         <Panel><p class="muted">Loading...</p></Panel>
       )}
+
+      {/* Staff run health-run scoring (owner 2026-12-03), and a moderator
+          has no Balance desk, so the setting is here as well. */}
+      <Panel>
+        <h3>Health-run scoring</h3>
+        <RealModeSetting onChange={() => live.reload()} />
+      </Panel>
 
       <BookingsPanel nudge={nudge} />
       <PracticeLeasesPanel nudge={nudge} onChat={openChat} />
@@ -116,8 +124,10 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload, isTarget, onChat, onAbortNotice }: {
+function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload, isTarget, onChat, onAbortNotice, healthRunMode }: {
   match: LiveBoardMatch; elapsedS: number; holdMaxMinutes: number; lowAlertSeconds: number;
+  /** The health-run scoring setting, for the pick control. */
+  healthRunMode: HealthRunRealMode;
   reload: () => void; isTarget: boolean; onChat: (id: number) => void;
   /** The abort route's own message (a booking game's says the booking
    *  carries on). Held by the page, not the card: the aborted match leaves
@@ -200,6 +210,9 @@ function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload
         })}
       </p>
 
+      {m.healthRun && <HealthRunPick hr={m.healthRun} mode={healthRunMode} busy={cardBusy}
+        onToggle={(picked) => run(() => adminApi.setHealthRunPick(m.id, picked))} />}
+
       {blocked && <p class="error">{blocked}</p>}
       {error && <p class="error">{error}</p>}
 
@@ -218,6 +231,35 @@ function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload
         ))}
       </div>
     </section>
+  );
+}
+
+/** One match's health-run scoring: what it will be scored with, and the
+ *  staff pick while it can still change (until the orchestrator sends the
+ *  mode to the server, just before setup). Nothing for a match that is not a
+ *  queue PUG and is not health-run: it can never be picked. */
+export function HealthRunPick({ hr, mode, busy, onToggle }: {
+  hr: LiveBoardHealthRun; mode: HealthRunRealMode; busy: boolean; onToggle: (picked: boolean) => void;
+}) {
+  // Quiet on the board unless there is something to say or do: a stock match
+  // already sent to its server, or any match while the setting is off and
+  // nothing was picked, shows nothing (the setting panel below says Off).
+  if (hr.rule !== 'hr2' && !hr.picked && (!hr.eligible || hr.locked || mode === 'off')) return null;
+  return (
+    <p class="live-card__noshow" data-testid="hr-pick">
+      <span>
+        {hr.rule === 'hr2' ? <strong>Health-run scoring</strong> : <span>Stock scoring</span>}
+        {hr.picked && <span class="muted"> (picked{hr.byName ? ` by ${hr.byName}` : ''})</span>}
+        {hr.locked && <span class="muted"> · locked, sent to the server</span>}
+        {!hr.locked && hr.why && <span class="muted"> · {hr.why}</span>}
+      </span>
+      {!hr.locked && (
+        <button class="chip" type="button" disabled={busy || !hr.canChange} title={hr.why ?? undefined}
+          onClick={() => onToggle(!hr.picked)}>
+          {hr.picked ? 'Unpick health-run' : 'Pick for health-run'}
+        </button>
+      )}
+    </p>
   );
 }
 

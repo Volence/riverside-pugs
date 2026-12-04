@@ -4,7 +4,7 @@ import type { LiveBoard, LiveBoardPlayer, LiveBoardStatus, LiveBoardReason } fro
 import { ConfirmHost } from '../../components/Confirm';
 
 const { mockAdmin, mockMod } = vi.hoisted(() => ({
-  mockAdmin: { live: vi.fn(), overview: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
+  mockAdmin: { live: vi.fn(), overview: vi.fn(), setHealthRunPick: vi.fn(), healthRunMode: vi.fn(), setHealthRunMode: vi.fn(), leaveClock: vi.fn(), abortMatch: vi.fn(), noShowExtend: vi.fn(), cancelPop: vi.fn(), activity: vi.fn(async () => ({ days: 28, pops: [], totalPops: 0, waits: { medianSec: null, byHourSec: [], popped: 0, left: 0, leftMedianSec: null } })) },
   mockMod: { chatServers: vi.fn(), chatLines: vi.fn(), chatSend: vi.fn() },
 }));
 
@@ -64,6 +64,7 @@ beforeEach(() => {
   for (const fn of Object.values(mockMod)) fn.mockReset();
   mockAdmin.live.mockResolvedValue(board());
   mockAdmin.overview.mockResolvedValue(emptyOverview);
+  mockAdmin.healthRunMode.mockResolvedValue({ mode: 'off' });
   mockAdmin.leaveClock.mockResolvedValue({ ok: true, reply: 'PUGOK leave' });
   mockAdmin.abortMatch.mockResolvedValue({ ok: true });
   FakeSocket.all = [];
@@ -530,5 +531,54 @@ describe('the match-lifecycle controls', () => {
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /Leave cheater out/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel pop' }));
     await waitFor(() => expect(mockAdmin.cancelPop).toHaveBeenCalledWith('lob_x_1', ['12']));
+  });
+});
+
+describe('the live board: health-run scoring', () => {
+  const hr = (over: Partial<NonNullable<LiveBoard['matches'][number]['healthRun']>> = {}) => ({
+    eligible: true, picked: false, rule: 'std' as const, locked: false, canChange: true, why: null,
+    by: null, byName: null, at: null, ...over,
+  });
+
+  it('a forming match in selected can be picked; the press goes to the API', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board({ state: 'configuring', phase: null, healthRun: hr() }), healthRunMode: 'selected' });
+    mockAdmin.setHealthRunPick.mockResolvedValue({ ok: true, picked: true });
+    render(<AdminLive isAdmin={false} />);
+    const pick = await screen.findByRole('button', { name: 'Pick for health-run' });
+    expect(screen.getByTestId('hr-pick').textContent).toMatch(/Stock scoring/);
+    fireEvent.click(pick);
+    await waitFor(() => expect(mockAdmin.setHealthRunPick).toHaveBeenCalledWith(81, true));
+  });
+
+  it('a picked match shows who picked it and offers unpick', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board({ state: 'configuring', phase: null, healthRun: hr({ picked: true, rule: 'hr2', byName: 'mallory' }) }), healthRunMode: 'selected' });
+    render(<AdminLive isAdmin={false} />);
+    expect(await screen.findByRole('button', { name: 'Unpick health-run' })).toBeTruthy();
+    expect(screen.getByTestId('hr-pick').textContent).toMatch(/Health-run scoring \(picked by mallory\)/);
+  });
+
+  it('once sent to the server it is locked: no button, and it says so', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board({ healthRun: hr({ picked: true, rule: 'hr2', locked: true, canChange: false, why: 'Locked' }) }), healthRunMode: 'selected' });
+    render(<AdminLive isAdmin={false} />);
+    await waitFor(() => expect(screen.getByTestId('hr-pick').textContent).toMatch(/locked, sent to the server/));
+    expect(screen.queryByRole('button', { name: /health-run/ })).toBeNull();
+  });
+
+  it('a disabled pick says why; the setting off hides it altogether', async () => {
+    mockAdmin.live.mockResolvedValue({ ...board({ state: 'configuring', phase: null, healthRun: hr({ rule: 'hr2', canChange: false, why: 'Every PUG uses health-run scoring (setting: All PUGs), so there is nothing to pick.' }) }), healthRunMode: 'all_pugs' });
+    const a = render(<AdminLive isAdmin={false} />);
+    const btn = await screen.findByRole('button', { name: 'Pick for health-run' }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(screen.getByTestId('hr-pick').textContent).toMatch(/nothing to pick/);
+    a.unmount();
+    mockAdmin.live.mockResolvedValue({ ...board({ state: 'configuring', phase: null, healthRun: hr({ canChange: false, why: 'off' }) }), healthRunMode: 'off' });
+    render(<AdminLive isAdmin={false} />);
+    await screen.findByText('alice');
+    expect(screen.queryByTestId('hr-pick')).toBeNull();
+  });
+
+  it('a moderator sees the setting on the board', async () => {
+    render(<AdminLive isAdmin={false} />);
+    expect(await screen.findByRole('button', { name: 'Selected matches (staff pick)' })).toBeTruthy();
   });
 });

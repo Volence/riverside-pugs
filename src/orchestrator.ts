@@ -628,10 +628,19 @@ async function expectPugOk(rcon: RconClient, cmd: string): Promise<string> {
 
 /** The ready-up panel's first line: the match's season and number, so the
  *  season name an admin sets on the site reaches the game without a cfg
- *  change. The panel adds "  ·  riversidepug.com" and holds 64 characters. */
+ *  change. The panel adds "  ·  riversidepug.com" and holds 64 characters.
+ *  A health-run scored match (the rule is decided before this is sent) says
+ *  so, dropping the season name when both would not fit. */
 export function readyNotice(db: DB, matchId: number): string {
-  const row = db.prepare('SELECT s.name FROM matches m JOIN seasons s ON s.id = m.season_id WHERE m.id = ?')
-    .get(matchId) as { name: string } | undefined;
-  const season = row ? consoleText(row.name, 40).trim() : '';
-  return season ? `${season} - PUG #${matchId}` : `Riverside PUG #${matchId}`;
+  const row = db.prepare('SELECT s.name, m.scoring_rule FROM matches m LEFT JOIN seasons s ON s.id = m.season_id WHERE m.id = ?')
+    .get(matchId) as { name: string | null; scoring_rule: string } | undefined;
+  const season = row?.name ? consoleText(row.name, 40).trim() : '';
+  const base = season ? `${season} - PUG #${matchId}` : `Riverside PUG #${matchId}`;
+  if (row?.scoring_rule !== 'hr2') return base;
+  const full = `${base} - ${READY_NOTICE_HR}`;
+  return full.length <= READY_NOTICE_ROOM ? full : `PUG #${matchId} - ${READY_NOTICE_HR}`;
 }
+
+const READY_NOTICE_HR = 'Health-run scoring';
+/** 64 characters less the panel's own "  ·  riversidepug.com". */
+const READY_NOTICE_ROOM = 64 - '  ·  riversidepug.com'.length;

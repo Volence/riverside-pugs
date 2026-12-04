@@ -137,6 +137,9 @@ export interface StateSnapshot {
     /** Queue again when this match ends (!rq in game); null where not on
      *  offer. Optional: an older server sends none. */
     requeue?: boolean | null;
+    /** Scored with health-run scoring: the page says so before they play.
+     *  Optional: an older server sends none. */
+    healthRun?: boolean;
   } | null;
   /** A queue timeout the viewer is serving (missed ready checks, no-shows). */
   timeout?: QueueTimeout | null;
@@ -615,6 +618,8 @@ export interface LiveMatch {
    *  it is older than the live delay; null otherwise, absent from an older
    *  server. Not included in teamAScore/teamBScore. */
   halfTime?: { ordinal: number; survTeam: 'a' | 'b'; score: number } | null;
+  /** Played under health-run scoring; absent from an older server. */
+  healthRun?: boolean;
 }
 
 export interface MatchDemo {
@@ -632,6 +637,8 @@ export interface MatchOngoing {
   id: number;
   campaign: string;
   state: 'waiting' | 'configuring' | 'live';
+  /** Scored with health-run scoring; absent from an older server. */
+  healthRun?: boolean;
 }
 
 export interface WinPoint {
@@ -738,8 +745,28 @@ export interface HrRuleNumbers {
   holdSecs: number;
 }
 
-/** The health-run scoring setting: 'all_pugs' when new PUGs are scored with it. */
-export type HealthRunRealMode = 'off' | 'all_pugs';
+/** The health-run scoring setting (src/healthRunMode.ts): off, selected
+ *  (the queue PUGs staff pick) or all_pugs. */
+export type HealthRunRealMode = 'off' | 'selected' | 'all_pugs';
+
+export const HEALTH_RUN_MODE_LABELS: Record<HealthRunRealMode, string> = {
+  off: 'Off',
+  selected: 'Selected matches (staff pick)',
+  all_pugs: 'All PUGs',
+};
+
+/** One match's health-run pick on the Live board (src/healthRunMode.ts hrPickView). */
+export interface LiveBoardHealthRun {
+  eligible: boolean;
+  picked: boolean;
+  rule: 'std' | 'hr2';
+  locked: boolean;
+  canChange: boolean;
+  why: string | null;
+  by: string | null;
+  byName: string | null;
+  at: string | null;
+}
 
 export interface MatchDetail {
   ongoing: false;
@@ -1494,6 +1521,9 @@ export interface LiveBoardMatch {
    *  "Storm", layers from the plugin's log line). Null before the first line;
    *  optional only for a browser holding new JS against an older server. */
   look?: { title: string; preset: string; layers: { time: string; weather: string; moon: string; event: string; power: string } | null; at: string } | null;
+  /** Health-run scoring pick; optional for a browser holding new JS against
+   *  an older server. */
+  healthRun?: LiveBoardHealthRun;
 }
 export interface LiveBoard {
   now: string;
@@ -1501,6 +1531,8 @@ export interface LiveBoard {
   /** Where a countdown starts reading as nearly out, in seconds; 0 is off. */
   lowAlertSeconds: number;
   matches: LiveBoardMatch[];
+  /** The health-run scoring setting; absent from an older server. */
+  healthRunMode?: HealthRunRealMode;
 }
 export type LeaveClockAction = 'hold' | 'release' | 'add' | 'end';
 
@@ -3503,6 +3535,7 @@ export const adminApi = {
   clearMatchNoShows: (id: number) => post<{ ok: true; cleared: string[] }>(`/api/admin/matches/${id}/clear-noshows`),
   /** Five more minutes on this match's no-show deadline, for everyone missing. */
   noShowExtend: (matchId: number) => post<{ ok: true; extraMinutes: number }>(`/api/admin/live/${matchId}/noshow-extend`),
+  setHealthRunPick: (matchId: number, picked: boolean) => post<{ ok: true; picked: boolean }>(`/api/admin/live/${matchId}/health-run`, { picked }),
   voidMatch: (id: number, reason: string) => post(`/api/admin/matches/${id}/void`, { reason }),
   /** Give an abandoner back one abandon's rating loss; recomputes the season. */
   restoreAbandonRating: (matchId: number, steamid: string, reason: string) =>

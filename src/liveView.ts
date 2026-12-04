@@ -119,6 +119,9 @@ export interface LiveMatch {
    *  before MAP_RESULT folds it into teamAScore/teamBScore. Null until that
    *  half has ended reliably and is as old as the live viewer's delay. */
   halfTime: { ordinal: number; survTeam: 'a' | 'b'; score: number } | null;
+  /** Played under health-run scoring (matches.scoring_rule 'hr2'), so the
+   *  page says so with a link to /scoring. */
+  healthRun: boolean;
 }
 
 /** The odds are decoration on the live page: a fault in them must never take
@@ -970,13 +973,14 @@ export function eventsFor(db: DB, matchId: number, limit = LIVE_EVENT_LIMIT): {
 export function getLiveMatches(db: DB, showDiscordNames = false, form?: FormParams, live = false): LiveMatch[] {
   const matches = db
     .prepare(
-      `SELECT m.id, m.campaign, m.server_id AS serverId, l.current_map AS currentMap, l.last_seen AS lastSeen
+      `SELECT m.id, m.campaign, m.server_id AS serverId, l.current_map AS currentMap, l.last_seen AS lastSeen,
+              m.scoring_rule AS scoringRule
        FROM matches m
        LEFT JOIN match_live l ON l.match_id = m.id
        WHERE m.state = 'live' AND m.visibility = 'public'
        ORDER BY m.id DESC`,
     )
-    .all() as { id: number; campaign: string; serverId: number | null; currentMap: string | null; lastSeen: string | null }[];
+    .all() as { id: number; campaign: string; serverId: number | null; currentMap: string | null; lastSeen: string | null; scoringRule: string }[];
   if (matches.length === 0) return [];
 
   const playersOf = db.prepare(
@@ -1033,6 +1037,7 @@ export function getLiveMatches(db: DB, showDiscordNames = false, form?: FormPara
       teamBScore: maps.reduce((t, x) => t + x.teamBScore, 0),
       winLine: safeWinLine(db, m.id, m.campaign, form, live),
       halfTime: halfTimeFor(db, m.id, maps.length, now),
+      healthRun: m.scoringRule === 'hr2',
       demos: demosOf.all(m.id) as LiveDemo[],
       events: (eventsOf.all(m.id, LIVE_EVENT_LIMIT) as {
         seq: number; kind: string; actor: string; target: string | null;

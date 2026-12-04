@@ -1,3 +1,4 @@
+import { HEALTH_RUN_MODE_LABELS, isHealthRunRealMode } from '../healthRunMode.js';
 import type { DB } from '../db.js';
 import { subscribeAdminEvents, type AdminEvent } from '../adminFeed.js';
 import { getSetting } from '../settings.js';
@@ -531,6 +532,11 @@ export class AdminFeedPoster {
       case 'lift_timeout': return `${who} lifted ${target}'s queue timeout`;
       case 'duo_block': return `${who} blocked ${target} from duo queue: ${escapeName(String(d.reason ?? ''))} (${d.minutes ? fmtMinutes(Number(d.minutes)) : 'permanent'})`;
       case 'duo_unblock': return `${who} lifted ${target}'s duo queue block`;
+      case 'health_run_mode': {
+        const label = (v: unknown) => (isHealthRunRealMode(v) ? HEALTH_RUN_MODE_LABELS[v] : String(v ?? ''));
+        return `${who} set health-run scoring to **${label(d.to)}** (was ${label(d.from)})`;
+      }
+      case 'health_run_pick': return `${who} ${d.picked ? 'picked' : 'unpicked'} match ${match} for health-run scoring`;
       case 'noshow_extend': return `${who} moved match ${match}'s no-show deadline to ${String(d.extraMinutes)} minutes later than usual`;
       case 'cancel_pop': return `${who} cancelled a pop: ${String(d.requeued)} back in the queue${Array.isArray(d.excluded) && d.excluded.length ? `, left out ${d.excluded.map((s) => this.name(String(s))).join(', ')}` : ''}`;
       case 'restore_abandon_rating': return `${who} restored ${target}'s rating loss from abandoning match [#${String(d.matchId)}](${this.deps.publicUrl}/match/${String(d.matchId)}): ${escapeName(String(d.reason ?? ''))}. Season ratings were recomputed.`;

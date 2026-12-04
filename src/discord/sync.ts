@@ -1,3 +1,4 @@
+import { plannedScoringRule } from '../healthRunMode.js';
 import type { DB } from '../db.js';
 import { seasonOneLive } from '../seasonThemes.js';
 import type { Matchmaker } from '../matchmaker.js';
@@ -251,6 +252,7 @@ export class DiscordSync {
         unlinked: [...teamA, ...teamB].map((p) => this.player(p)).filter((p) => !p.discordId).map((p) => p.name),
         canSpectate: spectateFor(db, row.server_id) !== null,
         canRequeue: row.kind === 'pug' && row.booking_id === null && seasonOneLive(db),
+        healthRun: plannedScoringRule(db, matchId) === 'hr2',
       };
       const payload = renderMatch(view);
       // Skipped for 'aborted': closeMatchCard below moves the card to the

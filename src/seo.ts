@@ -209,8 +209,9 @@ export const STATIC_PUBLIC_PAGES: readonly StaticPageDef[] = [
 ];
 
 /** /scoring once health-run scoring is how PUGs are scored (the site setting
- *  health_run_real_mode is 'all_pugs'); the entry above is the testing text.
- *  web/src/pageTitle.ts keeps the tab title the same way. */
+ *  health_run_real_mode is 'all_pugs'); the entry above is the testing text,
+ *  kept for 'off' and for 'selected' (only staff-picked matches). web/src/
+ *  pageTitle.ts keeps the tab title the same way. */
 const SCORING_REAL = {
   title: 'Health-run Scoring | Riverside',
   description:

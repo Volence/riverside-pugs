@@ -50,8 +50,11 @@ export interface ScoringRecentBody {
   /** The servers' latest reported length per stock map, where one exists; the
    *  page shows its built-in length for a map left out. */
   lengths: Record<string, number>;
-  /** The admin setting (src/healthRunMode.ts): 'all_pugs' when new PUGs are
-   *  scored with health-run scoring. Drives the page's wording. */
+  /** The staff setting (src/healthRunMode.ts): 'off', 'selected' (only the
+   *  PUGs staff pick are scored with health-run scoring) or 'all_pugs'.
+   *  Drives the page's wording: /scoring and How to play read 'all_pugs' as
+   *  the real scoring and anything else as testing; /scoring's banner names
+   *  'selected'. */
   mode?: HealthRunRealMode;
   /** The site's hr2 rule numbers (siteHrRules), which the page explains.
    *  Never a server's cfg= line. Absent from an older site: the page's

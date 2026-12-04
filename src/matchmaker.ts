@@ -1,5 +1,5 @@
 import { serverPasswordFor } from './matchToken.js';
-import { scoringRuleForNewQueuePug } from './healthRunMode.js';
+import { plannedScoringRule, scoringRuleForNewQueuePug } from './healthRunMode.js';
 import type { DB } from './db.js';
 import { Queue, QUEUE_SIZE } from './queue.js';
 import { Lobby, realScheduler, type Scheduler, type LobbySnapshot, type LobbyPhase, type PersistedLobby } from './lobby.js';
@@ -104,6 +104,9 @@ export interface StateSnapshot {
      *  (src/matchRequeue.ts); null where that is not on offer (not live yet,
      *  or not a queue PUG). */
     requeue: boolean | null;
+    /** Scored with health-run scoring (src/healthRunMode.ts
+     *  plannedScoringRule), so the page tells the players before they play. */
+    healthRun: boolean;
   } | null;
   /** A queue timeout the viewer is serving, as an ISO time. */
   timeout: { until: string; offenses: number; kind: PenaltyKind } | null;
@@ -859,8 +862,10 @@ export class Matchmaker {
       let decision: StatBalanceDecision | null = null;
       const season = currentSeasonId(this.db);
       const matchId = this.db.transaction(() => {
-        // The scoring rule is fixed here, from the admin setting at creation
-        // (src/healthRunMode.ts); 'std' unless health-run real mode is on.
+        // A first scoring rule from the setting ('hr2' only for all_pugs).
+        // The orchestrator decides it for real when it sends the mode to the
+        // box (src/healthRunMode.ts lockScoringRule: the setting then and the
+        // staff pick), so this is what the row says until that moment.
         const insertMatch = this.db.prepare(
           "INSERT INTO matches (season_id, state, campaign, origin, scoring_rule) VALUES (?, 'configuring', ?, 'queue', ?)",
         );
@@ -976,6 +981,7 @@ export class Matchmaker {
         waitingForServer: matchRow.state === 'configuring' && matchRow.server_id === null,
         requeue: matchRow.state === 'live' && matchRow.kind === 'pug' && matchRow.booking_id === null && seasonOneLive(this.db)
           ? wantsRequeue(this.db, matchRow.id, steamid) : null,
+        healthRun: plannedScoringRule(this.db, matchRow.id) === 'hr2',
       };
     }
 

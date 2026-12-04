@@ -2920,6 +2920,16 @@ export function openDb(path: string): DB {
   // (src/matchKinds.ts), never on scoring_seen alone.
   ensureColumn(db, 'matches', 'scoring_rule', "TEXT NOT NULL DEFAULT 'std'");
   ensureColumn(db, 'matches', 'scoring_seen', 'TEXT');
+  // Health-run scoring, staff pick (setting 'selected', owner 2026-12-03).
+  // hr_pick: 1 when a staff member picked this queue PUG to be scored with
+  // health-run scoring; hr_pick_by / hr_pick_at: who changed it last and when
+  // (every change is also in admin_actions as health_run_pick).
+  // score_mode_sent_at: when the orchestrator decided the rule and sent
+  // l4d_score_mode to the box. Set once; from then on the pick is locked.
+  ensureColumn(db, 'matches', 'hr_pick', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'matches', 'hr_pick_by', 'TEXT');
+  ensureColumn(db, 'matches', 'hr_pick_at', 'TEXT');
+  ensureColumn(db, 'matches', 'score_mode_sent_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

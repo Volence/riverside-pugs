@@ -6,6 +6,7 @@ import { holdMaxSeconds, lowAlertSeconds, remainingNow, type PresenceRow } from 
 import { noShowClock, signonDropsSincePop, toMs, type NoShowClock } from '../noShow.js';
 import type { LookLayers } from '../logParse.js';
 import { funnelFor, type FunnelState } from '../dataFeeds.js';
+import { healthRunRealMode, hrPickView, type HealthRunRealMode, type HrPickView } from '../healthRunMode.js';
 
 /**
  * The admin live board: every ongoing match, who is missing from it, and the
@@ -75,6 +76,10 @@ export interface BoardMatch {
    *  every round_start, so this is the map being played now. Null before the
    *  first line arrives, or on a box whose plugin logs none. */
   look: { title: string; preset: string; layers: LookLayers | null; at: string } | null;
+  /** Health-run scoring for this match (src/healthRunMode.ts): the staff
+   *  pick, the rule players are told, and whether the pick can still change.
+   *  byName is who changed the pick last. */
+  healthRun: HrPickView & { byName: string | null };
 }
 
 export interface LiveBoard {
@@ -90,6 +95,8 @@ export interface LiveBoard {
    *  the warning turned off, and then nothing goes red. */
   lowAlertSeconds: number;
   matches: BoardMatch[];
+  /** The health-run scoring setting, for the board's own control. */
+  healthRunMode: HealthRunRealMode;
 }
 
 const secondsSince = (ms: number, now: Date): number => Math.max(0, Math.floor((now.getTime() - ms) / 1000));
@@ -98,6 +105,8 @@ interface MatchRow {
   id: number; campaign: string; state: 'configuring' | 'live'; serverId: number | null; serverName: string | null;
   createdAt: string; wentLiveAt: string | null; leaveControl: number | null; currentMap: string | null;
   bookingId: number | null;
+  origin: string | null; kind: string | null; hrPick: number; hrPickBy: string | null; hrPickByName: string | null;
+  hrPickAt: string | null; scoringRule: string; scoreModeSentAt: string | null;
 }
 
 interface PlayerRow extends Partial<Pick<PresenceRow, 'state' | 'since' | 'remaining_s' | 'remaining_at' | 'held' | 'hold_until'>> {
@@ -111,9 +120,12 @@ export function buildLiveBoard(db: DB, opts: { voice: VoiceLookup | null; now?: 
   const matches = db.prepare(
     `SELECT m.id, m.campaign, m.state, m.server_id AS serverId, s.name AS serverName,
             m.created_at AS createdAt, m.went_live_at AS wentLiveAt, m.leave_control AS leaveControl,
-            l.current_map AS currentMap, m.booking_id AS bookingId
+            l.current_map AS currentMap, m.booking_id AS bookingId,
+            m.origin, m.kind, m.hr_pick AS hrPick, m.hr_pick_by AS hrPickBy, pk.name AS hrPickByName,
+            m.hr_pick_at AS hrPickAt, m.scoring_rule AS scoringRule, m.score_mode_sent_at AS scoreModeSentAt
      FROM matches m
      LEFT JOIN servers s ON s.id = m.server_id
+     LEFT JOIN players pk ON pk.steamid = m.hr_pick_by
      LEFT JOIN match_live l ON l.match_id = m.id
      WHERE m.state IN ('configuring', 'live') ORDER BY m.id DESC`,
   ).all() as MatchRow[];
@@ -134,8 +146,10 @@ export function buildLiveBoard(db: DB, opts: { voice: VoiceLookup | null; now?: 
     'SELECT COALESCE(SUM(team_a_score), 0) AS a, COALESCE(SUM(team_b_score), 0) AS b FROM match_live_maps WHERE match_id = ?',
   );
 
+  const mode = healthRunRealMode(db);
   return {
     now: now.toISOString(),
+    healthRunMode: mode,
     holdMaxMinutes: Math.round(holdMaxSeconds(db) / 60),
     lowAlertSeconds: lowAlertSeconds(db),
     matches: matches.map((m) => {
@@ -218,6 +232,13 @@ export function buildLiveBoard(db: DB, opts: { voice: VoiceLookup | null; now?: 
         noShow,
         bookingId: m.bookingId,
         look: lookFrom(lookOf.get(m.id) as LookRow | undefined),
+        healthRun: {
+          ...hrPickView(mode, {
+            state: m.state, origin: m.origin, kind: m.kind, booking_id: m.bookingId, hr_pick: m.hrPick,
+            scoring_rule: m.scoringRule, score_mode_sent_at: m.scoreModeSentAt, hr_pick_by: m.hrPickBy, hr_pick_at: m.hrPickAt,
+          }),
+          byName: m.hrPickByName,
+        },
       };
     }),
   };

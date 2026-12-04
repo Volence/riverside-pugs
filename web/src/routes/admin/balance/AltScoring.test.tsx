@@ -440,16 +440,17 @@ describe('AltScoring, health-run scoring real mode', () => {
     expect([...halves.querySelectorAll('tbody tr')].map((r) => [...r.querySelectorAll('td')].at(-3)!.textContent)).toEqual(['560', '-']);
   });
 
-  it('the setting: shows the current mode, warns, and confirms before turning it on', async () => {
+  it('the setting: three positions, shows the current one, warns, and confirms before All PUGs', async () => {
     mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
     mockAdmin.setHealthRunMode.mockResolvedValue({ mode: 'all_pugs' });
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const was = window.confirm;
     window.confirm = confirm;
     render(<AltScoring />);
-    const on = await screen.findByRole('button', { name: 'Health-run scoring' });
-    expect(screen.getByRole('button', { name: 'Stock scoring' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('hr-real-mode').textContent).toMatch(/Warning: with health-run scoring on, the health-run total is the real score of every new queue PUG/);
+    const on = await screen.findByRole('button', { name: 'All PUGs' });
+    expect(screen.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Selected matches (staff pick)' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('hr-real-mode').textContent).toMatch(/Warning: in a health-run match the health-run total is the real score/);
     fireEvent.click(on);
     expect(mockAdmin.setHealthRunMode).not.toHaveBeenCalled();
     fireEvent.click(on);
@@ -457,6 +458,21 @@ describe('AltScoring, health-run scoring real mode', () => {
     expect(mockAdmin.setHealthRunMode).toHaveBeenCalledWith('all_pugs');
     expect(on.getAttribute('aria-pressed')).toBe('true');
     expect(document.body.textContent).not.toMatch(/\u2014/);
+    window.confirm = was;
+  });
+
+  it('the setting: Selected needs no confirm and says staff pick on the Live board', async () => {
+    mockAdmin.altScoringHr2.mockResolvedValue(EMPTY_HR2);
+    mockAdmin.setHealthRunMode.mockResolvedValue({ mode: 'selected' });
+    const confirm = vi.fn();
+    const was = window.confirm;
+    window.confirm = confirm;
+    render(<AltScoring />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Selected matches (staff pick)' }));
+    await waitFor(() => expect(screen.getByTestId('hr-real-selected')).toBeTruthy());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mockAdmin.setHealthRunMode).toHaveBeenCalledWith('selected');
+    expect(screen.getByTestId('hr-real-mode').textContent).toMatch(/Live board/);
     window.confirm = was;
   });
 });

@@ -386,7 +386,7 @@ describe('stats routes', () => {
     );
     const res1 = await app.inject({ method: 'GET', url: `/api/matches/${configuring}` });
     expect(res1.statusCode).toBe(200);
-    expect(res1.json()).toEqual({ ongoing: true, id: configuring, campaign: 'dead_air', state: 'waiting' });
+    expect(res1.json()).toEqual({ ongoing: true, id: configuring, campaign: 'dead_air', state: 'waiting', healthRun: false });
 
     db.prepare(
       "INSERT INTO servers (name, host, port, rcon_port, rcon_password, status) VALUES ('t','127.0.0.1',27015,27015,'x','live')",
@@ -397,16 +397,26 @@ describe('stats routes', () => {
         .run('configuring', 'dead_air', serverId.id).lastInsertRowid,
     );
     const res2 = await app.inject({ method: 'GET', url: `/api/matches/${assigned}` });
-    expect(res2.json()).toEqual({ ongoing: true, id: assigned, campaign: 'dead_air', state: 'configuring' });
+    expect(res2.json()).toEqual({ ongoing: true, id: assigned, campaign: 'dead_air', state: 'configuring', healthRun: false });
 
     const live = Number(
       db.prepare("INSERT INTO matches (season_id, state, campaign, server_id) VALUES (1, 'live', 'dead_air', ?)")
         .run(serverId.id).lastInsertRowid,
     );
     const res3 = await app.inject({ method: 'GET', url: `/api/matches/${live}` });
-    expect(res3.json()).toEqual({ ongoing: true, id: live, campaign: 'dead_air', state: 'live' });
+    expect(res3.json()).toEqual({ ongoing: true, id: live, campaign: 'dead_air', state: 'live', healthRun: false });
     // Never the server, the token, or a password: this is a public link.
     expect(res3.body).not.toMatch(/rcon|token|password|127\.0\.0\.1/i);
+
+    // Health-run scoring is announced: a staff-picked queue PUG before the
+    // push (setting selected), the stored rule once live.
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'selected')").run();
+    db.prepare("UPDATE matches SET origin = 'queue', hr_pick = 1 WHERE id = ?").run(configuring);
+    expect((await app.inject({ method: 'GET', url: `/api/matches/${configuring}` })).json().healthRun).toBe(true);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(live);
+    expect((await app.inject({ method: 'GET', url: `/api/matches/${live}` })).json().healthRun).toBe(true);
+    db.prepare("UPDATE settings SET value = 'off' WHERE key = 'health_run_real_mode'").run();
+    expect((await app.inject({ method: 'GET', url: `/api/matches/${configuring}` })).json().healthRun).toBe(false);
 
     // A finished match still gets the full payload, and an unknown id still 404s.
     const matchId = playCompletedMatch(db, 'b');

@@ -198,6 +198,8 @@ describe('health-run scoring real mode on /api/scoring/recent', () => {
     // The list is cached; the setting is not.
     db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'all_pugs')").run();
     expect(((await get()) as unknown as { mode: string }).mode).toBe('all_pugs');
+    db.prepare("UPDATE settings SET value = 'selected' WHERE key = 'health_run_real_mode'").run();
+    expect(((await get()) as unknown as { mode: string }).mode).toBe('selected');
   });
 
   it('a missing stock half leaves the other scoring unknown', () => {

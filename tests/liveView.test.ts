@@ -48,6 +48,13 @@ describe('liveView', () => {
     expect(live[0].teamB.map((p) => p.steamid)).toEqual(B);
   });
 
+  it('says when the live match is scored with health-run scoring', () => {
+    const id = seedLive();
+    expect(getLiveMatches(db)[0]!.healthRun).toBe(false);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(id);
+    expect(getLiveMatches(db)[0]!.healthRun).toBe(true);
+  });
+
   it('never carries the match token', () => {
     // The token seeds sv_password in orchestrator.ts and /api/live is public,
     // so anyone reading this payload would be reading their way into a

@@ -191,6 +191,17 @@ describe('renderMatch', () => {
     }
   });
 
+  it('a health-run match says so with a link to /scoring while it is open; a stock one does not', () => {
+    for (const state of ['waiting', 'configuring', 'live'] as const) {
+      const p = renderMatch({ ...base, state, healthRun: true });
+      expect(text(p)).toContain('health-run scoring');
+      expect(text(p)).toContain(`(${URL_}/scoring)`);
+      expect(text(renderMatch({ ...base, state }))).not.toContain('health-run');
+      expect(text(renderMatch({ ...base, state, healthRun: false }))).not.toContain('health-run');
+    }
+    expect(text(renderMatch({ ...base, state: 'finished', healthRun: true }))).not.toContain('health-run');
+  });
+
   it('waiting for a server says so and has no connect button yet', () => {
     const p = renderMatch({ ...base, state: 'waiting' });
     expect(text(p).toLowerCase()).toContain('waiting for a server');

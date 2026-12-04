@@ -126,6 +126,18 @@ describe('Matchmaker', () => {
     expect(db.prepare('SELECT scoring_rule FROM matches').get()).toEqual({ scoring_rule: 'hr2' });
   });
 
+  it('the players see health-run scoring on their match once staff pick it (setting selected)', () => {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'selected')").run();
+    fillQueue();
+    for (const id of IDS) mm.ready(id);
+    for (const id of IDS) mm.vote(id, 'dead_air');
+    // Created as std: a pick only exists once the row does.
+    expect(db.prepare('SELECT scoring_rule, origin FROM matches').get()).toEqual({ scoring_rule: 'std', origin: 'queue' });
+    expect(mm.stateFor(IDS[0]).match?.healthRun).toBe(false);
+    db.prepare('UPDATE matches SET hr_pick = 1').run();
+    expect(mm.stateFor(IDS[0]).match?.healthRun).toBe(true);
+  });
+
   it('broadcasts refresh again once setup settles, so browsers see the match go live', async () => {
     fillQueue();
     for (const id of IDS) mm.ready(id);

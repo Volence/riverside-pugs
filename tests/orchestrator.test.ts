@@ -192,7 +192,8 @@ describe('RealOrchestrator', () => {
       db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
     });
     const mid = seedMatch(db);
-    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2', origin = 'queue' WHERE id = ?").run(mid);
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'all_pugs')").run();
     await orch.setupMatch(mid);
     expect(srv.cmds.slice(srv.cmds.indexOf('sm_pug_version'), srv.cmds.indexOf('exec pug_match') + 1))
       .toEqual(['sm_pug_version', 'l4d_score_mode 0', 'exec pug_match']);
@@ -200,7 +201,7 @@ describe('RealOrchestrator', () => {
     expect(db.prepare('SELECT state, scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'live', scoring_rule: 'std' });
   });
 
-  it('health-run real mode: a ready server is sent l4d_score_mode 1', async () => {
+  it('health-run real mode: a staff-picked match (setting selected) on a ready server is sent l4d_score_mode 1', async () => {
     const srv = await fakeServer('', { sm_pug_version: '"sm_pug_version" = "0.3.53" ( def. "0.3.53" )' });
     cleanup.push(srv.close);
     addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
@@ -211,11 +212,15 @@ describe('RealOrchestrator', () => {
       db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
     });
     const mid = seedMatch(db);
-    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
+    db.prepare("UPDATE matches SET origin = 'queue', hr_pick = 1 WHERE id = ?").run(mid);
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'selected')").run();
     await orch.setupMatch(mid);
     expect(srv.cmds.slice(srv.cmds.indexOf('sm_pug_version'), srv.cmds.indexOf('exec pug_match') + 1))
       .toEqual(['sm_pug_version', 'l4d_score_mode 1', 'exec pug_match']);
     expect(db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(mid)).toEqual({ scoring_rule: 'hr2' });
+    expect((db.prepare('SELECT score_mode_sent_at FROM matches WHERE id = ?').get(mid) as { score_mode_sent_at: string | null }).score_mode_sent_at).not.toBeNull();
+    // The in-game ready-up panel tells the players.
+    expect(srv.cmds.find((c) => c.startsWith('l4d_ready_league_notice'))).toMatch(/Health-run scoring/);
   });
 
   it('notices a plugin too old for clock control, and sets the match up anyway', async () => {
@@ -996,6 +1001,17 @@ describe('readyNotice', () => {
     expect(readyNotice(db, mid)).toBe(`S2 H?t quit - PUG #${mid}`);
     db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('   ', currentSeasonId(db));
     expect(readyNotice(db, mid)).toBe(`Riverside PUG #${mid}`);
+  });
+
+  it('says health-run scoring for a health-run match, within the panel line', () => {
+    const db = openDb(':memory:');
+    const mid = seedMatch(db);
+    db.prepare("UPDATE matches SET scoring_rule = 'hr2' WHERE id = ?").run(mid);
+    db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('S1', currentSeasonId(db));
+    expect(readyNotice(db, mid)).toBe(`S1 - PUG #${mid} - Health-run scoring`);
+    db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('Season 1: Wrong Way', currentSeasonId(db));
+    expect(readyNotice(db, mid)).toBe(`PUG #${mid} - Health-run scoring`);
+    expect(readyNotice(db, mid).length + '  ·  riversidepug.com'.length).toBeLessThanOrEqual(64);
   });
 });
 

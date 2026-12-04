@@ -261,6 +261,17 @@ describe('Scoring: the tab title follows the site setting', () => {
     expect(fallbackTitleForPath('/scoring')).toBe('Health-run Scoring | Riverside');
   });
 
+  it('selected keeps "in testing" and the banner says staff pick some matches for real', async () => {
+    mockApi.scoringRecent.mockResolvedValue({ matches: [], mode: 'selected' });
+    const { container } = render(<Scoring />);
+    await waitFor(() => expect(screen.getByTestId('scoring-selected')).toBeTruthy());
+    await waitFor(() => expect(staticTitleForPath('/scoring')).toBe('Health-run Scoring (in testing) | Riverside'));
+    expect(container.querySelector('h2')!.textContent).toBe('Health-run scoring (in testing)');
+    expect(screen.getByTestId('scoring-selected').textContent).toMatch(/Some matches, picked by staff, are scored this way for real/);
+    expect(container.querySelector('[data-testid="scoring-real"]')).toBeNull();
+    expect(container.textContent).not.toMatch(/\u2014/);
+  });
+
   it('leaves the title to the server when the load fails', async () => {
     mockApi.scoringRecent.mockRejectedValue(new Error('boom'));
     const { container } = render(<Scoring />);

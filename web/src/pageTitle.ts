@@ -29,7 +29,7 @@ const STATIC_TITLES: Record<string, string> = {
 
 /** /scoring's title follows the site setting health_run_real_mode (src/seo.ts
  *  SCORING_TITLE does the same on the server): "(in testing)" while it is
- *  off, without it once it is all_pugs. */
+ *  off or selected (staff-picked matches only), without it once it is all_pugs. */
 export const SCORING_TITLE = 'Health-run Scoring | Riverside';
 export const SCORING_TITLE_TESTING = 'Health-run Scoring (in testing) | Riverside';
 

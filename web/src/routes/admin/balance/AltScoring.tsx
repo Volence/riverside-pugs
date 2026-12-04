@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import {
   adminApi, type AltReportHalf, type AltReportHalfHr2, type AltReportMatch, type AltReportMatchHr2, type AltRule,
-  type HealthRunRealMode,
+  type HealthRunRealMode, HEALTH_RUN_MODE_LABELS,
 } from '../../../api';
 import { useFetch } from '../../../hooks/useFetch';
 import { Empty } from '../../../components/bits';
@@ -106,51 +106,71 @@ export function AltScoring() {
   );
 }
 
-/** The health-run scoring setting (src/healthRunMode.ts): off, or every new
- *  queue PUG scored with it for real. A match keeps the rule it was created
- *  with; scrims, tournaments and bookings stay on the stock scoring. */
-export function RealModeSetting() {
+/** What each position does, in one plain line, under the switch. */
+const MODE_LINES: Record<HealthRunRealMode, string> = {
+  off: 'Health-run scoring is computed in the background only. Real scores are not affected.',
+  selected: 'Only the queue PUGs a staff member picks on the Live board are scored with health-run scoring. Every other match uses the stock scoring.',
+  all_pugs: 'Every new queue PUG is scored with health-run scoring. Its score decides the winner and ratings for them.',
+};
+
+/** The health-run scoring setting (src/healthRunMode.ts): off, selected (the
+ *  queue PUGs staff pick on the Live board) or all PUGs. A match's rule is
+ *  fixed when its mode is sent to the server, just before setup; scrims,
+ *  tournaments and bookings stay on the stock scoring. Staff (admins and
+ *  moderators) may change it; it is on the Live board too, because a
+ *  moderator has no Balance desk. */
+export function RealModeSetting({ onChange }: { onChange?: (mode: HealthRunRealMode) => void } = {}) {
   const { data, error } = useFetch((s) => adminApi.healthRunMode(s), []);
   const [mode, setMode] = useState<HealthRunRealMode | null>(null);
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
   const current = mode ?? data?.mode ?? null;
   const change = async (to: HealthRunRealMode) => {
+    if (to === current) return;
     if (to === 'all_pugs' && !window.confirm('Score every new PUG with health-run scoring? Its score decides the winner and ratings.')) return;
     setBusy(true);
     setFail(null);
-    try { setMode((await adminApi.setHealthRunMode(to)).mode); }
-    catch (e) { setFail(e instanceof Error ? e.message : 'Could not change the setting.'); }
+    try {
+      const now = (await adminApi.setHealthRunMode(to)).mode;
+      setMode(now);
+      onChange?.(now);
+    } catch (e) { setFail(e instanceof Error ? e.message : 'Could not change the setting.'); }
     finally { setBusy(false); }
   };
   return (
     <div class="stack" data-testid="hr-real-mode">
       {current === 'all_pugs'
-        ? <p class="balance-banner" data-testid="hr-real-on"><strong>New PUGs are scored with health-run scoring.</strong> Its score decides the winner and ratings for them. Matches already created keep the scoring they started with.</p>
-        : <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>}
+        ? <p class="balance-banner" data-testid="hr-real-on"><strong>New PUGs are scored with health-run scoring.</strong> Its score decides the winner and ratings for them. Matches already sent to a server keep the scoring they started with.</p>
+        : current === 'selected'
+          ? <p class="balance-banner" data-testid="hr-real-selected"><strong>Staff pick which PUGs use health-run scoring.</strong> Pick a match on the Live board before its server is set up. Its score decides the winner and ratings for that match.</p>
+          : <p class="balance-banner">Health-run scoring, computed in the background. Real scores are not affected.</p>}
       {error && <p class="error">Could not load the scoring setting.</p>}
       {current !== null && (
-        <div class="admin-sections" role="group" aria-label="Scoring for new PUGs">
-          <span class="muted">Scoring for new PUGs:</span>
-          <button type="button" class={`chip${current === 'off' ? ' is-on' : ''}`} aria-pressed={current === 'off'} disabled={busy} onClick={() => void change('off')}>
-            Stock scoring
-          </button>
-          <button type="button" class={`chip${current === 'all_pugs' ? ' is-on' : ''}`} aria-pressed={current === 'all_pugs'} disabled={busy} onClick={() => void change('all_pugs')}>
-            Health-run scoring
-          </button>
-        </div>
+        <>
+          <div class="admin-sections" role="group" aria-label="Health-run scoring">
+            <span class="muted">Health-run scoring:</span>
+            {HEALTH_RUN_MODES.map((m) => (
+              <button key={m} type="button" class={`chip${current === m ? ' is-on' : ''}`} aria-pressed={current === m} disabled={busy} onClick={() => void change(m)}>
+                {HEALTH_RUN_MODE_LABELS[m]}
+              </button>
+            ))}
+          </div>
+          <p class="muted">{MODE_LINES[current]}</p>
+        </>
       )}
       <p class="muted">
-        Warning: with health-run scoring on, the health-run total is the real score of every new queue PUG: it decides
-        the winner and the rating changes, and the old score is kept only for comparison. Scrims, tournaments and
-        bookings stay on the stock scoring. A server running pug-match older than 0.3.53, or an l4dscores without the
-        mode, plays the match on the stock scoring and staff get an alert. Turning it off affects new matches only; for a
-        match already live, <code>l4d_score_mode 0</code> by rcon takes effect from its next map.
+        Warning: in a health-run match the health-run total is the real score: it decides the winner and the rating
+        changes, and the old score is kept only for comparison. Scrims, tournaments and bookings stay on the stock
+        scoring. A server running pug-match older than 0.3.53, or an l4dscores without the mode, plays the match on the
+        stock scoring and staff get an alert. A change affects matches whose server is not set up yet; for a match
+        already live, <code>l4d_score_mode 0</code> by rcon takes effect from its next map.
       </p>
       {fail && <p class="error">{fail}</p>}
     </div>
   );
 }
+
+const HEALTH_RUN_MODES: HealthRunRealMode[] = ['off', 'selected', 'all_pugs'];
 
 /** Rule hr1, the shadow data from 2026-11-18 until the hr2 plugins: per-map
  *  walking for tuning the walk multipliers. */

@@ -11,7 +11,8 @@ import {
 } from '../src/scoreCheck.js';
 import {
   HEALTH_RUN_SETTING, healthRunRealMode, pugVersionOf, pushScoreMode, scoreModeLine,
-  scoringRuleForNewQueuePug, setHealthRunRealMode, versionAtLeast,
+  scoringRuleForNewQueuePug, setHealthRunRealMode, versionAtLeast, decideScoringRule, lockScoringRule,
+  plannedScoringRule, setHrPick, hrPickView, type HealthRunRealMode,
 } from '../src/healthRunMode.js';
 import { setSetting } from '../src/settings.js';
 import { resumeLines, type RestoreSnapshot } from '../src/bookings/restore.js';
@@ -205,13 +206,45 @@ describe('the setting and what the orchestrator sends', () => {
   const publish = (e: AdminEvent) => { events.push(e); };
   beforeEach(() => { db = openDb(':memory:'); events = []; });
 
-  it('off unless set to all_pugs exactly', () => {
+  it('off unless set to one of the three values exactly', () => {
     expect(healthRunRealMode(db)).toBe('off');
     expect(scoringRuleForNewQueuePug(db)).toBe('std');
-    setSetting(db, HEALTH_RUN_SETTING, 'All_Pugs');
-    expect(healthRunRealMode(db)).toBe('off');
+    for (const junk of ['All_Pugs', 'Selected', 'on', '', ' selected']) {
+      setSetting(db, HEALTH_RUN_SETTING, junk);
+      expect(healthRunRealMode(db)).toBe('off');
+    }
     setHealthRunRealMode(db, 'all_pugs');
     expect(scoringRuleForNewQueuePug(db)).toBe('hr2');
+    setHealthRunRealMode(db, 'selected');
+    expect(healthRunRealMode(db)).toBe('selected');
+    // Creation never counts a pick: a picked match is only decided at the push.
+    expect(scoringRuleForNewQueuePug(db)).toBe('std');
+  });
+
+  it('stored values from before selected existed read exactly as before', () => {
+    // No migration: the row is left as it is and still means what it meant.
+    db.prepare("INSERT INTO settings (key, value) VALUES ('health_run_real_mode', 'all_pugs')").run();
+    expect(healthRunRealMode(db)).toBe('all_pugs');
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'health_run_real_mode'").get()).toEqual({ value: 'all_pugs' });
+    db.prepare("UPDATE settings SET value = 'off' WHERE key = 'health_run_real_mode'").run();
+    expect(healthRunRealMode(db)).toBe('off');
+    expect(db.prepare("SELECT value FROM settings WHERE key = 'health_run_real_mode'").get()).toEqual({ value: 'off' });
+  });
+
+  it('the decision table: 3 settings x picked/unpicked, and only queue PUGs', () => {
+    const pug = { origin: 'queue', kind: 'pug', booking_id: null };
+    const table: [HealthRunRealMode, number, 'std' | 'hr2'][] = [
+      ['off', 0, 'std'], ['off', 1, 'std'],
+      ['selected', 0, 'std'], ['selected', 1, 'hr2'],
+      ['all_pugs', 0, 'hr2'], ['all_pugs', 1, 'hr2'],
+    ];
+    for (const [mode, pick, want] of table) {
+      expect(decideScoringRule(mode, { ...pug, hr_pick: pick }), `${mode} pick=${pick}`).toBe(want);
+      // Not a queue PUG: always stock, whatever the setting or a stray pick.
+      expect(decideScoringRule(mode, { origin: 'in_game', kind: 'pug', booking_id: null, hr_pick: pick })).toBe('std');
+      expect(decideScoringRule(mode, { origin: null, kind: 'scrim', booking_id: 4, hr_pick: pick })).toBe('std');
+      expect(decideScoringRule(mode, { origin: 'queue', kind: 'pug', booking_id: 4, hr_pick: pick })).toBe('std');
+    }
   });
 
   it('versions', () => {
@@ -241,7 +274,12 @@ describe('the setting and what the orchestrator sends', () => {
       send: async (cmd: string) => { sent.push(`send ${cmd}`); },
     };
   };
-  const match = (rule: string) => Number(db.prepare("INSERT INTO matches (season_id, state, campaign, scoring_rule) VALUES (1, 'configuring', 'x', ?)").run(rule).lastInsertRowid);
+  /** A configuring queue PUG that the push will decide as `rule`: 'hr2' is
+   *  reached with the setting at all_pugs (the decision is made at the push). */
+  const match = (rule: string) => {
+    if (rule === 'hr2') setHealthRunRealMode(db, 'all_pugs');
+    return Number(db.prepare("INSERT INTO matches (season_id, state, campaign, origin, scoring_rule) VALUES (1, 'configuring', 'x', 'queue', ?)").run(rule).lastInsertRowid);
+  };
   const ruleOf = (id: number) => (db.prepare('SELECT scoring_rule FROM matches WHERE id = ?').get(id) as { scoring_rule: string }).scoring_rule;
 
   it('a stock match: one fire-and-forget l4d_score_mode 0, no probe, nothing waited on', async () => {
@@ -341,5 +379,106 @@ describe('stats keep to the stock scale', () => {
     expect(def('round.score').compute(ctx)).not.toBeNull();
     expect(def('round.score').compute({ ...ctx, stockScale: false })).toBeNull();
     expect(def('round.saferoom').compute({ ...ctx, stockScale: false })).not.toBeNull();
+  });
+});
+
+describe('staff pick (setting selected)', () => {
+  let db: DB;
+  const STAFF = '76561198000000001';
+  const ready = () => ({
+    sent: [] as string[],
+    async exec(cmd: string) { this.sent.push(cmd); return cmd.startsWith('sm_pug_version') ? '"sm_pug_version" = "0.3.54"' : ''; },
+    async send(cmd: string) { this.sent.push(`send ${cmd}`); },
+  });
+  const queuePug = () => Number(db.prepare("INSERT INTO matches (season_id, state, campaign, origin) VALUES (1, 'configuring', 'x', 'queue')").run().lastInsertRowid);
+  const row = (id: number) => db.prepare('SELECT hr_pick, hr_pick_by, hr_pick_at, scoring_rule, score_mode_sent_at FROM matches WHERE id = ?').get(id) as
+    { hr_pick: number; hr_pick_by: string | null; hr_pick_at: string | null; scoring_rule: string; score_mode_sent_at: string | null };
+  beforeEach(() => { db = openDb(':memory:'); });
+
+  it('new columns default to no pick and not sent', () => {
+    const id = queuePug();
+    expect(row(id)).toEqual({ hr_pick: 0, hr_pick_by: null, hr_pick_at: null, scoring_rule: 'std', score_mode_sent_at: null });
+  });
+
+  it('a pick before the push makes the push health-run; the push locks it', async () => {
+    setHealthRunRealMode(db, 'selected');
+    const id = queuePug();
+    expect(plannedScoringRule(db, id)).toBe('std');
+    expect(setHrPick(db, id, true, STAFF, new Date('2026-12-03T20:00:00Z'))).toEqual({ ok: true, picked: true, changed: true });
+    expect(row(id)).toMatchObject({ hr_pick: 1, hr_pick_by: STAFF, hr_pick_at: '2026-12-03T20:00:00.000Z' });
+    expect(plannedScoringRule(db, id)).toBe('hr2');
+    const rcon = ready();
+    expect(await pushScoreMode(db, rcon, id, () => {})).toBe('hr2');
+    expect(rcon.sent).toEqual(['sm_pug_version', 'l4d_score_mode 1']);
+    expect(row(id).scoring_rule).toBe('hr2');
+    expect(row(id).score_mode_sent_at).not.toBeNull();
+    const late = setHrPick(db, id, false, STAFF);
+    expect(late).toMatchObject({ ok: false, status: 409 });
+    expect((late as { error: string }).error).toMatch(/already sent to the server/);
+    expect(row(id).hr_pick).toBe(1);
+  });
+
+  it('an unpicked match in selected is stock; a picked one with the setting off is stock', async () => {
+    setHealthRunRealMode(db, 'selected');
+    const unpicked = queuePug();
+    const rcon = ready();
+    expect(await pushScoreMode(db, rcon, unpicked, () => {})).toBe('std');
+    expect(rcon.sent).toEqual(['send l4d_score_mode 0']);
+    const picked = queuePug();
+    setHrPick(db, picked, true, STAFF);
+    setHealthRunRealMode(db, 'off');
+    expect(plannedScoringRule(db, picked)).toBe('std');
+    expect(await pushScoreMode(db, ready(), picked, () => {})).toBe('std');
+    expect(row(picked).scoring_rule).toBe('std');
+  });
+
+  it('a picked match on an old box falls back to stock with the alert, as any health-run match', async () => {
+    setHealthRunRealMode(db, 'selected');
+    const id = queuePug();
+    setHrPick(db, id, true, STAFF);
+    const events: AdminEvent[] = [];
+    const old = { sent: [] as string[], async exec(c: string) { this.sent.push(c); return 'Unknown command "sm_pug_version"'; }, async send(c: string) { this.sent.push(`send ${c}`); } };
+    expect(await pushScoreMode(db, old, id, (e) => events.push(e))).toBe('std');
+    expect(row(id).scoring_rule).toBe('std');
+    expect(events).toHaveLength(1);
+    expect(old.sent.at(-1)).toBe('send l4d_score_mode 0');
+  });
+
+  it('a retried push keeps the rule it decided first (only ever moved down)', () => {
+    setHealthRunRealMode(db, 'all_pugs');
+    const id = queuePug();
+    expect(lockScoringRule(db, id)).toBe('hr2');
+    db.prepare("UPDATE matches SET scoring_rule = 'std' WHERE id = ?").run(id);
+    setHealthRunRealMode(db, 'all_pugs');
+    expect(lockScoringRule(db, id)).toBe('std');
+  });
+
+  it('refusals: off, all_pugs, not a queue PUG, past setup, no such match; unpick always allowed before the lock', () => {
+    const id = queuePug();
+    expect(setHrPick(db, id, true, STAFF)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/is off/) });
+    setHealthRunRealMode(db, 'all_pugs');
+    expect(setHrPick(db, id, true, STAFF)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/Every PUG/) });
+    setHealthRunRealMode(db, 'selected');
+    expect(setHrPick(db, id, true, STAFF)).toMatchObject({ ok: true, changed: true });
+    expect(setHrPick(db, id, true, STAFF)).toMatchObject({ ok: true, changed: false });
+    setHealthRunRealMode(db, 'off');
+    expect(setHrPick(db, id, false, STAFF)).toMatchObject({ ok: true, picked: false, changed: true });
+    setHealthRunRealMode(db, 'selected');
+    const scrim = Number(db.prepare("INSERT INTO matches (season_id, state, campaign, kind) VALUES (1, 'configuring', 'x', 'scrim')").run().lastInsertRowid);
+    expect(setHrPick(db, scrim, true, STAFF)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/Only queue PUGs/) });
+    const live = Number(db.prepare("INSERT INTO matches (season_id, state, campaign, origin) VALUES (1, 'live', 'x', 'queue')").run().lastInsertRowid);
+    expect(setHrPick(db, live, true, STAFF)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/already sent/) });
+    expect(setHrPick(db, 999999, true, STAFF)).toMatchObject({ ok: false, status: 404 });
+  });
+
+  it('the board view says why the control is off', () => {
+    const base = { state: 'configuring', origin: 'queue', kind: 'pug', booking_id: null, hr_pick: 0, scoring_rule: 'std', score_mode_sent_at: null };
+    expect(hrPickView('selected', base)).toMatchObject({ eligible: true, canChange: true, why: null, rule: 'std', locked: false });
+    expect(hrPickView('selected', { ...base, hr_pick: 1 })).toMatchObject({ canChange: true, picked: true, rule: 'hr2' });
+    expect(hrPickView('off', base)).toMatchObject({ canChange: false, why: expect.stringMatching(/is off/) });
+    expect(hrPickView('off', { ...base, hr_pick: 1 })).toMatchObject({ canChange: true, rule: 'std' });
+    expect(hrPickView('all_pugs', base)).toMatchObject({ canChange: false, rule: 'hr2' });
+    expect(hrPickView('selected', { ...base, hr_pick: 1, scoring_rule: 'hr2', score_mode_sent_at: 'x' })).toMatchObject({ locked: true, canChange: false, rule: 'hr2' });
+    expect(hrPickView('selected', { ...base, origin: 'in_game' })).toMatchObject({ eligible: false, canChange: false });
   });
 });

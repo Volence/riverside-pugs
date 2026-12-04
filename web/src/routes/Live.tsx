@@ -19,6 +19,7 @@ import { LiveTheatre3D, useLive3dReady, useTheatreManifest } from '../replay/The
 import { deviceView, storeView, storedView, theatreGap, type TheatreView } from '../theatre';
 import { WinChart, fmtChance } from '../components/WinChart';
 import type { WinLine } from '../api';
+import { HealthRunNotice } from '../components/HealthRunNotice';
 
 /** Name lookup for the viewer's follow row and timeline rail, from the
  *  rosters this card already has. */
@@ -159,6 +160,7 @@ function LiveCard({ m, me, several }: { m: LiveMatch; me: string | null; several
           </>
         }
       />
+      {m.healthRun && <HealthRunNotice />}
       {m.winLine && <LiveOdds line={m.winLine} />}
       {m.spectate && <SpectatePanel spectate={m.spectate} />}
       {can3d && (

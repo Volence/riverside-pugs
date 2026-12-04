@@ -20,6 +20,7 @@ import { PracticeCard } from '../components/PracticeCard';
 import { NewsStrip } from '../components/NewsStrip';
 import { DuoPanel } from '../components/DuoPanel';
 import type { Session } from '../hooks/useLiveState';
+import { HealthRunNotice } from '../components/HealthRunNotice';
 
 /** Display only: the server's `sidegames_min_players` setting still decides
  *  when a side game actually opens. This just controls when the checkbox
@@ -319,6 +320,7 @@ function LiveBody(
             : 'Setting up server'}
         </p>
         <h2>{campaignName(match.campaign)}</h2>
+        {match.healthRun && <HealthRunNotice />}
         <div class="teams">
           {(['A', 'B'] as const).map((label) => {
             const roster = label === 'A' ? match.teamA : match.teamB;

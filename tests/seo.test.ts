@@ -68,6 +68,9 @@ describe('resolvePageMeta & injectPageMeta', () => {
     expect(real.canonicalPath).toBe('/scoring');
     setHealthRunRealMode(db, 'off');
     expect(resolvePageMeta(db, '/scoring', BASE).title).toBe('Health-run Scoring (in testing) | Riverside');
+    // Staff-picked matches only: still in testing.
+    setHealthRunRealMode(db, 'selected');
+    expect(resolvePageMeta(db, '/scoring', BASE).title).toBe('Health-run Scoring (in testing) | Riverside');
   });
 
   it('resolves published news posts as Article metadata and hides drafts as 404', () => {
