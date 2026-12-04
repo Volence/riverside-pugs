@@ -448,6 +448,9 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    the stored rule (only ever moved down). `matchmaker.ts` still writes a first rule at creation
    (`hr2` only for `all_pugs`); it is what the row says until the push. Change from before: the setting
    is read at the push, not at creation, so turning it off also covers a match still waiting for a box.
+   Confirmed by the owner's coordinator as the intended emergency stop: switching the setting to Off
+   after a pick (match, lobby or next-PUG pick) cancels health-run scoring for every match whose mode
+   was not sent yet. The pick stays stored and has no effect unless the setting goes back to Selected.
 4. The pick. Columns `matches.hr_pick INTEGER NOT NULL DEFAULT 0`, `hr_pick_by TEXT` (steamid),
    `hr_pick_at TEXT`, `score_mode_sent_at TEXT`. `POST /api/admin/live/:matchId/health-run {picked}`
    (`setHrPick`). Allowed while the match is `configuring` and `score_mode_sent_at` is null. Refused (409,
@@ -462,7 +465,8 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    secret and the ban push. So in the normal flow the window is the few seconds of rcon connect and the
    ban push, plus however long the match waits for a free server ("Waiting for a server"). Before the
    row exists the forming match is a lobby (Live board > Queue: lobbies, which staff can already
-   cancel). A "next pop is health-run" pick would have to live on the lobby; not built.
+   cancel). Because of that window, the lobby pick and the next-PUG pick below were added; the match
+   pick stays for a match waiting for a server.
 6. Where staff do it. Live board (`/admin/live`), on each match card: a line "Stock scoring" / "Health-run
    scoring (picked by NAME)" with "Pick for health-run" / "Unpick health-run" while it can change, the
    reason when the button is off, and "locked, sent to the server" after. Hidden for a stock match
@@ -485,7 +489,39 @@ Owner: a trial position so staff can pick single matches, and staff can also tur
    way for real", and the "This is a test" panel says so too), How to play (`all_pugs` only, so
    `selected` keeps the testing wording) and the tab title (`pageTitle.ts`, `all_pugs` only). The SEO
    title (`src/seo.ts`) drops "(in testing)" only on `all_pugs`.
-10. Rating: unchanged. `src/rating.ts` reads only `matches.winner` (rank order) and the roster, never a
+10. Lobby pick (`src/healthRunPicks.ts`, table `hr_lobby_picks`: lobby_id, picked_by, picked_at,
+    source 'staff' | 'next', next_at). On the Live board's Queue panel each pop in its ready check or
+    campaign vote has the same control: "Pick for health-run" / "Unpick health-run", with the reason
+    when off, "(picked by NAME)" or "(from Next PUG by NAME)". `POST /api/admin/lobbies/:lobbyId/health-run
+    {picked}`, staff, audited `health_run_lobby_pick` (target the lobby id, `{picked}`). Same refusals as
+    the match pick: a new pick only in `selected`, unpick always; a pop no longer running is 404 ("That
+    pop is no longer running..."). When the pop completes, the pick is copied onto the match
+    (`transferLobbyPick` inside the transaction that inserts the match: hr_pick 1, hr_pick_by, hr_pick_at)
+    and the row deleted, so the decision, the lock and everything after are unchanged. Every other end
+    of a pop (failed ready check, staff cancel, a player removed) goes through `dissolveLobby`, which
+    releases the pick: dropped, so a re-formed pop has none. At boot, picks for lobbies the restart did
+    not bring back are released the same way. Restored lobbies keep their id and their pick.
+11. Next-PUG pick: a one-shot, settings row `health_run_next_pick` = `{"by", "at"}`. Live board, in the
+    Health-run scoring panel: "Next PUG is health-run" / "Clear". `GET/POST /api/admin/health-run/next
+    {on}`, staff, audited `health_run_next` (`{on}`); setting it needs `selected`, clearing is always
+    allowed; the overview carries it as `healthRunNext`. The next queue-PUG lobby to FORM takes it
+    (`claimNextPick` in `maybeStartLobby`, right after the lobby is created): it becomes that lobby's pick
+    with source `next`, visible and unpickable on its row, audited `health_run_next_consume` (actor
+    `system`, `{setBy, setAt}`). While the setting is not `selected` a forming lobby does not take it; it
+    waits. If that lobby ends without a match (cancelled, failed ready check, player removed, lost in a
+    restart) the one-shot comes back with its original setter and time, unless a new one was set
+    meanwhile, audited `health_run_next_restore` (actor `system`). It is released before the requeued
+    players can re-form, so a re-formed pop takes it again. Unpicking a lobby that took it is a staff
+    decision and does not bring it back. Concurrency: the matchmaker is one Node process and every pick
+    function is synchronous on one SQLite connection, each in a transaction; `maybeStartLobby` forms
+    lobbies one at a time in a loop, so when two pops form together the first takes the one-shot and the
+    second sees none.
+12. Players see it during the pop (`lobbyRule`: `hr2` for `all_pugs`, or `selected` with a pick): the
+    Play page's ready check and campaign vote (`StateSnapshot.lobby.healthRun`) and the Discord pop card
+    (ready check and vote, edit of the existing card, `LobbyView.healthRun`) show the same line with the
+    /scoring link. A pick made after players readied shows at once (the route broadcasts a refresh, which
+    re-renders the page and the card).
+13. Rating: unchanged. `src/rating.ts` reads only `matches.winner` (rank order) and the roster, never a
     score or a margin, so a health-run match is rated like any other on the score it was played under.
     Score-margin stats stay behind `stockScored` as listed above.
 
