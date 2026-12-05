@@ -44,7 +44,7 @@ function ts(bytes: Uint8Array): Out {
 }
 
 function py(file: string): Out {
-  return JSON.parse(execFileSync('python3', ['-I', join(DIR, 'normalize_py.py'), TOOLS, file], { encoding: 'utf8', maxBuffer: 64 << 20 }));
+  return JSON.parse(execFileSync('python3', ['-I', '-B', join(DIR, 'normalize_py.py'), TOOLS, file], { encoding: 'utf8', maxBuffer: 64 << 20 }));
 }
 
 let cppBin = '';

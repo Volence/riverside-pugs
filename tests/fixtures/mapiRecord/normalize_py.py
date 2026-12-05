@@ -1,6 +1,6 @@
 """Print mapi-tools' decoding of a MAPIREC1 file in the normal form of src/mapiRecord.ts (normalizeMapiRecord).
 
-Usage: python3 -I normalize_py.py <mapi-tools dir> <file.mapirec>
+Usage: python3 -I -B normalize_py.py <mapi-tools dir> <file.mapirec>
 Prints {"ok": true, "record": {...}} or {"ok": false, "error": "..."} as JSON.
 Read-only: it imports mapi_tools.record and reads one file.
 """
