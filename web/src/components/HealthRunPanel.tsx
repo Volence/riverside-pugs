@@ -88,6 +88,11 @@ export function HealthRunPanel({ hr, names }: { hr: PublicHealthRun; names: { a:
  *  team "should" have won. */
 function ScoreBreakdown({ hr, names }: { hr: PublicHealthRun; names: { a: string; b: string } }) {
   const old = hr.maps.some((m) => m.halves.some((h) => h.stock !== undefined));
+  // Old-scoring totals only when every half sent one; a partial sum would mislead.
+  const halves = hr.maps.flatMap((m) => m.halves);
+  const oldTotals = halves.length > 0 && halves.every((h) => typeof h.stock === 'number')
+    ? halves.reduce((t, h) => ({ ...t, [h.team]: t[h.team] + (h.stock as number) }), { a: 0, b: 0 })
+    : null;
   return (
     <Panel>
       <h3>Score breakdown</h3>
@@ -98,6 +103,11 @@ function ScoreBreakdown({ hr, names }: { hr: PublicHealthRun; names: { a: string
         Totals: {names.a} {num(hr.totalA)} / {names.b} {num(hr.totalB)}.
         {!hr.complete && <span class="muted"> Some halves have no breakdown, so these totals are partial.</span>}
       </p>
+      {oldTotals && (
+        <p class="muted" data-testid="healthrun-old-totals">
+          Old scoring would have been {names.a} {num(oldTotals.a)} / {names.b} {num(oldTotals.b)}.
+        </p>
+      )}
       <div class="table-wrap">
         <table data-testid="healthrun-table">
           <thead>

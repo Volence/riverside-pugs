@@ -78,8 +78,25 @@ describe('HealthRunPanel for a match played under health-run scoring', () => {
     expect(screen.getByText('Score breakdown')).toBeTruthy();
     expect(screen.getByTestId('healthrun-totals').textContent).toBe('Totals: Team A 2,306 / Team B 1,975.');
     expect(screen.getAllByTestId('healthrun-old').map((e) => e.textContent)).toEqual(['Old scoring: 560']);
+    // One half has no old score, so no old totals line.
+    expect(screen.queryByTestId('healthrun-old-totals')).toBeNull();
     const text = document.body.textContent ?? '';
     expect(text).not.toMatch(/\(test\)|testing|decided this match|real score|rightful|hr1|hr2|shadow|\bstd\b|\u2014/i);
+  });
+});
+
+describe('HealthRunPanel: old scoring totals', () => {
+  it('adds up the old scoring per team when every half has it', () => {
+    const real: PublicHealthRun = {
+      ...hr, scoring: 'hr2',
+      maps: [{ ...hr.maps[0], halves: hr.maps[0].halves.map((h, i) => ({ ...h, stock: i === 0 ? 1560 : 425 })) }],
+    };
+    render(<HealthRunPanel hr={real} names={names} />);
+    const teams = real.maps[0].halves.map((h) => h.team);
+    const a = teams.reduce((t, team, i) => t + (team === 'a' ? (i === 0 ? 1560 : 425) : 0), 0);
+    const b = 1560 + 425 - a;
+    expect(screen.getByTestId('healthrun-old-totals').textContent)
+      .toBe(`Old scoring would have been Team A ${a.toLocaleString('en-US')} / Team B ${b.toLocaleString('en-US')}.`);
   });
 });
 
