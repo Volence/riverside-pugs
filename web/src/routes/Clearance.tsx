@@ -359,7 +359,8 @@ function Release({ file, setFile, idBase }: {
     <section class="clr-release" aria-labelledby={`${idBase}-rel`}>
       <h2 id={`${idBase}-rel`} class="clr-release__title">Material released</h2>
       <div class="clr-file">
-        <a class="clr-download" href={vaultApi.downloadUrl(file.code)}
+        {/* target="_top" keeps the site router from taking the click: it would render /api/... as a page (404). */}
+        <a class="clr-download" href={vaultApi.downloadUrl(file.code)} target="_top" download={file.filename}
           onClick={() => setFile((f) => ({ ...f, downloadedAt: new Date().toISOString(), revised: false }))}>
           {file.revised ? 'Download revised file' : `Download ${file.filename}`}
         </a>
