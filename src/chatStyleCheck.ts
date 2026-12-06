@@ -1,0 +1,109 @@
+import type { DB } from './db.js';
+import { getSetting } from './settings.js';
+import { publishAdminEvent } from './adminFeed.js';
+import { resolveAlias } from './aliases.js';
+import { getPlayer } from './players.js';
+import { allTypedLines, rankFor, sharedWords, styleCounts, styleSpace, type StyleCounts } from './chatStyle.js';
+import { activeBanAt, isNewAccount } from './fingerprintSigns.js';
+import { isFingerprintDismissed, openPeople, personOf, steamMembersOf } from './evaderPeople.js';
+
+/**
+ * The chat style check, run once per ended match beside the press
+ * fingerprint (the end-of-match sweep, src/server.ts). Model and the numbers
+ * behind these limits: src/chatStyle.ts.
+ *
+ * For each new player in the match with CHAT_STYLE_MIN_LINES typed lines on
+ * record: rank every account with CHAT_STYLE_FIELD_LINES lines by chat style.
+ * A member of an open person in the top CHAT_STYLE_TOP is a chat style match:
+ * a mod channel post, nothing done to the account. It pings when the same
+ * account already has a press fingerprint alert for the same person, since
+ * the two signals are independent (TRUTH's alts pressed like shove but typed
+ * like TRUTH). Alert only, by design: a style match is "types like", and an
+ * honest account lands one in about 1 in 20.
+ *
+ * Each (account, person) fires once. "Not them" on the Known evaders card
+ * (fingerprint_dismissals) silences the pair for this check too.
+ */
+
+/** Typed lines a new account needs before it is checked. Measured at 36. */
+export const CHAT_STYLE_MIN_LINES = 30;
+/** Typed lines an account needs to be in the field it is ranked against. */
+export const CHAT_STYLE_FIELD_LINES = 30;
+/** A person's member this high in the ranking is a match. */
+export const CHAT_STYLE_TOP = 3;
+
+export type ChatStyleMode = 'off' | 'alert';
+
+export function chatStyleMode(db: DB): ChatStyleMode {
+  return getSetting(db, 'evader_chat_style') === 'alert' ? 'alert' : 'off';
+}
+
+/** The players of this match the check looks at: as the fingerprint's
+ *  candidatesOf (no member of any person, no ban or hold, new), read from the
+ *  roster since a quiet survivor has chat but maybe no infected presses. */
+function candidates(db: DB, matchId: number, at: Date): string[] {
+  const ids = (db.prepare('SELECT DISTINCT player_id FROM match_players WHERE match_id = ? ORDER BY player_id').all(matchId) as { player_id: string }[])
+    .map((r) => r.player_id);
+  return ids.filter((id) =>
+    !personOf(db, 'steam', id) && !personOf(db, 'steam', resolveAlias(db, id))
+    && !activeBanAt(db, id, at) && isNewAccount(db, id, at));
+}
+
+export interface ChatStyleOutcome {
+  matchId: number; steamid: string; personId: number; rank: number; member: string; alsoFingerprint: boolean;
+}
+
+export function checkMatchChatStyle(db: DB, matchId: number, now = new Date()): ChatStyleOutcome[] {
+  if (chatStyleMode(db) === 'off') return [];
+  const people = openPeople(db).map((p) => ({ id: p.id, label: p.label, members: new Set(steamMembersOf(db, p.id).map((m) => resolveAlias(db, m))) }));
+  if (people.length === 0) return [];
+  const cands = candidates(db, matchId, now).map((id) => resolveAlias(db, id));
+  if (cands.length === 0) return [];
+  const lines = allTypedLines(db);
+  const checked = cands.filter((id) => (lines.get(id)?.length ?? 0) >= CHAT_STYLE_MIN_LINES);
+  if (checked.length === 0) return [];
+
+  const counts = new Map<string, StyleCounts>();
+  for (const [id, ls] of lines) if (ls.length >= CHAT_STYLE_FIELD_LINES || checked.includes(id)) counts.set(id, styleCounts(ls));
+  const space = styleSpace(counts);
+  const out: ChatStyleOutcome[] = [];
+  for (const steamid of checked) {
+    const ranked = rankFor(space, steamid);
+    const top = ranked.slice(0, CHAT_STYLE_TOP);
+    for (const person of people) {
+      const at = top.findIndex((r) => person.members.has(r.id));
+      if (at < 0) continue;
+      if (isFingerprintDismissed(db, steamid, person.id)) continue;
+      const done = db.prepare('SELECT 1 FROM chat_style_alerts WHERE steamid = ? AND person_id = ?').get(steamid, person.id);
+      if (done) continue;
+      const member = top[at].id;
+      const shared = sharedWords(space, steamid, member);
+      const alsoFingerprint = db.prepare('SELECT 1 FROM fingerprint_alerts WHERE steamid = ? AND person_id = ? LIMIT 1')
+        .get(steamid, person.id) !== undefined;
+      const n = lines.get(steamid)!.length;
+      db.prepare(
+        `INSERT OR IGNORE INTO chat_style_alerts (steamid, person_id, rank, score, member, lines, field, shared_json, match_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(steamid, person.id, at + 1, top[at].score, member, n, ranked.length, JSON.stringify(shared), matchId, now.toISOString());
+      publishAdminEvent({
+        kind: 'chat_style_match', steamid, matchId, personId: person.id, personLabel: person.label,
+        rank: at + 1, field: ranked.length, member, memberName: getPlayer(db, member)?.name ?? member,
+        lines: n, shared, alsoFingerprint,
+        nearest: ranked.slice(0, 5).map((r) => ({ steamid: r.id, evader: people.some((p) => p.members.has(r.id)) })),
+      });
+      out.push({ matchId, steamid, personId: person.id, rank: at + 1, member, alsoFingerprint });
+    }
+  }
+  return out;
+}
+
+/** The sweep's entry point: a failure is logged with the match id and never
+ *  reaches the sweep. */
+export function runChatStyleCheck(db: DB, matchId: number, now = new Date()): ChatStyleOutcome[] {
+  try {
+    return checkMatchChatStyle(db, matchId, now);
+  } catch (err) {
+    console.error(`[chatstyle] chat style check failed for match ${matchId}:`, err);
+    return [];
+  }
+}

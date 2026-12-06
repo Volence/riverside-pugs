@@ -41,6 +41,7 @@ export const FEED_DESTINATION: Record<AdminEvent['kind'], 'mod' | 'admin'> = {
   alt: 'mod',
   ip_match: 'mod',
   fingerprint_match: 'mod',
+  chat_style_match: 'mod',
 };
 
 /** Audit actions that are moderation. Anything not listed is the admin log. */

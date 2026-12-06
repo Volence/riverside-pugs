@@ -1723,6 +1723,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // The evader fingerprint check at each match end (src/fingerprintCheck.ts):
   // off, alert (posts only) or full (posts and alt holds). Ships off.
   evader_fingerprint: 'off',
+  evader_chat_style: 'off',
   require_discord_to_queue: '1',
   // Pressing Ready needs that account to be in a voice channel on the guild.
   require_voice_to_ready: '1',

@@ -140,6 +140,15 @@ export type AdminEvent =
     medians: { cls: string; candidate: number | null; person: number | null }[];
     connections: { country: string | null; asOrg: string | null; vpn: boolean }[];
   }
+  // A new account's typed chat ranks a known evader's account among its
+  // nearest (src/chatStyleCheck.ts). Alert only; pings when the account
+  // already has a press fingerprint alert for the same person. Once per
+  // account and person. "Types like", never proof, and every post says so.
+  | {
+    kind: 'chat_style_match'; steamid: string; matchId: number; personId: number; personLabel: string;
+    rank: number; field: number; member: string; memberName: string; lines: number; shared: string[];
+    alsoFingerprint: boolean; nearest: { steamid: string; evader: boolean }[];
+  }
   /** A ban appeal was filed, or denied at once for a slur. Quiet appeals
    *  (by staff, or from a restricted ticket) never publish this. */
   | { kind: 'appeal'; appealId: number; what: 'filed' | 'auto_denied'; name: string; slurs: string[] };
@@ -171,6 +180,7 @@ export const FEED_SETTING: Record<AdminEvent['kind'], string> = {
   alt: 'admin_feed_problems',
   ip_match: 'admin_feed_problems',
   fingerprint_match: 'admin_feed_problems',
+  chat_style_match: 'admin_feed_problems',
   appeal: 'admin_feed_reports',
 };
 

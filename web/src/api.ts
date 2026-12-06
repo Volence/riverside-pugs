@@ -2457,6 +2457,11 @@ export interface KnownEvader {
     /** Staff said "Not them". Optional for an older server. */
     dismissed?: boolean;
   }[];
+  /** Chat style matches. Optional for an older server. */
+  chatAlerts?: {
+    steamid: string; name: string; rank: number; field: number; member: string; memberName: string; lines: number;
+    shared: string[]; matchId: number | null; createdAt: string; banned: boolean; dismissed: boolean;
+  }[];
 }
 
 /** One watched connection. The address itself is never stored or shown. */

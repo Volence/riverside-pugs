@@ -437,6 +437,25 @@ export class AdminFeedPoster {
           ping: e.level !== 'alert',
         };
       }
+      case 'chat_style_match': {
+        const desk = `${this.deps.publicUrl}/admin/people/alts`;
+        const clipTo = (v: string, n: number) => (v.length > n ? `${v.slice(0, n - 3)}...` : v);
+        const label = `**${escapeName(clipTo(e.personLabel, 40))}**`;
+        const head = e.alsoFingerprint ? '**Chat style match, press fingerprint too:**' : 'Chat style match:';
+        const words = e.shared.length
+          ? ` Shared words: ${e.shared.map((w) => `\`${w.replace(/`/g, "'")}\``).join(' ')}.`
+          : '';
+        const nearest = e.nearest.map((n) => `${this.name(n.steamid)}${n.evader ? ' (evader)' : ''}`).join(', ');
+        return {
+          text: clipTo(`${head} ${this.name(e.steamid)} types like known evader ${label}: their account `
+            + `${this.name(e.member)} is #${e.rank} nearest of ${e.field} by chat style, from ${e.lines} typed lines `
+            + `(match [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})).${words} Nearest: ${nearest}. `
+            + 'Nothing was done to the account. Chat style alone is not proof: read the chat. '
+            + `[File](${this.file(e.steamid)}) · [Alts](${desk})`, 3900),
+          color: COLOR.problem,
+          ping: e.alsoFingerprint,
+        };
+      }
       case 'rename_digest': {
         // One embed for the day. Discord caps a description at 4096
         // characters, so the lines stop short of that and the rest are

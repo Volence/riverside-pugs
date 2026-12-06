@@ -35,6 +35,7 @@ export function StaffGuide() {
           <li><a href="#ranking">Analyzer ranking</a></li>
           <li><a href="#steam">Steam</a></li>
           <li><a href="#fingerprint">Fingerprint alerts</a></li>
+          <li><a href="#chatstyle">Chat style alerts</a></li>
           <li><a href="#drops">Connect drops</a></li>
           <li><a href="#slurs">Slurs</a></li>
           <li><a href="#appeals">Appeals</a></li>
@@ -337,6 +338,26 @@ export function StaffGuide() {
               <dd key={`${s}-d`}>{SIGN_HELP[s]}</dd>,
             ])}
           </dl>
+        </Panel>
+
+        <Panel id="chatstyle">
+          <h3>Chat style alerts</h3>
+          <p>
+            The site also compares how new accounts type: their words and slang, spelling, capitals and punctuation.
+            At the end of every match, each new account with 30 or more typed chat lines is ranked against every
+            account with 30 or more lines. If one of a known evader's accounts is among the 3 closest, it posts
+            <strong> Chat style match</strong> to the mod channel with the words they share. Nothing is done to the
+            account.
+          </p>
+          <p>
+            It pings the mod role only when the press fingerprint matched the same evader too. The two are separate:
+            TRUTH's accounts pressed buttons like shove but typed like TRUTH.
+          </p>
+          <p>
+            <strong>Chat style alone is not proof.</strong> About 1 honest new account in 20 lands a known evader in
+            its 3 closest. Read the chat yourself before you decide anything. <strong>Not them</strong> on the alert
+            silences that account for both checks.
+          </p>
         </Panel>
 
         <Panel id="drops">
