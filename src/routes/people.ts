@@ -324,7 +324,7 @@ export async function peopleRoutes(app: FastifyInstance, opts: PeopleRouteOpts):
     const alerted = db.prepare('SELECT 1 FROM fingerprint_alerts WHERE steamid = ? AND person_id = ? LIMIT 1').get(steamid, personId)
       ?? db.prepare('SELECT 1 FROM chat_style_alerts WHERE steamid = ? AND person_id = ? LIMIT 1').get(steamid, personId);
     if (!alerted || !canOpenFile(db, viewer, steamid)) {
-      return reply.code(404).send({ error: 'no fingerprint alert for that account and person' });
+      return reply.code(404).send({ error: 'no fingerprint or chat style alert for that account and person' });
     }
     if (dismissFingerprint(db, steamid, personId, me)) {
       logAdmin(db, me, 'evader_dismiss', steamid, { personId, label: person.label });

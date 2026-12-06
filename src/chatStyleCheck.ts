@@ -44,9 +44,29 @@ export function chatStyleMode(db: DB): ChatStyleMode {
 function candidates(db: DB, matchId: number, at: Date): string[] {
   const ids = (db.prepare('SELECT DISTINCT player_id FROM match_players WHERE match_id = ? ORDER BY player_id').all(matchId) as { player_id: string }[])
     .map((r) => r.player_id);
+  // Every account folded into the same canonical one, both directions: a
+  // canonical account whose alias is the recorded member is that person too.
+  const family = (id: string): string[] => {
+    const canon = resolveAlias(db, id);
+    const aliases = (db.prepare('SELECT steamid FROM player_aliases WHERE canonical_id = ?').all(canon) as { steamid: string }[]).map((r) => r.steamid);
+    return [id, canon, ...aliases];
+  };
   return ids.filter((id) =>
-    !personOf(db, 'steam', id) && !personOf(db, 'steam', resolveAlias(db, id))
+    !family(id).some((f) => personOf(db, 'steam', f))
     && !activeBanAt(db, id, at) && isNewAccount(db, id, at));
+}
+
+/** n-gram counts per account, kept between checks while its line count is
+ *  unchanged: counting is most of a check's ~1 s, and most accounts have not
+ *  typed since the last one. In memory only, rebuilt after a restart. */
+const countCache = new Map<string, { n: number; counts: StyleCounts }>();
+
+function cachedCounts(id: string, lines: readonly string[]): StyleCounts {
+  const hit = countCache.get(id);
+  if (hit && hit.n === lines.length) return hit.counts;
+  const counts = styleCounts(lines);
+  countCache.set(id, { n: lines.length, counts });
+  return counts;
 }
 
 export interface ChatStyleOutcome {
@@ -64,7 +84,7 @@ export function checkMatchChatStyle(db: DB, matchId: number, now = new Date()): 
   if (checked.length === 0) return [];
 
   const counts = new Map<string, StyleCounts>();
-  for (const [id, ls] of lines) if (ls.length >= CHAT_STYLE_FIELD_LINES || checked.includes(id)) counts.set(id, styleCounts(ls));
+  for (const [id, ls] of lines) if (ls.length >= CHAT_STYLE_FIELD_LINES || checked.includes(id)) counts.set(id, cachedCounts(id, ls));
   const space = styleSpace(counts);
   const out: ChatStyleOutcome[] = [];
   for (const steamid of checked) {

@@ -140,6 +140,14 @@ describe('checkMatchChatStyle', () => {
     expect(checkMatchChatStyle(db, 900, NOW)).toEqual([]);
   });
 
+  it('skips a canonical account whose alias is already a member of a person', () => {
+    const alias = '76561198000000077';
+    db.prepare("INSERT INTO player_aliases (steamid, canonical_id, created_at, created_by) VALUES (?, ?, '2026-12-01', ?)").run(alias, CAND, STAFF);
+    const other = createPerson(db, 'other', '', STAFF);
+    addMember(db, other, 'steam', alias, STAFF, 'seed');
+    expect(checkMatchChatStyle(db, 900, NOW)).toEqual([]);
+  });
+
   it('never throws into the sweep', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     db.exec('DROP TABLE chat_style_alerts');
