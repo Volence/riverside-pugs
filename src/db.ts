@@ -1985,6 +1985,9 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   scrim_night_day: 'off',
   scrim_night_start_utc: '21:00',
   scrim_night_hours: '4',
+  // Saferoom Nights (src/saferoom): the empty-game timeout and the open-game cap.
+  saferoom_empty_minutes: '15',
+  saferoom_max_games: '4',
 };
 
 /** Patch triage backfill (sub-project 1 of the balance catalogue roadmap).

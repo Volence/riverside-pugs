@@ -377,6 +377,33 @@ describe('booking games and booked boxes (plan 4b final review)', () => {
     expect(db.prepare('SELECT status FROM servers WHERE id = ?').get(serverId)).toEqual({ status: 'live' });
   });
 
+  it('abortMatch on a Saferoom game: aborted, the box stays with the game, the plugin told, nobody requeued', async () => {
+    const db = openDb(':memory:');
+    db.prepare("INSERT INTO players (steamid, name, status) VALUES (?, 'admin', 'active')").run(ADMIN);
+    const serverId = addServer(db, { name: 's', host: '10.0.0.1', port: 27015, rconPort: 27015, rconPassword: 'x' });
+    markLive(db, serverId);
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES (?, 'pw')").run(ADMIN).lastInsertRowid);
+    const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, serverId).lastInsertRowid);
+    const mid = Number(db.prepare(
+      "INSERT INTO matches (season_id, state, campaign, server_id, token, origin, kind, visibility, saferoom_night_id, saferoom_game_id) VALUES (1, 'live', 'no_mercy', ?, 'tok-s', 'in_game', 'scrim', 'public', ?, ?)",
+    ).run(serverId, night, game).lastInsertRowid);
+    db.prepare("INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, 'a')").run(mid, IDS[0]);
+    const cleaned: unknown[] = [];
+    const releaser = new ServerReleaser(db, async (...a) => { cleaned.push(a); });
+    const r = abortMatch(db, releaser, mid, [], undefined, { quitters: [IDS[0]], gg: null });
+    expect(r).toEqual({ ok: true, saferoomContinues: true });
+    await releaser.settled();
+    expect(db.prepare('SELECT state, abort_cause FROM matches WHERE id = ?').get(mid)).toEqual({ state: 'aborted', abort_cause: 'admin' });
+    // The releaser refused the Saferoom box and only told the plugin.
+    expect(cleaned).toHaveLength(1);
+    expect(JSON.stringify(cleaned[0])).toContain('tok-s');
+    expect(JSON.stringify(cleaned[0])).toContain('"abortOnly":true');
+    expect(db.prepare('SELECT ended_at FROM saferoom_games WHERE id = ?').get(game)).toEqual({ ended_at: null });
+    // A Saferoom game never records an abandon.
+    expect(db.prepare('SELECT COUNT(*) AS n FROM match_abandons').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT requeued FROM match_abort_notices WHERE match_id = ?').all(mid)).toEqual([{ requeued: 0 }]);
+  });
+
   it('Set idle on a box a booking holds is refused, and changes nothing', async () => {
     const serverId = addServer(db, { name: 's1', host: '1.2.3.4', port: 27015, rconPort: 27015, rconPassword: 'x', status: 'live' });
     holdForBooking(db, serverId);
@@ -584,5 +611,21 @@ describe('admin abort: abandoned by (staff charge the leavers)', () => {
     db.prepare("INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, 'b')").run(booked, QUIT);
     expect((await abort(booked, { abandonedBy: [QUIT] })).statusCode).toBe(409);
     expect(db.prepare('SELECT COUNT(*) AS n FROM bans').get()).toEqual({ n: 0 });
+  });
+
+  it('refuses any leaver on a Saferoom game, and a plain abort says the game carries on', async () => {
+    const serverId = addServer(db, { name: 's8', host: '1.2.3.8', port: 27015, rconPort: 27015, rconPassword: 'x', status: 'live' });
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES (?, 'pw')").run(ADMIN).lastInsertRowid);
+    const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, serverId).lastInsertRowid);
+    const sr = Number(db.prepare(
+      "INSERT INTO matches (season_id, state, campaign, server_id, token, origin, kind, visibility, saferoom_night_id, saferoom_game_id) VALUES (1, 'live', 'dead_air', ?, 'tok-s', 'in_game', 'scrim', 'public', ?, ?)",
+    ).run(serverId, night, game).lastInsertRowid);
+    db.prepare("INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, 'b')").run(sr, QUIT);
+    expect((await abort(sr, { abandonedBy: [QUIT] })).statusCode).toBe(409);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM bans').get()).toEqual({ n: 0 });
+    const res = await abort(sr, {});
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true, message: expect.stringContaining('Saferoom game carries on') });
+    expect(actions().at(-1)!.detail).toMatchObject({ saferoom: true });
   });
 });

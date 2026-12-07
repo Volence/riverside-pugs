@@ -194,6 +194,9 @@ import { BookingVoice } from './bookings/voice.js';
 import { Notifier } from './notify/notify.js';
 import { bookingRoutes } from './routes/bookings.js';
 import { adminBookingRoutes } from './routes/adminBookings.js';
+import { adminSaferoomRoutes } from './routes/adminSaferoom.js';
+import { SaferoomRunner } from './saferoom/runner.js';
+import { SaferoomVoice } from './saferoom/voice.js';
 import { adminEventRoutes } from './routes/adminEvents.js';
 import { adminRulesetRoutes } from './routes/adminRulesets.js';
 import { ScrimBoard, TICK_MS as SCRIM_TICK_MS } from './scrims/board.js';
@@ -2400,6 +2403,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     clearInterval(practiceTick);
     practiceLeases.stop();
     clearInterval(bookingTick);
+    saferoomRunner.stop();
     clearInterval(scrimTick);
     clearInterval(eventTick);
     clearInterval(presenceSweep);
@@ -2635,6 +2639,25 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   bookingTick.unref();
   await app.register(bookingRoutes, { db: deps.db, runner: bookingRunner, notifier, publicUrl: deps.config.publicUrl });
   await app.register(adminBookingRoutes, { db: deps.db, runner: bookingRunner });
+  // Saferoom Nights: admin-run casual games on pool boxes. Its own runner,
+  // built like the booking runner: the release passes `saferoom: true`, the
+  // only release the releaser lets through on a Saferoom-held box.
+  const saferoomRunner = new SaferoomRunner({
+    db: deps.db,
+    rcon: deps.bookingRcon ?? realServerRcon,
+    release: (serverId) => new Promise<boolean>((resolve) => {
+      releaser.release(serverId, { restart: true, forceRestart: true, saferoom: true }, resolve);
+    }),
+    restart: (server) => restarter.restart(server),
+    freed: () => holdFreed(),
+    voice: new SaferoomVoice({ db: deps.db, voice: () => bot?.transport?.voice ?? null }),
+    logPublicAddress: deps.config.logPublicAddress,
+    unregisterToken: (token) => logListener?.unregister(token),
+  });
+  saferoomRunner.start();
+  // A waiting game gets a look at a box the moment one frees, not at the next tick.
+  releaser.onFreed(() => { void saferoomRunner.tick().catch(() => {}); });
+  await app.register(adminSaferoomRoutes, { db: deps.db, runner: saferoomRunner });
 
   // Tournaments plan T3a: the match room clock. Overdue deadlines from
   // before this start get their full length again (Ruling 16), then every

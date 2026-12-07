@@ -468,17 +468,19 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     if (quitters.length === 0) {
       const r = abortMatch(db, releaser, id, leaveOut, opts.abortBookingGame);
       if (!r.ok) return reply.code(r.status).send({ error: r.error });
-      logAdmin(db, adminId, 'abort_match', id, { leftOut: leaveOut, booking: r.bookingContinues === true });
+      logAdmin(db, adminId, 'abort_match', id, { leftOut: leaveOut, booking: r.bookingContinues === true, ...(r.saferoomContinues ? { saferoom: true } : {}) });
       broadcast('refresh');
       if (r.bookingContinues) return { ok: true, message: 'This was a booking game: it is aborted and the booking continues on its server.' };
+      if (r.saferoomContinues) return { ok: true, message: 'This was a Saferoom game match: it is aborted and the Saferoom game carries on on its server.' };
       return { ok: true };
     }
 
-    const m = db.prepare('SELECT state, server_id, booking_id, token, kind FROM matches WHERE id = ?').get(id) as
-      | { state: string; server_id: number | null; booking_id: number | null; token: string | null; kind: string } | undefined;
+    const m = db.prepare('SELECT state, server_id, booking_id, saferoom_game_id, token, kind FROM matches WHERE id = ?').get(id) as
+      | { state: string; server_id: number | null; booking_id: number | null; saferoom_game_id: number | null; token: string | null; kind: string } | undefined;
     if (!m) return reply.code(404).send({ error: 'no such match' });
     if (m.state !== 'configuring' && m.state !== 'live') return reply.code(409).send({ error: `match is ${m.state}` });
     if (m.booking_id !== null) return reply.code(409).send({ error: 'a booked game is never ended as an abandon; abort it without ticking anyone' });
+    if (m.saferoom_game_id !== null) return reply.code(409).send({ error: 'a Saferoom game is never ended as an abandon; abort it without ticking anyone' });
     const nameOf = (sid: string) => (db.prepare('SELECT COALESCE(p.name, mp.player_id) AS name FROM match_players mp LEFT JOIN players p ON p.steamid = mp.player_id WHERE mp.match_id = ? AND mp.player_id = ?')
       .get(id, sid) as { name: string } | undefined)?.name;
     const stranger = quitters.find((q) => nameOf(q) === undefined);
