@@ -3011,6 +3011,9 @@ export function openDb(path: string): DB {
   // unrated) names its night and game. NULL on every other match.
   ensureColumn(db, 'matches', 'saferoom_night_id', 'INTEGER');
   ensureColumn(db, 'matches', 'saferoom_game_id', 'INTEGER');
+  // Saferoom Nights: stamped when the runner starts ending a game (before the
+  // abort), so a go-live during the teardown is not adopted as a new match.
+  ensureColumn(db, 'saferoom_games', 'ending_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

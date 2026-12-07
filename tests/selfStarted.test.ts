@@ -6,7 +6,7 @@ import type { LogEvent } from '../src/logParse.js';
 import { subscribeAdminEvents } from '../src/adminFeed.js';
 import { addAlias, canonicalise } from '../src/aliases.js';
 import { banPlayer } from '../src/admin/players.js';
-import { endGame, holdBox, markReady, openGames, startNight } from '../src/saferoom/store.js';
+import { endGame, holdBox, markEnding, markReady, openGames, startNight } from '../src/saferoom/store.js';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const MAP = 'l4d_vs_hospital01_apartment';
@@ -646,6 +646,17 @@ describe('SelfStartedMatches: a Saferoom box', () => {
     await vi.waitFor(() => expect(setIds.length).toBe(1));
     expect(db.prepare('SELECT kind, saferoom_game_id FROM matches').get()).toEqual({ kind: 'pug', saferoom_game_id: null });
     expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'live' });
+  });
+
+  it('adopts nothing while the runner is ending the game (ending_at set, ended_at not yet)', () => {
+    const { gameId } = saferoomGame(true);
+    markEnding(db, gameId, new Date());
+    go();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches').get()).toEqual({ n: 0 });
+    expect(setIds).toEqual([]);
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'idle' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/Saferoom server whose game is still being set up or is ending/);
   });
 
   it('adopts nothing while the game is still setting the box up, and tells the admins', () => {

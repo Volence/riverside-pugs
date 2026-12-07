@@ -498,8 +498,8 @@ export class RealOrchestrator implements Orchestrator {
 
   async finishMatch(matchId: number): Promise<FinishOutcome> {
     const match = this.db
-      .prepare('SELECT id, state, campaign, server_id, token, booking_id FROM matches WHERE id = ?')
-      .get(matchId) as (MatchRow & { booking_id: number | null }) | undefined;
+      .prepare('SELECT id, state, campaign, server_id, token, booking_id, saferoom_game_id FROM matches WHERE id = ?')
+      .get(matchId) as (MatchRow & { booking_id: number | null; saferoom_game_id: number | null }) | undefined;
     if (!match || match.state !== 'live' || match.server_id === null || match.token === null) return 'skipped';
     const server = getServer(this.db, match.server_id);
     if (!server) return 'skipped';
@@ -605,8 +605,11 @@ export class RealOrchestrator implements Orchestrator {
       // restart: the match is over, the plugin has already kicked everyone
       // with the result, and the demo and replay scans above have run. A box
       // set to restart cycles here, before it can be claimed again.
+      // A Saferoom game's box: the releaser refuses it (the game keeps its box).
       this.releaser.release(match.server_id, { restart: true });
-      if (dump) {
+      // A Saferoom game is public but not a PUG: no line in the PUG feed,
+      // as for its start (src/selfStarted.ts). Its match page stays public.
+      if (dump && match.saferoom_game_id === null) {
         const winnerText = dump.winner === 'draw' ? 'Draw' : dump.winner === 'a' ? 'Team A wins' : 'Team B wins';
         this.notify(`🏁 Match #${matchId} final: Team A ${dump.totalA}, Team B ${dump.totalB}. ${winnerText}!`);
       }

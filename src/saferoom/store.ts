@@ -47,6 +47,7 @@ export interface GameRow {
   first_side: Side;
   campaigns_played: number;
   empty_since: string | null;
+  ending_at: string | null;
 }
 
 export interface PersonRow {
@@ -235,9 +236,21 @@ export function markReady(db: DB, gameId: number, now: Date): void {
   db.prepare('UPDATE saferoom_games SET ready_at = ? WHERE id = ?').run(now.toISOString(), gameId);
 }
 
-/** The open game holding this box, once it is ready (set up by the runner). */
+/** The runner has started ending this game (before it aborts a live match):
+ *  from here on a go-live on its box is not the game's (saferoomGameOnServer).
+ *  The reason is kept so a site restart mid-teardown can finish it. */
+export function markEnding(
+  db: DB, gameId: number, now: Date, reason: 'staff' | 'empty' | 'night' | 'lost' = 'staff',
+): void {
+  db.prepare('UPDATE saferoom_games SET ending_at = ?, end_reason = ? WHERE id = ? AND ending_at IS NULL AND ended_at IS NULL')
+    .run(now.toISOString(), reason, gameId);
+}
+
+/** The open game holding this box, once it is ready (set up by the runner)
+ *  and not being ended. */
 export function saferoomGameOnServer(db: DB, serverId: number): GameRow | null {
   return (db.prepare(
-    'SELECT * FROM saferoom_games WHERE server_id = ? AND ended_at IS NULL AND ready_at IS NOT NULL ORDER BY id DESC LIMIT 1',
+    `SELECT * FROM saferoom_games
+     WHERE server_id = ? AND ended_at IS NULL AND ending_at IS NULL AND ready_at IS NOT NULL ORDER BY id DESC LIMIT 1`,
   ).get(serverId) as GameRow | undefined) ?? null;
 }

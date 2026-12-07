@@ -27,11 +27,13 @@ const PENDING_TTL_MS = 60_000;
  *  accounts, which is what `addLateJoiner` and `reportOverfull` exist for. */
 const TEAM_SIZE = QUEUE_SIZE / 2;
 
-/** How long after a Saferoom game ends its box still refuses a go-live. A game
- *  ends with the box being force-restarted (release, then ended_at), and the
- *  restart's own startup wait is about 25 s (serverSetup STARTUP_POLLS x
- *  STARTUP_POLL_MS + STARTUP_GRACE_MS). Until it has run, a go-live there is
- *  the night's players, not a PUG. Unmeasured margin: a few times that wait. */
+/** How long after a Saferoom game ends its box still refuses a go-live. The
+ *  runner ends a game in this order: abort, kick, CLEAR_LINES, release (which
+ *  resolves once the forced restart has completed, or the box is reported
+ *  offline), then ended_at. So by ended_at the box has normally restarted
+ *  already; the hold covered the restart. This is only a cheap guard for a
+ *  go-live just after it (a late plugin line, a restart that never ran), which
+ *  is the night's players, not a PUG. Unmeasured margin. */
 const SAFEROOM_ENDED_GRACE_MS = 120_000;
 
 export interface SelfStartedDeps {
@@ -374,13 +376,17 @@ export class SelfStartedMatches {
         // being set up, or ending) is nobody's to play a PUG on: adopting
         // would make a public, rated match on a box the booking keeps.
         if (hold?.kind === 'booking') return null;
-        // The same for a Saferoom game still setting its box up.
+        // The same for a Saferoom game still setting its box up, or being
+        // ended (ending_at set: saferoomGameOnServer no longer returns it).
         if (hold?.kind === 'saferoom') {
-          refusal = 'on a Saferoom server whose game is still being set up';
+          refusal = 'on a Saferoom server whose game is still being set up or is ending';
           return null;
         }
-        // A Saferoom game's hold drops when it ends, while its box may still
-        // be restarting with the night's players on it: not a PUG either.
+        // A Saferoom game's hold drops when it ends. The runner releases the
+        // box (the forced restart completes) and only then writes ended_at, so
+        // the hold covers the restart itself; this window is a cheap guard
+        // for a go-live just after (a slow plugin line, a restart that was
+        // skipped), which is still the night's players, not a PUG.
         if (!booking && !saferoom && !hold && saferoomEndedRecently(db, serverId)) {
           refusal = 'on a Saferoom server whose game has just ended';
           return null;

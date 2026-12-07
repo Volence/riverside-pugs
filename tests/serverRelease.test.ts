@@ -213,6 +213,28 @@ describe('ServerReleaser', () => {
     await releaser.settled();
     expect(cleaned).toHaveLength(1);
   });
+
+  it('refuses to release a box a Saferoom game holds unless the Saferoom runner asks', async () => {
+    const db = openDb(':memory:');
+    const id = seedServer(db);
+    const cleaned: string[] = [];
+    const releaser = new ServerReleaser(db, async (s) => { cleaned.push(s.name); });
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES ('76561199000000001', 'pw')").run().lastInsertRowid);
+    db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, id);
+
+    const settled: boolean[] = [];
+    // A Saferoom match completing on the box, a reaper, a staff abort: all refused.
+    releaser.release(id, { restart: true, teardown: true }, (back) => settled.push(back));
+    releaser.release(id, { restart: true, forceRestart: true, booking: true }, (back) => settled.push(back));
+    await releaser.settled();
+    expect(cleaned).toEqual([]);
+    expect(settled).toEqual([false, false]);
+
+    releaser.release(id, { restart: true, forceRestart: true, saferoom: true }, (back) => settled.push(back));
+    await releaser.settled();
+    expect(cleaned).toEqual(['test']);
+    expect(settled).toEqual([false, false, true]);
+  });
 });
 
 describe('ServerReleaser and a gone box', () => {

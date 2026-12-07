@@ -27,6 +27,11 @@ export interface ReleaseOpts {
    *  played inside a booking ends with the block still running, and nothing
    *  but the booking's own end may restart that box. */
   booking?: boolean;
+  /** The Saferoom runner releasing its own box when a game ends. Every other
+   *  caller is refused on a box a Saferoom game holds, as for a booking: a
+   *  match played there ends with the game still running (its password,
+   *  Saferoom mode and sides would be wiped by the cleanup and the restart). */
+  saferoom?: boolean;
   /** The booking runner giving back a box that went down under a booking
    *  (servers.gone_since set) once it answers again (plan 5 ruling 4). Every
    *  other caller, a booking's own end included, is refused on a gone box:
@@ -156,8 +161,14 @@ export class ServerReleaser {
   ): void {
     const server = getServer(this.db, serverId);
     if (!server) { onSettled?.(false); return; }
-    if (!opts.booking && holdFor(this.db, serverId)?.kind === 'booking') {
+    const holdKind = holdFor(this.db, serverId)?.kind;
+    if (!opts.booking && holdKind === 'booking') {
       console.log(`[serverRelease] ${server.name} is held by a booking; not releasing it (the booking ends it)`);
+      onSettled?.(false);
+      return;
+    }
+    if (!opts.saferoom && holdKind === 'saferoom') {
+      console.log(`[serverRelease] ${server.name} is held by a Saferoom game; not releasing it (the game's end does)`);
       onSettled?.(false);
       return;
     }
