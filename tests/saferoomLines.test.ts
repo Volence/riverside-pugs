@@ -21,15 +21,21 @@ const ids = (n: number, base = 0) => Array.from({ length: n }, (_, i) => `765611
 const noAllow = (lines: string[]) => expect(lines.some((l) => l.includes('sm_booking_allow'))).toBe(false);
 
 describe('setupLines', () => {
-  it('sets the password, notice and title quietly, then Saferoom mode, auto-track at 8 and pauses off', () => {
+  it('sets the password and notice quietly, empties the scrim cvars, then Saferoom mode, auto-track at 8 and pauses off', () => {
     const lines = setupLines(night(), game(2));
     expect(lines).toEqual([
       'sv_rcon_log 0',
       'l4d_booking_password "abc123xy"',
       'sm_cvar sv_password "abc123xy"',
       'l4d_booking_notice "Saferoom Night - Game 2"',
-      'l4d_booking_title "Saferoom Night"',
       'sv_rcon_log 1',
+      'l4d_booking_title ""',
+      'l4d_booking_captains ""',
+      'l4d_booking_campaign ""',
+      'l4d_booking_ends 0',
+      'l4d_booking_next_at 0',
+      'l4d_booking_next_name ""',
+      'l4d_booking_close_at 0',
       'sm_pug_book_mode saferoom',
       'sm_pug_auto_track 1',
       'sm_pug_auto_min_players 8',
@@ -38,6 +44,13 @@ describe('setupLines', () => {
       'sm_pug_leave_budget 0',
     ]);
     noAllow(lines);
+  });
+
+  it('never gives l4d_booking a title, captains or a clock (no [Booking] scrim lines to players)', () => {
+    const lines = setupLines(night(), game(2));
+    expect(lines.filter((l) => /^l4d_booking_(title|captains|campaign|next_name) /.test(l)).every((l) => l.endsWith(' ""'))).toBe(true);
+    expect(lines.filter((l) => /^l4d_booking_(ends|next_at|close_at) /.test(l)).every((l) => l.endsWith(' 0'))).toBe(true);
+    expect(lines.some((l) => /!allow|!sub|sm_booking_/i.test(l))).toBe(false);
   });
 
   it('refuses a password outside [a-z0-9]', () => {

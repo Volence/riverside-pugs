@@ -19,10 +19,18 @@ function checkPassword(password: string): string {
   return password;
 }
 
-/** The lines that make a held box a Saferoom game: the password, notice and
- *  title kept out of the log (quietLines), then Saferoom mode, auto-track at
- *  8 humans and pause limits off (0 = off). The notice is fixed text plus the
- *  game number (an integer), plain ASCII (no consoleText needed). */
+/** The lines that make a held box a Saferoom game: the password and notice
+ *  kept out of the log (quietLines), then l4d_booking's scrim cvars emptied,
+ *  then Saferoom mode, auto-track at 8 humans and pause limits off (0 = off).
+ *  The notice is fixed text plus the game number (an integer), plain ASCII (no
+ *  consoleText needed); it is only the ready panel's line.
+ *
+ *  l4d_booking speaks to players only with a title (TellState: "[Booking]
+ *  Scrim: ..." and the captains' commands on every join), a clock
+ *  (next_at / close_at countdowns, "Captains: !nextmap ...") or a committed
+ *  allowlist plus captains (the "[Booking] ... !allow / !sub" grace lines).
+ *  Saferoom copy never mentions booking or captains, so all of those stay
+ *  empty here, even if an earlier booking on the box left them set. */
 export function setupLines(night: NightRow, game: GameRow): string[] {
   const pw = checkPassword(night.password);
   return [
@@ -30,8 +38,14 @@ export function setupLines(night: NightRow, game: GameRow): string[] {
       `l4d_booking_password ${quoted(pw)}`,
       `sm_cvar sv_password ${quoted(pw)}`,
       `l4d_booking_notice ${quoted(`Saferoom Night - Game ${Math.trunc(game.number)}`)}`,
-      `l4d_booking_title ${quoted('Saferoom Night')}`,
     ]),
+    'l4d_booking_title ""',
+    'l4d_booking_captains ""',
+    'l4d_booking_campaign ""',
+    'l4d_booking_ends 0',
+    'l4d_booking_next_at 0',
+    'l4d_booking_next_name ""',
+    'l4d_booking_close_at 0',
     'sm_pug_book_mode saferoom',
     'sm_pug_auto_track 1',
     'sm_pug_auto_min_players 8',
