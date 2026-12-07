@@ -9,6 +9,7 @@ import { hasActiveBan } from './banState.js';
 import { bookingOnServer, bookingSideForTeamA, liveBookingGame } from './bookings/games.js';
 import { logBookingEvent, markActive, type BookingRow } from './bookings/bookings.js';
 import { holdFor } from './serverHolds.js';
+import { saferoomGameOnServer, type GameRow as SaferoomGame } from './saferoom/store.js';
 import { isTestRealm } from './testRealm.js';
 
 /** How long to wait after MATCH_CREATE before committing with whatever roster
@@ -25,6 +26,13 @@ const PENDING_TTL_MS = 60_000;
 /** Players per side. A team over this is the signature of one person on two
  *  accounts, which is what `addLateJoiner` and `reportOverfull` exist for. */
 const TEAM_SIZE = QUEUE_SIZE / 2;
+
+/** How long after a Saferoom game ends its box still refuses a go-live. A game
+ *  ends with the box being force-restarted (release, then ended_at), and the
+ *  restart's own startup wait is about 25 s (serverSetup STARTUP_POLLS x
+ *  STARTUP_POLL_MS + STARTUP_GRACE_MS). Until it has run, a go-live there is
+ *  the night's players, not a PUG. Unmeasured margin: a few times that wait. */
+const SAFEROOM_ENDED_GRACE_MS = 120_000;
 
 export interface SelfStartedDeps {
   db: DB;
@@ -348,16 +356,35 @@ export class SelfStartedMatches {
     // Read inside the transaction below, so a booking that starts ending
     // between this read and the insert cannot slip a game through as a PUG.
     let booking = null as BookingRow | null;
+    // Likewise a Saferoom game holding the box makes the match that game's:
+    // a public scrim filed under the night, never a rated PUG, on a box the
+    // game keeps (idle and held). Read inside the transaction for the same
+    // reason as the booking.
+    let saferoom = null as SaferoomGame | null;
+    let refusal = 'on a booked server whose booking is not running (it is still being set up or is ending)';
 
     p.committed = true;
     let matchId: number | null;
     try {
       matchId = db.transaction((): number | null => {
         booking = bookingOnServer(db, serverId);
+        saferoom = booking ? null : saferoomGameOnServer(db, serverId);
+        const hold = booking || saferoom ? null : holdFor(db, serverId);
         // A box a booking holds while that booking is not running (still
         // being set up, or ending) is nobody's to play a PUG on: adopting
         // would make a public, rated match on a box the booking keeps.
-        if (!booking && holdFor(db, serverId)?.kind === 'booking') return null;
+        if (hold?.kind === 'booking') return null;
+        // The same for a Saferoom game still setting its box up.
+        if (hold?.kind === 'saferoom') {
+          refusal = 'on a Saferoom server whose game is still being set up';
+          return null;
+        }
+        // A Saferoom game's hold drops when it ends, while its box may still
+        // be restarting with the night's players on it: not a PUG either.
+        if (!booking && !saferoom && !hold && saferoomEndedRecently(db, serverId)) {
+          refusal = 'on a Saferoom server whose game has just ended';
+          return null;
+        }
 
         // Plan 5: a booking being set up again after a restart already has a
         // game to restore; a fresh go-live on the box must not become a second one.
@@ -390,7 +417,13 @@ export class SelfStartedMatches {
         // next queue pop to changelevel everyone out of. The reaper exists for
         // web-driven matches, which setupMatch stamps.
         let id: number;
-        if (booking) {
+        if (saferoom) {
+          id = Number(db.prepare(
+            `INSERT INTO matches (season_id, state, campaign, server_id, token, origin, kind, visibility, rules_json, game_config,
+                                  booking_id, saferoom_night_id, saferoom_game_id)
+             VALUES (?, 'live', ?, ?, ?, 'in_game', 'scrim', 'public', NULL, 'standard', NULL, ?, ?)`,
+          ).run(currentSeasonId(db), campaign, serverId, token, saferoom.night_id, saferoom.id).lastInsertRowid);
+        } else if (booking) {
           const teamA = [...p.roster].filter(([, v]) => v.team === 'a').map(([s]) => s);
           const teamB = [...p.roster].filter(([, v]) => v.team === 'b').map(([s]) => s);
           id = Number(db.prepare(
@@ -414,8 +447,8 @@ export class SelfStartedMatches {
 
         // A booked box stays as the booking holds it (idle, held through
         // open_server_holds): the hold already keeps claimIdle off it, and the
-        // booking's own end is what gives it back.
-        if (booking) return id;
+        // booking's own end is what gives it back. A Saferoom game's box the same.
+        if (booking || saferoom) return id;
 
         // The box is now busy. Without this, claimIdle could hand the same
         // server to a match queued on the website while a PUG is being played
@@ -433,7 +466,7 @@ export class SelfStartedMatches {
       p.committed = false;
       publishAdminEvent({
         kind: 'problem',
-        text: `Refused to adopt a game started on ${p.map} on a booked server whose booking is not running (it is still being set up or is ending).`,
+        text: `Refused to adopt a game started on ${p.map} ${refusal}.`,
       });
       this.finish(token, p);
       return;
@@ -470,8 +503,9 @@ export class SelfStartedMatches {
       console.error(`[selfStarted] sm_pug_setid failed for match ${matchId}:`, err);
     });
 
-    // A booking game is private (participants only), so no public line.
-    if (!booking) {
+    // A booking game is private (participants only), so no public line. A
+    // Saferoom game is public but not a PUG; the night has its own channels.
+    if (!booking && !saferoom) {
       this.deps.notify?.(
         `🎮 Match #${matchId} started in-game: ${campaign} with ${p.roster.size} players`,
       );
@@ -488,4 +522,15 @@ export class SelfStartedMatches {
     if (p.timer) clearTimeout(p.timer);
     this.pending.delete(token);
   }
+}
+
+/** Whether the latest Saferoom game on this box ended within
+ *  SAFEROOM_ENDED_GRACE_MS (store timestamps are ISO, so Date.parse is UTC). */
+function saferoomEndedRecently(db: DB, serverId: number): boolean {
+  const row = db.prepare(
+    'SELECT ended_at FROM saferoom_games WHERE server_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1',
+  ).get(serverId) as { ended_at: string } | undefined;
+  if (!row) return false;
+  const endedMs = Date.parse(row.ended_at);
+  return Number.isFinite(endedMs) && Date.now() - endedMs < SAFEROOM_ENDED_GRACE_MS;
 }
