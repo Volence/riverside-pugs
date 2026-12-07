@@ -22,14 +22,14 @@ function checkPassword(password: string): string {
 /** The lines that make a held box a Saferoom game: the password, notice and
  *  title kept out of the log (quietLines), then Saferoom mode, auto-track at
  *  8 humans and pause limits off (0 = off). The notice is fixed text plus the
- *  game number (an integer), so it is sent as is, the middle dot included. */
+ *  game number (an integer), plain ASCII (no consoleText needed). */
 export function setupLines(night: NightRow, game: GameRow): string[] {
   const pw = checkPassword(night.password);
   return [
     ...quietLines([
       `l4d_booking_password ${quoted(pw)}`,
       `sm_cvar sv_password ${quoted(pw)}`,
-      `l4d_booking_notice ${quoted(`Saferoom Night · Game ${Math.trunc(game.number)}`)}`,
+      `l4d_booking_notice ${quoted(`Saferoom Night - Game ${Math.trunc(game.number)}`)}`,
       `l4d_booking_title ${quoted('Saferoom Night')}`,
     ]),
     'sm_pug_book_mode saferoom',

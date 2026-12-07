@@ -27,7 +27,7 @@ describe('setupLines', () => {
       'sv_rcon_log 0',
       'l4d_booking_password "abc123xy"',
       'sm_cvar sv_password "abc123xy"',
-      'l4d_booking_notice "Saferoom Night · Game 2"',
+      'l4d_booking_notice "Saferoom Night - Game 2"',
       'l4d_booking_title "Saferoom Night"',
       'sv_rcon_log 1',
       'sm_pug_book_mode saferoom',
