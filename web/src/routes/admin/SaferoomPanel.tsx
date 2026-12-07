@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { adminApi, type AdminSaferoom, type SaferoomGameView, type SaferoomPerson } from '../../api';
 import { Panel } from '../../components/bits';
 import { useFetch } from '../../hooks/useFetch';
-import { mapName } from '../../format';
+import { campaignName, mapName } from '../../format';
 import { useAction, type Run } from './useAction';
 
 /** The board is run live while the owner talks in voice: a short poll keeps
@@ -79,7 +79,27 @@ export function SaferoomPanel({ nudge }: { nudge: number }) {
   const last = useRef<AdminSaferoom | null>(null);
   if (res.data) last.current = res.data;
   const data = last.current;
-  const { busy, error, run } = useAction(() => res.reload());
+  const action = useAction(() => res.reload());
+  const { busy } = action;
+  // An action's error clears on the next timed poll that succeeds (the
+  // refetch right after the POST does not count), so a refusal does not
+  // linger over a board that has moved on.
+  const [attempt, setAttempt] = useState(0);
+  const errorTick = useRef<number | null>(null);
+  const [stale, setStale] = useState(false);
+  useEffect(() => {
+    errorTick.current = action.error ? tick : null;
+    setStale(false);
+  }, [action.error, attempt]);
+  // The tick each fetch started on: a fetch that started before the error
+  // (or the reload right after it) must not clear it.
+  const fetchTick = useRef(0);
+  useEffect(() => {
+    if (res.loading) { fetchTick.current = tick; return; }
+    if (!res.error && errorTick.current !== null && fetchTick.current > errorTick.current) setStale(true);
+  }, [res.loading]);
+  const run: Run = (fn, ask) => { setAttempt((n) => n + 1); return action.run(fn, ask); };
+  const error = stale ? '' : action.error;
 
   if (!data) {
     return res.error ? <Panel><h3>Saferoom Night</h3><p class="error">Could not load Saferoom Night.</p></Panel> : null;
@@ -90,13 +110,14 @@ export function SaferoomPanel({ nudge }: { nudge: number }) {
   if (!view) return <StartNight max={data.maxGames ?? DEFAULT_MAX_GAMES} busy={busy} run={run} error={errorLine} />;
 
   const openGames = view.games.filter((g) => g.state !== 'ended');
+  const maxGames = data.maxGames ?? DEFAULT_MAX_GAMES;
   return (
     <Panel class="saferoom">
       <h3>Saferoom Night</h3>
       <div class="saferoom__head">
         <span>ON since {timeOf(view.startedAt)}</span>{' '}
         <span>Password: <code>{view.password}</code></span>{' '}
-        <AddGame boxes={data.boxes} busy={busy} run={run} />{' '}
+        <AddGame boxes={data.boxes} busy={busy} run={run} open={openGames.length} max={maxGames} />{' '}
         <TwoStep label="Close night" ask="Really close?" busy={busy} onYes={() => void run(() => adminApi.saferoomClose())} />
       </div>
       {view.voiceWarning && <p class="muted">Voice: {view.voiceWarning}</p>}
@@ -129,17 +150,19 @@ function StartNight({ max, busy, run, error }: { max: number; busy: boolean; run
   );
 }
 
-function AddGame({ boxes, busy, run }: { boxes: AdminSaferoom['boxes']; busy: boolean; run: Run }) {
+function AddGame({ boxes, busy, run, open, max }: { boxes: AdminSaferoom['boxes']; busy: boolean; run: Run; open: number; max: number }) {
   const [box, setBox] = useState('');
+  const full = open >= max;
   return (
-    <span>
+    <span class="saferoom__add">
+      <span class="muted">{open} of {max} games</span>{' '}
       <label>Box{' '}
         <select value={box} onChange={(e) => setBox((e.target as HTMLSelectElement).value)}>
           <option value="">Auto</option>
           {boxes.map((b) => <option key={b.id} value={String(b.id)} disabled={!b.free}>{b.free ? b.name : `${b.name} (busy)`}</option>)}
         </select>
       </label>{' '}
-      <button class="btn btn--sm" disabled={busy}
+      <button class="btn btn--sm" disabled={busy || full} title={full ? 'The night has the most games allowed' : undefined}
         onClick={() => void run(() => adminApi.saferoomAddGame(box === '' ? undefined : Number(box)))}>+ Add game</button>
     </span>
   );
@@ -154,14 +177,18 @@ function GameCard({ g, campaigns, others, busy, run }: {
   const [picked, setPicked] = useState<{ from: string | null; slug: string } | null>(null);
   const pick = picked && picked.from === g.campaign ? picked.slug : (g.campaign ?? campaigns[0]?.slug ?? '');
   const setPick = (slug: string) => setPicked({ from: g.campaign, slug });
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const ended = g.state === 'ended';
   const loadLocked = g.state === 'live' || g.state === 'setting_up';
   const side = (p: SaferoomPerson, s: 'a' | 'b' | null, gameId?: number) =>
     run(() => adminApi.saferoomSide(gameId === undefined ? { steamid: p.steamid, side: s } : { steamid: p.steamid, side: s, gameId }));
   const copy = () => {
     if (!g.connect) return;
-    void navigator.clipboard?.writeText(g.connect).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {});
+    const done = (r: 'ok' | 'failed') => { setCopied(r); setTimeout(() => setCopied(null), r === 'ok' ? 1500 : 5000); };
+    // No clipboard (an insecure origin) or a refused write: the link is on
+    // screen as selectable text either way.
+    if (!navigator.clipboard) { done('failed'); return; }
+    navigator.clipboard.writeText(g.connect).then(() => done('ok'), () => done('failed'));
   };
   const sideList = (key: 'a' | 'b') => (
     <div>
@@ -181,13 +208,16 @@ function GameCard({ g, campaigns, others, busy, run }: {
       <div class="saferoom__row">
         <strong>Game {g.number}</strong>{' '}
         {g.server && <span>{g.server.name}</span>}{' '}
-        <span class={`teamchip teamchip--${g.state}`}>{stateText(g)}</span>{' '}
+        <span class={`teamchip saferoom__state saferoom__state--${g.state}`}>{stateText(g)}</span>{' '}
         {g.matchId !== null && <a href={`/match/${g.matchId}`}>Match page</a>}
       </div>
       {!ended && (
         <div class="saferoom__row">
           <label>Campaign for game {g.number}{' '}
             <select value={pick} onChange={(e) => setPick((e.target as HTMLSelectElement).value)}>
+              {g.campaign && !campaigns.some((c) => c.slug === g.campaign) && (
+                <option value={g.campaign}>{campaignName(g.campaign)}</option>
+              )}
               {campaigns.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
             </select>
           </label>{' '}
@@ -195,8 +225,10 @@ function GameCard({ g, campaigns, others, busy, run }: {
             onClick={() => void run(() => adminApi.saferoomCampaign(g.id, pick))}>Load</button>{' '}
           {g.connect && (
             <>
-              <button class="btn btn--ghost btn--sm" onClick={copy}>Copy connect link</button>
-              {copied && <span class="muted"> Copied</span>}
+              <button class="btn btn--ghost btn--sm" onClick={copy}>Copy connect link</button>{' '}
+              <code class="saferoom__connect">{g.connect}</code>
+              {copied === 'ok' && <span class="muted"> Copied</span>}
+              {copied === 'failed' && <span class="error"> Copy failed: select the link</span>}
             </>
           )}
         </div>

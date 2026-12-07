@@ -6460,6 +6460,27 @@ a.mapch__name:hover { color: var(--accent); }
 .bookings__rules { margin-top: var(--sp-2); }
 .bookings__rules p { margin: var(--sp-1) 0 0; max-width: 80ch; }
 
+/* Saferoom Night on the Live desk (SaferoomPanel): run live while the owner
+   talks in voice, so one compact block per game, every control on a row. */
+.saferoom__head, .saferoom__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.saferoom__head { margin-bottom: var(--sp-3); }
+.saferoom__head code, .saferoom__connect { color: var(--text-bright); }
+.saferoom__add { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.saferoom select { background-color: var(--surface-2); color: var(--text); border: 1px solid var(--border); padding: var(--sp-1) var(--sp-2); font: inherit; font-size: var(--fs-dense); }
+.saferoom__game { border-top: 1px solid var(--border); padding: var(--sp-3) 0; display: grid; gap: var(--sp-2); }
+.saferoom__game:last-child { padding-bottom: 0; }
+.saferoom__game .admin-split { gap: var(--sp-3); }
+.saferoom__people { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-dense); }
+.saferoom__people > li { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.saferoom__people .btn--sm { min-height: 24px; padding: 0 var(--sp-2); }
+.saferoom__connect { font-size: var(--fs-dense); user-select: all; overflow-wrap: anywhere; }
+.saferoom__confirm { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--loss); }
+/* The state chip carries counts and map names: keep their case. */
+.saferoom__state { text-transform: none; letter-spacing: normal; font-family: inherit; }
+.saferoom__state--lobby, .saferoom__state--live { border-color: var(--rule); color: var(--accent); }
+.saferoom__state--setting_up, .saferoom__state--between { color: var(--text); }
+.saferoom__state--ended { color: var(--text-muted); }
+
 /* Campaigns: an upload card with the disk beside it, then the campaigns as
    tinted cards in a grid, grouped Drafts / Custom / Stock. */
 .camp-upload { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-3) var(--sp-5); align-items: stretch; }

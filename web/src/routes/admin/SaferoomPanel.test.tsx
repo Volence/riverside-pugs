@@ -63,7 +63,7 @@ describe('SaferoomPanel', () => {
   it('on: shows the password, the game state in words and the side counts', async () => {
     mockAdmin.saferoom.mockResolvedValue(on());
     render(<SaferoomPanel nudge={0} />);
-    expect(await screen.findByText('sr-4821', { exact: false })).toBeTruthy();
+    expect(await screen.findByText('sr-4821')).toBeTruthy();
     expect(screen.getByText('Riverside #5', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText('lobby (A 3/4 · B 4/4)')).toBeTruthy();
     // Someone who left is marked.
@@ -178,6 +178,54 @@ describe('SaferoomPanel', () => {
     render(<SaferoomPanel nudge={0} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Copy connect link' }));
     expect(writeText).toHaveBeenCalledWith('steam://connect/1.2.3.4:27015/sr-4821');
+  });
+
+  it('Add game is disabled at maxGames (ended games do not count)', async () => {
+    mockAdmin.saferoom.mockResolvedValue({ ...on([game(), game({ id: 12, number: 2, state: 'ended' })]), maxGames: 1 });
+    render(<SaferoomPanel nudge={0} />);
+    const add = await screen.findByRole('button', { name: '+ Add game' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(screen.getByText('1 of 1 games')).toBeTruthy();
+  });
+
+  it('Add game stays enabled below maxGames', async () => {
+    mockAdmin.saferoom.mockResolvedValue({ ...on(), maxGames: 3 });
+    render(<SaferoomPanel nudge={0} />);
+    expect((await screen.findByRole('button', { name: '+ Add game' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows the connect link as selectable text next to Copy, so a failed clipboard still leaves it usable', async () => {
+    mockAdmin.saferoom.mockResolvedValue(on());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) }, configurable: true });
+    render(<SaferoomPanel nudge={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy connect link' }));
+    const link = screen.getByText('steam://connect/1.2.3.4:27015/sr-4821');
+    expect(link.tagName).toBe('CODE');
+    await waitFor(() => expect(screen.getByText('Copy failed: select the link')).toBeTruthy());
+  });
+
+  it('a current campaign missing from campaigns is still an option, and selected', async () => {
+    mockAdmin.saferoom.mockResolvedValue(on([game({ campaign: 'custom_thing' })]));
+    render(<SaferoomPanel nudge={0} />);
+    const pick = await screen.findByLabelText('Campaign for game 1') as HTMLSelectElement;
+    expect(pick.value).toBe('custom_thing');
+    expect([...pick.options].map((o) => o.value)).toEqual(['custom_thing', 'dead_air', 'no_mercy']);
+  });
+
+  it('a stale action error clears on the next successful poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockAdmin.saferoom.mockResolvedValue(on());
+    mockAdmin.saferoomAddGame.mockRejectedValue(new ApiError(409, 'max_games'));
+    render(<SaferoomPanel nudge={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Add game' }));
+    await screen.findByRole('alert');
+    // A poll that has started but not answered yet does not clear it.
+    let answer!: (v: unknown) => void;
+    mockAdmin.saferoom.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    await act(async () => { answer(on()); });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('polls every 3 s while mounted and stops on unmount', async () => {
