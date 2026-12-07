@@ -142,6 +142,16 @@ describe('standing join password: saving and setting it on the box', () => {
     expect(box.calls).toBe(0);
   });
 
+  it('with a hold on it (a Saferoom game): saved only, named as such', async () => {
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES (?, 'pw')").run(ADMIN).lastInsertRowid);
+    db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, id);
+    box.calls = 0;
+    const res = await save(id, PW);
+    expect(res.json()).toMatchObject({ applied: false });
+    expect(res.json().note).toContain('a Saferoom game holds it');
+    expect(box.calls).toBe(0);
+  });
+
   it('an unreachable box: saved, and neither the reply nor the server log carries the value', async () => {
     box.fail = new Error(`rcon timeout waiting on: sv_password "${PW}"`);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});

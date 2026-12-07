@@ -1,5 +1,6 @@
 import type { DB } from './db.js';
 import { testRealmAtSource } from './serverPool.js';
+import { HOLD_LABEL, type HoldKind } from './serverHolds.js';
 
 /**
  * Test realms: game servers for private in-house playtests of unreleased
@@ -116,7 +117,7 @@ export function setTestRealm(db: DB, serverId: number, on: boolean): SetTestReal
       }
       const held = db.prepare('SELECT kind FROM open_server_holds WHERE server_id = ? LIMIT 1').get(serverId) as { kind: string } | undefined;
       if (held) {
-        return { ok: false, status: 409, error: `this server is held by a ${held.kind === 'side' ? 'side game' : held.kind}; end that first` };
+        return { ok: false, status: 409, error: `this server is held by a ${HOLD_LABEL[held.kind as HoldKind] ?? held.kind}; end that first` };
       }
       db.prepare('UPDATE servers SET test_realm = 1, enabled = 0 WHERE id = ?').run(serverId);
     } else {
