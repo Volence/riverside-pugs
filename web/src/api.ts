@@ -3392,6 +3392,43 @@ export interface AdminBookingRow {
 /** src/routes/adminBookings.ts: the scrim cap and PUG reserve (each per region), and the scrims holding a box per region (server priority Ruling 9). */
 export interface AdminBookingPriority { scrimMax: number; pugReserve: number; regions: { region: string; scrimsHolding: number }[] }
 
+/** src/saferoom/runner.ts SaferoomView, as GET /api/admin/saferoom serves it. */
+export type SaferoomGameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ended';
+export interface SaferoomPerson { steamid: string; name: string; here: boolean }
+export interface SaferoomGameView {
+  id: number;
+  number: number;
+  server: { id: number; name: string } | null;
+  state: SaferoomGameState;
+  campaign: string | null;
+  map: string | null;
+  /** steam://connect/host:port/password; null with no box or once ended. */
+  connect: string | null;
+  matchId: number | null;
+  /** Of each side, how many are on the box right now. */
+  onTeams: { a: number; b: number };
+  a: SaferoomPerson[];
+  b: SaferoomPerson[];
+  unassigned: SaferoomPerson[];
+  voice: { a: string | null; b: string | null };
+}
+export interface SaferoomView {
+  nightId: number;
+  startedAt: string;
+  password: string;
+  games: SaferoomGameView[];
+  meetup: string | null;
+  voiceWarning: string | null;
+}
+/** src/routes/adminSaferoom.ts GET. `maxGames` is optional: the panel
+ *  falls back to the saferoom_max_games default (4) without it. */
+export interface AdminSaferoom {
+  view: SaferoomView | null;
+  boxes: { id: number; name: string; free: boolean }[];
+  campaigns: { slug: string; name: string }[];
+  maxGames?: number;
+}
+
 /** src/routes/adminEvents.ts */
 export interface AdminEventRow {
   id: number; slug: string; name: string; status: EventStatus; entryKind: EntryKind; startsAt: string; stages: number; updatedAt: string;
@@ -3621,6 +3658,14 @@ export const adminApi = {
   /** +1 campaign, staff side: a named campaign is appended to the playlist. */
   extendBooking: (id: number, campaign?: string) => post(`/api/admin/bookings/${id}/extend`, campaign ? { campaign } : {}),
   endBooking: (id: number) => post(`/api/admin/bookings/${id}/end`),
+  /** Saferoom Night (src/routes/adminSaferoom.ts). */
+  saferoom: (signal?: AbortSignal) => get<AdminSaferoom>('/api/admin/saferoom', signal),
+  saferoomStart: (games: number) => post('/api/admin/saferoom/start', { games }),
+  saferoomAddGame: (serverId?: number) => post('/api/admin/saferoom/games', serverId === undefined ? {} : { serverId }),
+  saferoomEndGame: (id: number) => post(`/api/admin/saferoom/games/${id}/end`),
+  saferoomCampaign: (id: number, slug: string) => post(`/api/admin/saferoom/games/${id}/campaign`, { slug }),
+  saferoomSide: (body: { steamid: string; side: 'a' | 'b' | null; gameId?: number }) => post('/api/admin/saferoom/side', body),
+  saferoomClose: () => post('/api/admin/saferoom/close'),
   /** Staff excuse a side's late cancel or no-show (plan 2), with an optional note. */
   excuseBooking: (id: number, side: BookingSide, note: string) => post(`/api/admin/bookings/${id}/excuse`, { side, note }),
   /** Staff add someone to a side: accepted at once, no invite. */
