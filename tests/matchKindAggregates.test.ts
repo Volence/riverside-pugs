@@ -9,6 +9,7 @@ import { playerMapBreakdown, mapIndex, mapDetail } from '../src/playerStats.js';
 import { endorsementSummary, allTitles, type EndorseKind } from '../src/endorsements.js';
 import { chemistryFor } from '../src/chemistry.js';
 import { searchPlayers } from '../src/admin/players.js';
+import { saferoomNightDate } from '../src/matchKinds.js';
 
 let db: DB;
 let ids: string[];
@@ -186,7 +187,7 @@ describe('Saferoom Night games', () => {
    *  booking, tied to its night and game. */
   function seedSaferoom(): number {
     const night = Number(db.prepare(
-      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-09-21 19:00:00', 'pw')",
+      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-09-22T00:30:00.000Z', 'pw')",
     ).run(ids[0]).lastInsertRowid);
     const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number) VALUES (?, 2)').run(night).lastInsertRowid);
     const id = seedMatchWithMap(db, { endedAt: '2026-09-21 21:00:00', kind: 'scrim', visibility: 'public', lines: lines(2000) });
@@ -213,5 +214,13 @@ describe('Saferoom Night games', () => {
     db.prepare("UPDATE matches SET state = 'aborted' WHERE id = ?").run(id);
     seedMatchWithMap(db, { endedAt: '2026-09-22 12:00:00', kind: 'scrim', visibility: 'public', lines: lines() });
     expect(profileData(db, ids[0], null)!.saferoomMatches).toEqual([]);
+  });
+
+  it('dates a night in US Eastern, from an ISO start or SQLite\'s zoneless UTC', () => {
+    // 8 PM Eastern on Dec 5 is 01:00Z on Dec 6: still the 5th's night.
+    expect(saferoomNightDate('2026-12-06T01:00:00.000Z')).toBe('2026-12-05');
+    expect(saferoomNightDate('2026-12-06 01:00:00')).toBe('2026-12-05');
+    expect(saferoomNightDate('2026-12-06T18:00:00.000Z')).toBe('2026-12-06');
+    expect(saferoomNightDate('not a time')).toBeNull();
   });
 });

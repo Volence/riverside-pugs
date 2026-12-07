@@ -2,7 +2,7 @@ import { api, ApiError, modApi, communityApi } from '../api';
 import { ProfileClips } from './Clips';
 import { ProfileEvents } from '../components/ProfileEvents';
 import { useFetch } from '../hooks/useFetch';
-import type { Profile as ProfileData, Standing } from '../api';
+import type { Profile as ProfileData, ProfileMatch, Standing } from '../api';
 import { campaignName, campaignTint, DEAD_STAT_KEYS, deriveLiveStats, fmtDate, labelFor, mapName, statHelp, orderLiveStatKeys, qualifiedMapName, survivalNote, sortMapRows, type MapSort } from '../format';
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
@@ -589,11 +589,10 @@ function ProfileFigures(
   );
 }
 
-/** "Oct 23" for the phone column, where the full timestamp does not fit. */
 /** The player's Saferoom Night games (unranked casual nights), newest first,
  *  apart from the PUG history above and in none of the page's numbers.
  *  Nothing at all when they have played none. */
-function SaferoomNights({ matches }: { matches: ProfileData['matches'] }) {
+function SaferoomNights({ matches }: { matches: ProfileMatch[] }) {
   if (matches.length === 0) return null;
   return (
     <Panel class="panel--table prof__matches prof__saferoom">
@@ -627,6 +626,7 @@ function SaferoomNights({ matches }: { matches: ProfileData['matches'] }) {
   );
 }
 
+/** "Oct 23" for the phone column, where the full timestamp does not fit. */
 function shortDate(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);

@@ -322,7 +322,7 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
               ${teamLeadSql('a')} AS teamALead, ${teamLeadSql('b')} AS teamBLead,
               ${saferoomColumns('m')}
        FROM matches m WHERE ${scopeSql}${before !== null ? ' AND m.id < ?' : ''} ORDER BY m.id DESC LIMIT ?`,
-    ).all(...scopeParams, ...(before !== null ? [before] : []), RECENT_MATCH_LIMIT + 1) as ({ id: number; bookingId: number | null; srNightDate: string | null; srGame: number | null } & Record<string, unknown>)[];
+    ).all(...scopeParams, ...(before !== null ? [before] : []), RECENT_MATCH_LIMIT + 1) as ({ id: number; bookingId: number | null; srStartedAt: string | null; srGame: number | null } & Record<string, unknown>)[];
     // One row past the page is how `more` is known without a second count.
     const more = page.length > RECENT_MATCH_LIMIT;
     const matches = page.slice(0, RECENT_MATCH_LIMIT);
@@ -347,10 +347,10 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     // for the lookup. A Saferoom Night game (a scrim with no booking) says
     // which night and game it was instead, null for every other match.
     return {
-      matches: matches.map(({ bookingId, srNightDate, srGame, ...m }) => {
+      matches: matches.map(({ bookingId, srStartedAt, srGame, ...m }) => {
         const booked = bookingId !== null ? bookedSidesFor(db, m.id) : null;
         const players = rosters.get(m.id) ?? { a: [], b: [] };
-        const saferoom = saferoomOf({ srNightDate, srGame });
+        const saferoom = saferoomOf({ srStartedAt, srGame });
         return booked ? { ...m, players, booked, saferoom } : { ...m, players, saferoom };
       }),
       more,
@@ -541,7 +541,7 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     // A Saferoom Night game's night and game number for the page's strip
     // (unranked, no booking behind it); null for every other match.
     const saferoom = saferoomOf(db.prepare(`SELECT ${saferoomColumns('m')} FROM matches m WHERE m.id = ?`)
-      .get(id) as { srNightDate: string | null; srGame: number | null });
+      .get(id) as { srStartedAt: string | null; srGame: number | null });
     return {
       ongoing: false, match, maps, players, rounds, demos, events, statDefs: STAT_DEFS, winLine,
       // Absent when the match has no test scoring to show.

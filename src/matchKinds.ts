@@ -73,15 +73,29 @@ export function completedSaferoom(alias?: string): string {
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL`;
 }
 
-/** The SQL for a match's Saferoom Night date (YYYY-MM-DD) and game number,
- *  as two columns `srNightDate` and `srGame`, both NULL for any other match. */
+/** The SQL for a match's Saferoom Night start (saferoom_nights.started_at,
+ *  raw) and game number, as two columns `srStartedAt` and `srGame`, both NULL
+ *  for any other match. saferoomOf turns the start into the night's date. */
 export function saferoomColumns(alias: string): string {
-  return `(SELECT substr(sn.started_at, 1, 10) FROM saferoom_nights sn WHERE sn.id = ${alias}.saferoom_night_id) AS srNightDate,
+  return `(SELECT sn.started_at FROM saferoom_nights sn WHERE sn.id = ${alias}.saferoom_night_id) AS srStartedAt,
           (SELECT sg.number FROM saferoom_games sg WHERE sg.id = ${alias}.saferoom_game_id) AS srGame`;
+}
+
+/** Nights are held in the US evening, so their date is the America/New_York
+ *  one: a night started at 8 PM Eastern is 01:00Z the next day. */
+const NIGHT_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** A night's date (YYYY-MM-DD, Eastern) from its stored start: an ISO time
+ *  with a zone (store.ts startNight) or SQLite's zoneless UTC
+ *  `2026-12-06 01:00:00` (the column default). Null when it cannot be read. */
+export function saferoomNightDate(startedAt: string): string | null {
+  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(startedAt) ? startedAt : `${startedAt.replace(' ', 'T')}Z`);
+  return Number.isNaN(t) ? null : NIGHT_DATE.format(new Date(t));
 }
 
 /** What the match page and the list say of a Saferoom Night game, from the
  *  saferoomColumns pair: null for anything else. */
-export function saferoomOf(r: { srNightDate?: string | null; srGame?: number | null }): { nightDate: string; game: number } | null {
-  return r.srNightDate != null && r.srGame != null ? { nightDate: r.srNightDate, game: r.srGame } : null;
+export function saferoomOf(r: { srStartedAt?: string | null; srGame?: number | null }): { nightDate: string; game: number } | null {
+  const nightDate = r.srStartedAt != null ? saferoomNightDate(r.srStartedAt) : null;
+  return nightDate !== null && r.srGame != null ? { nightDate, game: r.srGame } : null;
 }

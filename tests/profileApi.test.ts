@@ -122,7 +122,7 @@ describe('POST /api/profile', () => {
 describe('Saferoom Night games on the site', () => {
   function seedSaferoom(): number {
     const night = Number(db.prepare(
-      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-12-05 19:00:00', 'pw')",
+      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-12-06T01:00:00.000Z', 'pw')",
     ).run(P1).lastInsertRowid);
     const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number) VALUES (?, 3)').run(night).lastInsertRowid);
     const id = Number(db.prepare(
