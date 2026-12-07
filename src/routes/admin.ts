@@ -708,6 +708,7 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     if (!getServer(db, id)) return reply.code(404).send({ error: 'no such server' });
     // The releaser refuses a booked box; say so rather than answer ok.
     if (holdFor(db, id)?.kind === 'booking') return reply.code(409).send({ error: 'held by a booking; end the booking instead' });
+    if (holdFor(db, id)?.kind === 'saferoom') return reply.code(409).send({ error: 'held by a Saferoom game; end the game instead' });
     // Staff Set idle is the explicit override for a box that went down under
     // a booking (plan 5 ruling 4: the gone alert sends staff here), so it
     // passes the gone give-back the releaser otherwise refuses, with the same

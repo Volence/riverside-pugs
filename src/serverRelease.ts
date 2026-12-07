@@ -32,6 +32,12 @@ export interface ReleaseOpts {
    *  match played there ends with the game still running (its password,
    *  Saferoom mode and sides would be wiped by the cleanup and the restart). */
   saferoom?: boolean;
+  /** Set by the releaser itself, never by a caller: a release refused on a
+   *  Saferoom-held box still asks the cleaner to tell the plugin its match is
+   *  over (sm_pug_abort only: no password restore, no reload, no restart), so
+   *  an abort path that relied on the release (staff abort, orphan reaper,
+   *  result give-up, abandon) does not leave the plugin tracking it. */
+  abortOnly?: boolean;
   /** The booking runner giving back a box that went down under a booking
    *  (servers.gone_since set) once it answers again (plan 5 ruling 4). Every
    *  other caller, a booking's own end included, is refused on a gone box:
@@ -169,7 +175,19 @@ export class ServerReleaser {
     }
     if (!opts.saferoom && holdKind === 'saferoom') {
       console.log(`[serverRelease] ${server.name} is held by a Saferoom game; not releasing it (the game's end does)`);
-      onSettled?.(false);
+      // The box stays with the game, but the match this release was for is
+      // over: the plugin is told, best effort. Never a live match: one that
+      // went live on the box since is the game's next match, not this one.
+      const newest = this.db.prepare('SELECT token, state FROM matches WHERE server_id = ? AND token IS NOT NULL ORDER BY id DESC LIMIT 1')
+        .get(serverId) as { token: string; state: string } | undefined;
+      const abort = newest && newest.state !== 'live'
+        ? this.cleanServer(server, newest.token, { teardown: false, restart: false, abortOnly: true }).catch((err) => {
+          console.error(`[serverRelease] sm_pug_abort on Saferoom box ${server.name} failed (non-fatal):`, err);
+        })
+        : Promise.resolve();
+      const done = abort.then(() => { onSettled?.(false); });
+      this.inFlight.add(done);
+      void done.finally(() => this.inFlight.delete(done));
       return;
     }
     const gone = (this.db.prepare('SELECT gone_since FROM servers WHERE id = ?').get(serverId) as { gone_since: string | null } | undefined)?.gone_since ?? null;

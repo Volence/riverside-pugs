@@ -6,6 +6,7 @@ import { subscribeAdminEvents, type AdminEvent } from '../src/adminFeed.js';
 import { CLEAR_LINES } from '../src/bookings/runner.js';
 import { getGame, openNight, openGames, saferoomGameOnServer } from '../src/saferoom/store.js';
 import { LOST_AFTER_MS, SaferoomRunner, type SaferoomDeps } from '../src/saferoom/runner.js';
+import type { SaferoomVoice } from '../src/saferoom/voice.js';
 
 const P = Array.from({ length: 6 }, (_, i) => `765611990000009${String(i).padStart(2, '0')}`);
 const ADMIN = '76561199000000999';
@@ -193,6 +194,50 @@ describe('setup', () => {
     expect(restarted).toEqual(['a', 'a']);
     expect(released).toEqual([ids.a]);
     expect(events.some((e) => e.kind === 'problem' && e.text.includes('Saferoom game 1'))).toBe(true);
+  });
+
+  it('a setup that fails while a tick is queued never starts a third restart', async () => {
+    let openVoice: () => void = () => {};
+    const voiceGate = new Promise<void>((r) => { openVoice = r; });
+    const voice = {
+      ensureNight: () => voiceGate, ensureGame: async () => {}, retryLeftovers: async () => {},
+      closeGame: async () => {}, closeNight: async () => {},
+    } as unknown as SaferoomVoice;
+    let firstRestart: (ok: boolean) => void = () => {};
+    runner = build({
+      voice,
+      restart: (server) => {
+        restarted.push(server.name);
+        if (restarted.length === 1) return new Promise<boolean>((r) => { firstRestart = r; });
+        return Promise.resolve(false);
+      },
+    });
+    runner.startNight(ADMIN, 1);
+    // tick 1: takes the box, starts the setup, then waits on voice.
+    await new Promise((r) => setImmediate(r));
+    const queued = runner.tick();
+    firstRestart(false);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    openVoice();
+    await queued;
+    await runner.idle();
+    expect(restarted).toEqual(['a', 'a']);
+    const g = db.prepare('SELECT end_reason, ended_at FROM saferoom_games').get() as { end_reason: string; ended_at: string | null };
+    expect(g.end_reason).toBe('lost');
+    expect(g.ended_at).not.toBeNull();
+  });
+
+  it('resuming a lost teardown says nothing to the dead box', async () => {
+    const gameId = await readyNight();
+    db.prepare("UPDATE saferoom_games SET ending_at = ?, end_reason = 'lost' WHERE id = ?").run(new Date(START).toISOString(), gameId);
+    const again = build();
+    sent = [];
+    await again.tick();
+    expect(getGame(db, gameId)!.end_reason).toBe('lost');
+    expect(sent.filter((x) => x.server === 'a')).toEqual([]);
+    expect(released).toEqual([ids.a]);
+    again.stop();
   });
 
   it('a box whose pug-match has no Saferoom mode fails its setup', async () => {

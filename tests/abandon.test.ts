@@ -90,6 +90,23 @@ describe('handleAbandon', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM bans').get()).toEqual({ n: 0 });
   });
 
+  it('never ends a Saferoom game: no abort, no ban, no requeue, no release', async () => {
+    db.prepare('UPDATE matches SET saferoom_game_id = 5, saferoom_night_id = 1 WHERE id = ?').run(matchId);
+    let asked = 0;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const d = { ...deps(), confirm: async () => { asked++; return true; } };
+      expect(await handleAbandon(d, TOKEN, IDS[2])).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(asked).toBe(0);
+    expect(db.prepare('SELECT state FROM matches WHERE id = ?').pluck().get(matchId)).toBe('live');
+    expect(released).toEqual([]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM bans').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM match_abandons').get()).toEqual({ n: 0 });
+  });
+
   it('is idempotent: the repeated heartbeat line does nothing the second time', async () => {
     await handleAbandon(deps(), TOKEN, IDS[2]);
     expect(await handleAbandon(deps(), TOKEN, IDS[2])).toBeNull();

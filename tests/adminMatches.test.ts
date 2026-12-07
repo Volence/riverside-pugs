@@ -385,6 +385,16 @@ describe('booking games and booked boxes (plan 4b final review)', () => {
     expect(res.json()).toEqual({ error: 'held by a booking; end the booking instead' });
     expect(db.prepare('SELECT status FROM servers WHERE id = ?').get(serverId)).toEqual({ status: 'live' });
   });
+
+  it('Set idle on a box a Saferoom game holds is refused, and changes nothing', async () => {
+    const serverId = addServer(db, { name: 's1', host: '1.2.3.4', port: 27015, rconPort: 27015, rconPassword: 'x', status: 'live' });
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES ('76561199000000001', 'pw')").run().lastInsertRowid);
+    db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, serverId);
+    const res = await post(`/api/admin/servers/${serverId}/idle`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: 'held by a Saferoom game; end the game instead' });
+    expect(db.prepare('SELECT status FROM servers WHERE id = ?').get(serverId)).toEqual({ status: 'live' });
+  });
 });
 
 // Its own bare app: the waiting-match wake-up is wired to a real releaser and

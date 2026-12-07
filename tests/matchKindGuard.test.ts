@@ -39,6 +39,7 @@ const ALLOWED: Record<string, number> = {
   'src/widgets.ts': 1,              // live widget's final hold: any public match /live showed, every kind
   'src/streamsView.ts': 1,          // Streams lists recent players: a scrim or tournament match is playing too
   'src/scoreCheck.ts': 1,           // token to match for a score line, every kind (a scrim's scores are checked too)
+  'src/saferoom/runner.ts': 1,      // one Saferoom game's own completed campaigns (saferoom_game_id): first-side swap, never a PUG count
 };
 
 const RAW = /state\s*=\s*'completed'|state\s+IN\s*\([^)]*'completed'/g;

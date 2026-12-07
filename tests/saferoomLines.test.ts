@@ -35,6 +35,7 @@ describe('setupLines', () => {
       'sm_pug_auto_min_players 8',
       'sm_pug_pause_limit 0',
       'sm_pug_pause_seconds 0',
+      'sm_pug_leave_budget 0',
     ]);
     noAllow(lines);
   });

@@ -228,7 +228,12 @@ export class SaferoomRunner {
       for (const g of store.openGames(this.db, night.id)) if (g.server_id === null) this.allocate(g);
       for (const g of store.openGames(this.db, night.id)) {
         // A teardown a site restart cut short: finish it.
-        if (g.ending_at !== null) { if (!this.closing.has(g.id)) await this.windDown(g.id, (g.end_reason ?? 'staff') as EndReason); continue; }
+        // A lost box is not answering: nothing is said to it.
+        if (g.ending_at !== null) {
+          const reason = (g.end_reason ?? 'staff') as EndReason;
+          if (!this.closing.has(g.id)) await this.windDown(g.id, reason, reason === 'lost');
+          continue;
+        }
         if (g.server_id === null) continue;
         if (g.ready_at === null) { if (!this.setups.has(g.id)) this.startSetup(g.id); continue; }
         this.countCampaigns(g);
@@ -272,12 +277,12 @@ export class SaferoomRunner {
     }
   }
 
-  /** Completed matches (a staff-voided one included) beyond campaigns_played:
+  /** Completed matches beyond campaigns_played:
    *  each swaps who survives first next time. Counted, not remembered, so a
    *  restart neither misses nor repeats one. */
   private countCampaigns(g: GameRow): void {
     const { n } = this.db.prepare(
-      "SELECT COUNT(*) AS n FROM matches WHERE saferoom_game_id = ? AND (state = 'completed' OR voided_at IS NOT NULL)",
+      "SELECT COUNT(*) AS n FROM matches WHERE saferoom_game_id = ? AND state = 'completed'",
     ).get(g.id) as { n: number };
     for (let i = g.campaigns_played; i < n; i++) store.noteCampaignDone(this.db, g.id);
   }
@@ -351,7 +356,12 @@ export class SaferoomRunner {
           kind: 'problem',
           text: `Saferoom game ${g.number} could not be set up on ${server.name} (${why}). The game is ended and the box is going back to the pool; add another game to carry on.`,
         });
-        // Queued, not awaited: ending a game waits for this setup to finish.
+        // Marked ending now, synchronously: a tick already queued ahead of the
+        // end below then takes the teardown branch rather than start a third
+        // setup (a third restart). Queued, not awaited: ending a game waits
+        // for this setup to finish.
+        this.closing.add(gameId);
+        store.markEnding(this.db, gameId, this.date(), 'lost');
         void this.endGame(gameId, 'lost').catch(() => {});
         return;
       }

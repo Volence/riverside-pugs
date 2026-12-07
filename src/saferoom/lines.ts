@@ -37,6 +37,8 @@ export function setupLines(night: NightRow, game: GameRow): string[] {
     'sm_pug_auto_min_players 8',
     'sm_pug_pause_limit 0',
     'sm_pug_pause_seconds 0',
+    // No abandon timer: a newcomer who drops is not ended out (src/abandon.ts skips Saferoom games too).
+    'sm_pug_leave_budget 0',
   ];
 }
 

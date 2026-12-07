@@ -237,6 +237,38 @@ describe('ServerReleaser', () => {
   });
 });
 
+describe('ServerReleaser and a Saferoom box', () => {
+  function heldBox() {
+    const db = openDb(':memory:');
+    const id = seedServer(db);
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES ('76561199000000001', 'pw')").run().lastInsertRowid);
+    db.prepare('INSERT INTO saferoom_games (night_id, number, server_id) VALUES (?, 1, ?)').run(night, id);
+    const calls: { token: string | null; abortOnly: boolean }[] = [];
+    const releaser = new ServerReleaser(db, async (_s, token, opts) => { calls.push({ token, abortOnly: !!opts.abortOnly }); });
+    return { db, id, calls, releaser };
+  }
+
+  it('a refused release still tells the plugin the aborted match is over, keeping the box', async () => {
+    const { db, id, calls, releaser } = heldBox();
+    seedMatchOn(db, id, 'aborted', 'deadtok');
+    const settled: boolean[] = [];
+    releaser.release(id, { teardown: true, restart: true }, (back) => settled.push(back));
+    await releaser.settled();
+    expect(calls).toEqual([{ token: 'deadtok', abortOnly: true }]);
+    expect(settled).toEqual([false]);
+    expect(getServer(db, id)!.status).toBe('idle');
+  });
+
+  it('never aborts a match that is live on the box (the game\'s next one)', async () => {
+    const { db, id, calls, releaser } = heldBox();
+    seedMatchOn(db, id, 'aborted', 'oldtok');
+    seedMatchOn(db, id, 'live', 'livetok');
+    releaser.release(id, { restart: true });
+    await releaser.settled();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('ServerReleaser and a gone box', () => {
   it('refuses a box whose gone_since is set, booking or not, unless it is the gone give-back', async () => {
     const db = openDb(':memory:');

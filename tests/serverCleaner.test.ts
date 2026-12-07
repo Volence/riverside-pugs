@@ -44,6 +44,13 @@ describe('makeServerCleaner', () => {
     expect(errors).not.toHaveBeenCalled();
   });
 
+  it('abortOnly (a refused release on a Saferoom box) sends sm_pug_abort and nothing else', async () => {
+    const first = { log: [] as string[] };
+    const clean = makeServerCleaner({ rcon: fakeRcon([first]), resetMap: () => 'm' });
+    await clean(SERVER, 'tok', { teardown: false, restart: false, abortOnly: true });
+    expect(first.log).toEqual(['connect', 'exec sm_pug_abort tok', 'close']);
+  });
+
   it('skips the abort without a token and still restores and checks the password', async () => {
     const first = { log: [] as string[] };
     const second = { log: [] as string[], exec: async () => passwordReply('x') };
