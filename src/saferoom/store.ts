@@ -7,6 +7,10 @@
  * A night has one password and several games; each open game holds at most
  * one box (the 'saferoom' arm of open_server_holds). A person belongs to one
  * game of the night at a time; side NULL means unassigned.
+ *
+ * Every timestamp written here is ISO 8601 from JS (callers may inject `now`),
+ * overriding the tables' datetime('now') defaults, so they compare as strings
+ * and parse as UTC.
  */
 import { randomInt } from 'node:crypto';
 import type { DB } from '../db.js';
@@ -86,23 +90,24 @@ export function openGames(db: DB, nightId: number): GameRow[] {
     .all(nightId) as GameRow[];
 }
 
-function insertGame(db: DB, nightId: number, wantedServerId: number | null): GameRow {
+function insertGame(db: DB, nightId: number, wantedServerId: number | null, now: Date): GameRow {
   const id = Number(db.prepare(
-    `INSERT INTO saferoom_games (night_id, number, wanted_server_id)
-     VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM saferoom_games WHERE night_id = ?), ?)`,
-  ).run(nightId, nightId, wantedServerId).lastInsertRowid);
+    `INSERT INTO saferoom_games (night_id, number, wanted_server_id, requested_at)
+     VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM saferoom_games WHERE night_id = ?), ?, ?)`,
+  ).run(nightId, nightId, wantedServerId, now.toISOString()).lastInsertRowid);
   return getGame(db, id)!;
 }
 
 /** Open a night with `games` games (at least 1, at most saferoom_max_games).
  *  Throws 'night_open' while another night is open. */
-export function startNight(db: DB, by: string, games: number): NightRow {
+export function startNight(db: DB, by: string, games: number, now: Date = new Date()): NightRow {
   return db.transaction(() => {
     if (openNight(db)) throw new Error('night_open');
-    const id = Number(db.prepare('INSERT INTO saferoom_nights (started_by, password) VALUES (?, ?)')
-      .run(by, newNightPassword()).lastInsertRowid);
-    const n = Math.max(1, Math.min(Math.floor(games), maxGames(db)));
-    for (let i = 0; i < n; i++) insertGame(db, id, null);
+    const id = Number(db.prepare('INSERT INTO saferoom_nights (started_by, password, started_at) VALUES (?, ?, ?)')
+      .run(by, newNightPassword(), now.toISOString()).lastInsertRowid);
+    const wanted = Number.isFinite(games) ? Math.floor(games) : 1;
+    const n = Math.max(1, Math.min(wanted, maxGames(db)));
+    for (let i = 0; i < n; i++) insertGame(db, id, null, now);
     return getNight(db, id)!;
   })();
 }
@@ -110,12 +115,14 @@ export function startNight(db: DB, by: string, games: number): NightRow {
 /** Add a game to an open night, numbered after every game it has had.
  *  Throws 'max_games' at the cap of open games, 'night_closed' if the night
  *  has ended. */
-export function addGame(db: DB, nightId: number, wantedServerId: number | null = null): GameRow {
+export function addGame(
+  db: DB, nightId: number, wantedServerId: number | null = null, now: Date = new Date(),
+): GameRow {
   return db.transaction(() => {
     const night = getNight(db, nightId);
     if (!night || night.ended_at) throw new Error('night_closed');
     if (openGames(db, nightId).length >= maxGames(db)) throw new Error('max_games');
-    return insertGame(db, nightId, wantedServerId ?? null);
+    return insertGame(db, nightId, wantedServerId ?? null, now);
   })();
 }
 
@@ -133,20 +140,22 @@ export function holdBox(db: DB, gameId: number, serverId: number): boolean {
 }
 
 /** End a game (no-op if already ended) and drop its people. */
-export function endGame(db: DB, gameId: number, reason: 'staff' | 'empty' | 'night' | 'lost'): void {
+export function endGame(
+  db: DB, gameId: number, reason: 'staff' | 'empty' | 'night' | 'lost', now: Date = new Date(),
+): void {
   db.transaction(() => {
-    db.prepare("UPDATE saferoom_games SET ended_at = datetime('now'), end_reason = ? WHERE id = ? AND ended_at IS NULL")
-      .run(reason, gameId);
+    db.prepare('UPDATE saferoom_games SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL')
+      .run(now.toISOString(), reason, gameId);
     db.prepare('DELETE FROM saferoom_people WHERE game_id = ?').run(gameId);
   })();
 }
 
 /** End every open game of the night (reason 'night'), then the night. */
-export function closeNight(db: DB, nightId: number, reason: 'staff' | 'empty'): void {
+export function closeNight(db: DB, nightId: number, reason: 'staff' | 'empty', now: Date = new Date()): void {
   db.transaction(() => {
-    for (const g of openGames(db, nightId)) endGame(db, g.id, 'night');
-    db.prepare("UPDATE saferoom_nights SET ended_at = datetime('now'), end_reason = ? WHERE id = ? AND ended_at IS NULL")
-      .run(reason, nightId);
+    for (const g of openGames(db, nightId)) endGame(db, g.id, 'night', now);
+    db.prepare('UPDATE saferoom_nights SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL')
+      .run(now.toISOString(), reason, nightId);
   })();
 }
 
@@ -203,9 +212,9 @@ export function roster(db: DB, gameId: number): { a: string[]; b: string[]; unas
 }
 
 /** The campaign the admin picked, stamped with when it was requested. */
-export function setCampaign(db: DB, gameId: number, slug: string): void {
+export function setCampaign(db: DB, gameId: number, slug: string, now: Date = new Date()): void {
   db.prepare('UPDATE saferoom_games SET campaign = ?, map_requested_at = ? WHERE id = ?')
-    .run(slug, new Date().toISOString(), gameId);
+    .run(slug, now.toISOString(), gameId);
 }
 
 /** A campaign finished: count it and swap who survives first next time. */

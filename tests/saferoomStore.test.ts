@@ -183,3 +183,33 @@ describe('game state', () => {
     expect(saferoomGameOnServer(db, s)).toBeNull();
   });
 });
+
+describe('timestamps', () => {
+  it('every timestamp the store writes is ISO', () => {
+    const ISO = /^\d{4}-\d\d-\d\dT/;
+    const night = startNight(db, ADMIN, 1, now);
+    const [g] = openGames(db, night.id);
+    expect(night.started_at).toBe(now.toISOString());
+    expect(g.requested_at).toBe(now.toISOString());
+    const g2 = addGame(db, night.id, null, now);
+    expect(g2.requested_at).toMatch(ISO);
+    markReady(db, g.id, now);
+    setEmptySince(db, g.id, now);
+    setCampaign(db, g.id, 'l4d_farm', now);
+    const got = getGame(db, g.id)!;
+    expect(got.ready_at).toMatch(ISO);
+    expect(got.empty_since).toMatch(ISO);
+    expect(got.map_requested_at).toBe(now.toISOString());
+    endGame(db, g2.id, 'staff', now);
+    expect(getGame(db, g2.id)?.ended_at).toBe(now.toISOString());
+    closeNight(db, night.id, 'staff', now);
+    expect(getGame(db, g.id)?.ended_at).toMatch(ISO);
+    const n = db.prepare('SELECT ended_at FROM saferoom_nights WHERE id = ?').get(night.id) as { ended_at: string };
+    expect(n.ended_at).toBe(now.toISOString());
+  });
+
+  it('a non-finite games count still starts one game', () => {
+    const night = startNight(db, ADMIN, Number.NaN);
+    expect(openGames(db, night.id)).toHaveLength(1);
+  });
+});
