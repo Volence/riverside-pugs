@@ -17,6 +17,9 @@
 // times out included.
 
 native bool IsInPause();   // rotoblin-az, optional
+// rotoblin-az 8.6.4-riverside3, optional: a one-shot chat line for the next
+// sm_pause, so a pause issued through a borrowed player does not name them.
+native void RotoblinSetPauseNotice(const char[] text);
 
 ConVar g_cvLeaveBudget;
 ConVar g_cvLeaveAutoUnpause;
@@ -49,6 +52,7 @@ bool g_bAbandonEnded;               // sm_pug_abandon_end ended the match as dec
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max)
 {
 	MarkNativeAsOptional("IsInPause");
+	MarkNativeAsOptional("RotoblinSetPauseNotice");
 	MarkNativeAsOptional("Score_GetTeamCampaignScore");
 	MarkNativeAsOptional("GetTankPercent");
 	MarkNativeAsOptional("GetWitchPercent");
@@ -569,10 +573,24 @@ void LeaveTryPause()
 	}
 	int c = LeaveAnyTeamClient(0);
 	if (c == -1) return;
+	// Rotoblin would announce "<c> called a pause!", naming whoever was
+	// borrowed. Say who disconnected instead (older Rotoblin: unchanged).
+	char notice[192];
+	int away = LeaveFirstAbsent();
+	if (away >= 0)
+	{
+		FormatEx(notice, sizeof(notice), "Game paused: %s disconnected.", g_sLeaveName[away]);
+		ReplaceString(notice, sizeof(notice), "{", "("); // no color tags from a name
+	}
+	else strcopy(notice, sizeof(notice), "Game paused for a disconnected player.");
+	bool noticeOk = GetFeatureStatus(FeatureType_Native, "RotoblinSetPauseNotice") == FeatureStatus_Available;
+	if (noticeOk) RotoblinSetPauseNotice(notice);
 	// Exempt from the pause budget and the pause ceiling: this is a disconnect,
 	// not a team spending one of its pauses. See pug-pause.inc.
 	PauseAllowInternal();
 	FakeClientCommand(c, "sm_pause");
+	// Rotoblin clears it itself; clear again in case sm_pause never reached it.
+	if (noticeOk) RotoblinSetPauseNotice("");
 	g_bLeavePaused = true;
 }
 
