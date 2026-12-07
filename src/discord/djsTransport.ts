@@ -491,7 +491,35 @@ export async function createDjsTransport(cfg: DiscordConfig): Promise<BotTranspo
     }
   };
 
+  /** The one overwrite an open (Saferoom Nights) category or channel has:
+   *  the bot itself, so it can manage the channels and move people. No
+   *  @everyone overwrite, so the guild's own defaults let everyone in. */
+  const openOverwrites = () => [{
+    id: client.user!.id, type: OverwriteType.Member,
+    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.MoveMembers, PermissionFlagsBits.ManageChannels],
+  }];
+  const makeOpenVoice = async (categoryId: string, name: string) => (await guild.channels.create({
+    name, type: ChannelType.GuildVoice, parent: categoryId, permissionOverwrites: openOverwrites(),
+  })).id;
+
   const voice: VoiceOps = {
+    async createOpenCategory(name, firstChannel) {
+      const category = await guild.channels.create({
+        name, type: ChannelType.GuildCategory, permissionOverwrites: openOverwrites(),
+      });
+      try {
+        return { categoryId: category.id, channelId: await makeOpenVoice(category.id, firstChannel) };
+      } catch (err) {
+        // Take the empty category back down: nothing records it anywhere else.
+        await removeChannel(category.id).catch((e: unknown) => {
+          console.error(`[discord] could not delete ${category.id} after a failed channel setup:`, e);
+        });
+        throw err;
+      }
+    },
+    async createOpenVoice(categoryId, name) {
+      return makeOpenVoice(categoryId, name);
+    },
     async createMatchChannels(name, teamA, teamB, staffRoleIds, opts) {
       const r = await createChannelSet(name, [teamA, teamB], staffRoleIds, opts?.privateView ?? false);
       return { categoryId: r.categoryId, teamAId: r.channelIds[0], teamBId: r.channelIds[1], staffDropped: r.staffDropped };
