@@ -180,3 +180,38 @@ describe('rank badges leave banned players out', () => {
     expect(playerStandings(db, 1, ids[0], new Date('2026-10-01T00:00:00Z')).sidmg).toEqual({ rank: 3, of: 8 });
   });
 });
+
+describe('Saferoom Night games', () => {
+  /** A completed Saferoom game as adoption stores it: a public scrim with no
+   *  booking, tied to its night and game. */
+  function seedSaferoom(): number {
+    const night = Number(db.prepare(
+      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-09-21 19:00:00', 'pw')",
+    ).run(ids[0]).lastInsertRowid);
+    const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number) VALUES (?, 2)').run(night).lastInsertRowid);
+    const id = seedMatchWithMap(db, { endedAt: '2026-09-21 21:00:00', kind: 'scrim', visibility: 'public', lines: lines(2000) });
+    db.prepare('UPDATE matches SET saferoom_night_id = ?, saferoom_game_id = ? WHERE id = ?').run(night, game, id);
+    return id;
+  }
+
+  it('changes nothing PUG-facing and lists only under saferoomMatches', () => {
+    const before = snapshot();
+    const id = seedSaferoom();
+    seedEndorsement(db, id, ids[2], ids[0], 'caller');
+    const after = snapshot();
+    const { saferoomMatches: sBefore, ...profBefore } = before.profile!;
+    const { saferoomMatches: sAfter, ...profAfter } = after.profile!;
+    expect({ ...after, profile: profAfter }).toEqual({ ...before, profile: profBefore });
+    expect(sBefore).toEqual([]);
+    expect(sAfter.map((m) => m.id)).toEqual([id]);
+    expect(after.profile!.matches.some((m) => m.id === id)).toBe(false);
+    expect(sAfter[0]).toMatchObject({ campaign: 'no_mercy', team: 'a', result: 'win', srDelta: null });
+  });
+
+  it('leaves out an unfinished Saferoom game and a booked scrim', () => {
+    const id = seedSaferoom();
+    db.prepare("UPDATE matches SET state = 'aborted' WHERE id = ?").run(id);
+    seedMatchWithMap(db, { endedAt: '2026-09-22 12:00:00', kind: 'scrim', visibility: 'public', lines: lines() });
+    expect(profileData(db, ids[0], null)!.saferoomMatches).toEqual([]);
+  });
+});

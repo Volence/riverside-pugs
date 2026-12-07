@@ -5458,6 +5458,8 @@ tr.is-selected td { background: color-mix(in srgb, var(--accent) 8%, transparent
 .mdbooked__kind--scrim { border-color: var(--border-strong); color: var(--text-muted); }
 .mdbooked__what { flex: 1 1 260px; min-width: 0; font-size: var(--fs-dense); }
 .mdbooked__what a { color: var(--text-bright); font-weight: 600; }
+/* A Saferoom Night game (unranked casual night) in place of the scrim strip. */
+.mdsaferoom__kind { border-color: var(--border-strong); color: var(--text-muted); }
 /* ===== Docs pages (site touchup batch C, 2026-10-23): How to play, the
    consistency help, custom campaigns, patch notes, appeal, Discord link.
    One frame (DocLayout): a sticky "On this page" column beside the panels on

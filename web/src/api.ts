@@ -451,12 +451,18 @@ export interface MatchSummary {
   players?: { a: MatchListPlayer[]; b: MatchListPlayer[] };
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
   /** Each side's top-rated player going in (else the first rostered), so a
    *  list of many matches can name a side: "alice's team". Null for a side
    *  with nobody rostered. */
   teamALead?: string | null;
   teamBLead?: string | null;
 }
+
+/** Which Saferoom Night, and which game of it, an unranked casual match was. */
+export interface SaferoomOf { nightDate: string; game: number }
 
 export interface MatchListPlayer { steamid: string; name: string; avatar: string | null }
 
@@ -836,6 +842,9 @@ export interface MatchDetail {
   abortWho?: AbortWho;
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
   /** Per-round side attribution. An empty array means this match predates
    *  round capture, which is NOT the same as a match that had no rounds. */
   rounds: {
@@ -1142,6 +1151,9 @@ export interface Profile {
     revives: number;
   };
   matches: ProfileMatch[];
+  /** Saferoom Night games, newest first, in none of the numbers. Optional so
+   *  an older response still renders. */
+  saferoomMatches?: ProfileMatch[];
   /** Events played, newest first. Optional so an older response still renders. */
   events?: ProfileEvent[];
   history: { matchId: number; sr: number }[];

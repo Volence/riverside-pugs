@@ -319,6 +319,7 @@ export function Profile(
                 </button>
               )}
             </Panel>
+            <SaferoomNights matches={data.saferoomMatches ?? []} />
             <ProfileClips steamid={steamid} />
           </div>
 
@@ -589,6 +590,43 @@ function ProfileFigures(
 }
 
 /** "Oct 23" for the phone column, where the full timestamp does not fit. */
+/** The player's Saferoom Night games (unranked casual nights), newest first,
+ *  apart from the PUG history above and in none of the page's numbers.
+ *  Nothing at all when they have played none. */
+function SaferoomNights({ matches }: { matches: ProfileData['matches'] }) {
+  if (matches.length === 0) return null;
+  return (
+    <Panel class="panel--table prof__matches prof__saferoom">
+      <h3>Saferoom Nights</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><span class="sr-only">Result</span></th>
+              <th>Campaign</th>
+              <th class="num">Score</th>
+              <th class="num prof__when">Ended</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matches.map((m) => (
+              <tr key={m.id} style={{ '--campaign': campaignTint(m.campaign) } as Record<string, string>}>
+                <td><ResultChip result={m.result} /></td>
+                <td class="campaign-cell">
+                  <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
+                  <span class="prof__when-short muted">{shortDate(m.endedAt)}</span>
+                </td>
+                <td class="num">{m.teamAScore} - {m.teamBScore}</td>
+                <td class="num muted prof__when">{fmtDate(m.endedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
 function shortDate(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);

@@ -64,3 +64,24 @@ export function completedTournament(alias?: string): string {
   const p = alias ? `${alias}.` : '';
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'tournament'`;
 }
+
+/** A finished Saferoom Night game: stored as a public scrim with no booking,
+ *  tied to its night (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md).
+ *  Never PUG stats: a profile lists these on their own, apart from the totals. */
+export function completedSaferoom(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL`;
+}
+
+/** The SQL for a match's Saferoom Night date (YYYY-MM-DD) and game number,
+ *  as two columns `srNightDate` and `srGame`, both NULL for any other match. */
+export function saferoomColumns(alias: string): string {
+  return `(SELECT substr(sn.started_at, 1, 10) FROM saferoom_nights sn WHERE sn.id = ${alias}.saferoom_night_id) AS srNightDate,
+          (SELECT sg.number FROM saferoom_games sg WHERE sg.id = ${alias}.saferoom_game_id) AS srGame`;
+}
+
+/** What the match page and the list say of a Saferoom Night game, from the
+ *  saferoomColumns pair: null for anything else. */
+export function saferoomOf(r: { srNightDate?: string | null; srGame?: number | null }): { nightDate: string; game: number } | null {
+  return r.srNightDate != null && r.srGame != null ? { nightDate: r.srNightDate, game: r.srGame } : null;
+}
