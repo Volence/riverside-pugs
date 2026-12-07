@@ -23,10 +23,10 @@
 // paused). The engine marks a client "timing out" once 4.0 s pass with no
 // packet (CNetChan::IsTimingOut, the client's "connection problem" warning;
 // constant read from engine.so). A rostered player on a team who stays timing
-// out for sm_pug_lag_pause seconds more (default 6, so ~10 s of silence) is
+// out for sm_pug_lag_pause seconds more (default 2, so ~5-6 s of silence) is
 // "lagged out": the game pauses as for a disconnect, their allowance is not
 // charged, and it unpauses when packets come back. If they really drop, the
-// disconnect takes over from there. Why not sooner: see the cvar below.
+// disconnect takes over from there. Why 2: see the cvar below.
 
 native bool IsInPause();   // rotoblin-az, optional
 // rotoblin-az 8.6.4-riverside3, optional: a one-shot chat line for the next
@@ -109,15 +109,19 @@ void LeaveInit()
 	g_cvDcTeamSeconds = CreateConVar("sm_pug_dc_team_seconds", "0",
 		"Tournament box: reconnect seconds each team has per game while a rostered player is disconnected; at zero the team forfeits the game. 0 = off.",
 		FCVAR_NOTIFY, true, 0.0, true, 3600.0);
-	// 6: the pause lands about 10 s after the last packet. Measured on the
-	// rig, 2026-12-07 (Proton client, one run each; notes in the commit): a
-	// client cut off for 10 s comes back stuck ("send reliable stream
-	// overflow", nothing sent, only a reconnect clears it) with or without a
-	// pause, and an 8-9 s cut recovered unpaused but came back stuck when a
-	// pause landed 6.5 s or more into it. A trigger at ~10 s pauses only
-	// outages that were lost anyway; a crashed game never comes back.
-	g_cvLagPause = CreateConVar("sm_pug_lag_pause", "6",
-		"Seconds a rostered player on a team may stay timing out (the engine marks it after 4 s with no packets, as from a crashed game) before the game pauses for them. A pause during a network blip that would have healed can leave that client needing a reconnect, so keep the total near 10 s. 0 = off.",
+	// 2: the pause lands 4-6 s after the last packet. Measured on a private
+	// rig, 2026-12-07 (Proton client on the runner box, two-way iptables cuts
+	// of exactly 7, 8 and 9 s, 4 interleaved runs each with the feature off
+	// and at 2): the client came back healthy 4/12 off and 7/12 at 2 (8 s
+	// cuts: 0/4 off, 4/4 at 2). A cut of 7 s or more often leaves the client
+	// stuck ("send reliable stream overflow", only a reconnect clears it)
+	// whatever the server does, so an early pause costs nothing there and
+	// the stuck client is lagged out again ~5 s after it wedges. An earlier
+	// draft used 6 on single runs that looked like a late pause (6.5 s+)
+	// broke a client; the controls above show that was the cut, not the
+	// pause. Lower (1) would also pause for 4-5 s hiccups.
+	g_cvLagPause = CreateConVar("sm_pug_lag_pause", "2",
+		"Seconds a rostered player on a team may stay timing out (the engine marks it after 4 s with no packets, as from a crashed game) before the game pauses for them. Default 2 pauses about 5 s after a crash. 0 = off.",
 		FCVAR_NOTIFY, true, 0.0, true, 60.0);
 	HookEvent("player_disconnect", Event_LeaveDisconnect, EventHookMode_Pre);
 	RegServerCmd("sm_pug_abandon_end", Cmd_AbandonEnd,
