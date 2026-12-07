@@ -355,13 +355,21 @@ export function gameLines(db: DB, b: BookingRow, server: ServerRow, logAddress?:
     `l4d_booking_captains ${quoted(captains.join(','))}`,
     ...(b.purpose === 'tournament' ? [...TOURNAMENT_LINES, ...tournamentRuleLines(bookingRules(b))] : []),
   ];
-  if (logAddress && /^[A-Za-z0-9.-]+:\d{1,5}$/.test(logAddress)) {
-    lines.push(`logaddress_add ${logAddress}`);
-    if (withSecret && server.log_secret && /^[0-9a-f]{32,64}$/.test(server.log_secret)) {
-      lines.push('sv_rcon_log 0', `sm_pug_log_secret "${server.log_secret}"`, 'sv_rcon_log 1');
-    }
+  lines.push(...logAddressLines(server, logAddress, withSecret), ...allowLines(db, b), ...bookRosterLines(db, b));
+  return lines;
+}
+
+/** Logging to the site (`logaddress_add`) when it has a well-formed log
+ *  address, plus (with `withSecret`) the box's log secret exactly as
+ *  pushLogSecret (src/logAuth.ts) sends it, logging off around it. Shared by
+ *  gameLines and the Saferoom lines (src/saferoom/lines.ts). The secret is a
+ *  console line: callers must redact it from anything they log. */
+export function logAddressLines(server: ServerRow, logAddress?: string, withSecret = true): string[] {
+  if (!logAddress || !/^[A-Za-z0-9.-]+:\d{1,5}$/.test(logAddress)) return [];
+  const lines = [`logaddress_add ${logAddress}`];
+  if (withSecret && server.log_secret && /^[0-9a-f]{32,64}$/.test(server.log_secret)) {
+    lines.push('sv_rcon_log 0', `sm_pug_log_secret "${server.log_secret}"`, 'sv_rcon_log 1');
   }
-  lines.push(...allowLines(db, b), ...bookRosterLines(db, b));
   return lines;
 }
 
