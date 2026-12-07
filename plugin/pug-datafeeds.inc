@@ -648,7 +648,7 @@ void DataFeeds_MapStart()
 }
 
 /** Roster slot for a SteamID64 or STEAM_X:Y:Z string, or -1. */
-static int DfSlotOfNetworkId(const char[] networkid)
+int DfSlotOfNetworkId(const char[] networkid)
 {
 	char id[32];
 	if (StrContains(networkid, "STEAM_") == 0)
