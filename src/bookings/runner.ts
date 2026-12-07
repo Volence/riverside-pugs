@@ -1343,7 +1343,9 @@ export class BookingRunner {
       "SELECT booking_id FROM booking_events WHERE event = 'box_dropped' AND json_extract(detail, '$.serverId') = ? ORDER BY id DESC LIMIT 1",
     ).get(server.id) as { booking_id: number } | undefined;
     console.log(`[booking] gone box ${server.name} answers again; back in the pool`);
-    publishAdminEvent({ kind: 'problem', text: `Server ${server.name} answers again after it went down under booking ${under?.booking_id ?? '?'}; it is back in the pool.` });
+    // A box a lost Saferoom game marked gone has no booking event.
+    const where = under ? ` under booking ${under.booking_id}` : '';
+    publishAdminEvent({ kind: 'problem', text: `Server ${server.name} answers again after it went down${where}; it is back in the pool.` });
     try {
       this.deps.freed?.();
     } catch (err) {

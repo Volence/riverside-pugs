@@ -71,6 +71,10 @@ export interface BoardMatch {
   /** The booking this game belongs to (plan 4b), or null for a PUG. Abort
    *  says the booking carries on, and offers no leave-out boxes, for one. */
   bookingId: number | null;
+  /** The Saferoom game this match was played in, or null. Abort says the
+   *  Saferoom server stays with the night, and offers no queue or abandon
+   *  boxes, for one. */
+  saferoomGameId: number | null;
   /** The l4d_nightmode look (time of day, weather...) the server last rolled
    *  for this match, from map_looks (src/mapLooks.ts). The plugin logs one on
    *  every round_start, so this is the map being played now. Null before the
@@ -104,7 +108,7 @@ const secondsSince = (ms: number, now: Date): number => Math.max(0, Math.floor((
 interface MatchRow {
   id: number; campaign: string; state: 'configuring' | 'live'; serverId: number | null; serverName: string | null;
   createdAt: string; wentLiveAt: string | null; leaveControl: number | null; currentMap: string | null;
-  bookingId: number | null;
+  bookingId: number | null; saferoomGameId: number | null;
   origin: string | null; kind: string | null; hrPick: number; hrPickBy: string | null; hrPickByName: string | null;
   hrPickAt: string | null; scoringRule: string; scoreModeSentAt: string | null;
 }
@@ -120,7 +124,7 @@ export function buildLiveBoard(db: DB, opts: { voice: VoiceLookup | null; now?: 
   const matches = db.prepare(
     `SELECT m.id, m.campaign, m.state, m.server_id AS serverId, s.name AS serverName,
             m.created_at AS createdAt, m.went_live_at AS wentLiveAt, m.leave_control AS leaveControl,
-            l.current_map AS currentMap, m.booking_id AS bookingId,
+            l.current_map AS currentMap, m.booking_id AS bookingId, m.saferoom_game_id AS saferoomGameId,
             m.origin, m.kind, m.hr_pick AS hrPick, m.hr_pick_by AS hrPickBy, pk.name AS hrPickByName,
             m.hr_pick_at AS hrPickAt, m.scoring_rule AS scoringRule, m.score_mode_sent_at AS scoreModeSentAt
      FROM matches m
@@ -231,6 +235,7 @@ export function buildLiveBoard(db: DB, opts: { voice: VoiceLookup | null; now?: 
         clocks,
         noShow,
         bookingId: m.bookingId,
+        saferoomGameId: m.saferoomGameId,
         look: lookFrom(lookOf.get(m.id) as LookRow | undefined),
         healthRun: {
           ...hrPickView(mode, {

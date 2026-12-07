@@ -4,6 +4,7 @@ import { addServer, type ServerRow } from '../src/serverPool.js';
 import { setSetting } from '../src/settings.js';
 import { subscribeAdminEvents, type AdminEvent } from '../src/adminFeed.js';
 import { CLEAR_LINES } from '../src/bookings/runner.js';
+import { ServerReleaser, recoverOfflineServers } from '../src/serverRelease.js';
 import { getGame, openNight, openGames, saferoomGameOnServer } from '../src/saferoom/store.js';
 import { LOST_AFTER_MS, SaferoomRunner, type SaferoomDeps } from '../src/saferoom/runner.js';
 import type { SaferoomVoice } from '../src/saferoom/voice.js';
@@ -197,33 +198,39 @@ describe('setup', () => {
   });
 
   it('a setup that fails while a tick is queued never starts a third restart', async () => {
-    let openVoice: () => void = () => {};
-    const voiceGate = new Promise<void>((r) => { openVoice = r; });
-    const voice = {
-      ensureNight: () => voiceGate, ensureGame: async () => {}, retryLeftovers: async () => {},
-      closeGame: async () => {}, closeNight: async () => {},
-    } as unknown as SaferoomVoice;
+    // Game 2 (box b) gets ready; ending it with a release held keeps the
+    // chain busy, so a tick queues behind it while game 1's setup fails.
     let firstRestart: (ok: boolean) => void = () => {};
+    let letRelease: () => void = () => {};
     runner = build({
-      voice,
       restart: (server) => {
         restarted.push(server.name);
-        if (restarted.length === 1) return new Promise<boolean>((r) => { firstRestart = r; });
+        if (server.name !== 'a') return Promise.resolve(true);
+        if (restarted.filter((n) => n === 'a').length === 1) return new Promise<boolean>((r) => { firstRestart = r; });
         return Promise.resolve(false);
       },
+      release: async (id) => {
+        released.push(id);
+        if (id === ids.b) await new Promise<void>((r) => { letRelease = r; });
+        return true;
+      },
     });
-    runner.startNight(ADMIN, 1);
-    // tick 1: takes the box, starts the setup, then waits on voice.
-    await new Promise((r) => setImmediate(r));
+    const night = runner.startNight(ADMIN, 2);
+    await runner.tick();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    const [g1, g2] = openGames(db, night.id);
+    expect(g1!.server_id).toBe(ids.a);
+    expect(getGame(db, g2!.id)!.ready_at).not.toBeNull();
+    const ending = runner.endGame(g2!.id, 'staff');
     const queued = runner.tick();
     firstRestart(false);
-    await new Promise((r) => setImmediate(r));
-    await new Promise((r) => setImmediate(r));
-    openVoice();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    letRelease();
+    await ending;
     await queued;
     await runner.idle();
-    expect(restarted).toEqual(['a', 'a']);
-    const g = db.prepare('SELECT end_reason, ended_at FROM saferoom_games').get() as { end_reason: string; ended_at: string | null };
+    expect(restarted.filter((n) => n === 'a')).toEqual(['a', 'a']);
+    const g = getGame(db, g1!.id)!;
     expect(g.end_reason).toBe('lost');
     expect(g.ended_at).not.toBeNull();
   });
@@ -274,6 +281,9 @@ describe('watching a ready game', () => {
 
   it('frees a game after saferoom_empty_minutes with nobody on, and closes the night', async () => {
     const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    box.a!.humans = [];
     await runner.tick();
     expect(getGame(db, gameId)!.empty_since).toBe(new Date(START).toISOString());
     now = START + 14 * MIN;
@@ -295,6 +305,9 @@ describe('watching a ready game', () => {
 
   it('someone connecting clears the empty clock', async () => {
     const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    box.a!.humans = [];
     await runner.tick();
     expect(getGame(db, gameId)!.empty_since).not.toBeNull();
     box.a!.extra = ['#  9 8 "newbie" STEAM_ID_PENDING 00:05 80 0 spawning 30000 10.0.0.9:27005'];
@@ -306,6 +319,9 @@ describe('watching a ready game', () => {
   it('honours the saferoom_empty_minutes setting', async () => {
     setSetting(db, 'saferoom_empty_minutes', '5');
     const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    box.a!.humans = [];
     await runner.tick();
     now = START + 5 * MIN;
     await runner.tick();
@@ -322,7 +338,9 @@ describe('watching a ready game', () => {
     expect(getGame(db, gameId)!.ended_at).toBeNull();
     now = START + MIN + LOST_AFTER_MS;
     await runner.tick();
+    await runner.idle();
     expect(getGame(db, gameId)!.end_reason).toBe('lost');
+    expect(getGame(db, gameId)!.ended_at).not.toBeNull();
     expect(released).toEqual([ids.a]);
     expect(events.some((e) => e.kind === 'problem' && e.text.includes('stopped answering'))).toBe(true);
   });
@@ -477,5 +495,264 @@ describe('admin actions', () => {
     expect(cmdsTo('a')).not.toContain('exec pug_match');
     expect(getGame(db, g.id)!.end_reason).toBe('staff');
     expect(released).toEqual([ids.a]);
+  });
+});
+
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+/** Resolves 'timeout' if `p` has not settled within a few event-loop turns. */
+async function within<T>(p: Promise<T>): Promise<T | 'timeout'> {
+  return Promise.race([p, new Promise<'timeout'>((r) => { setTimeout(() => r('timeout'), 200); })]);
+}
+const hungVoice = () => {
+  const never = () => new Promise<void>(() => {});
+  return {
+    available: () => true,
+    ensureNight: never, ensureGame: never, retryLeftovers: never, closeGame: never, closeNight: never,
+  } as unknown as SaferoomVoice;
+};
+
+describe('the chain never waits on slow work (I1)', () => {
+  it('a hung Discord voice op delays neither the tick nor setSide nor endGame', async () => {
+    runner = build({ voice: hungVoice() });
+    const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    expect(await within(runner.tick())).not.toBe('timeout');
+    expect(await within(runner.setSide(P[0]!, 'a'))).not.toBe('timeout');
+    expect(await within(runner.endGame(gameId, 'staff'))).not.toBe('timeout');
+    expect(getGame(db, gameId)!.end_reason).toBe('staff');
+  });
+
+  it('ticks never stack: one queued or running tick at a time', async () => {
+    const gameId = await readyNight();
+    let open: () => void = () => {};
+    const gate = new Promise<void>((r) => { open = r; });
+    let statuses = 0;
+    runner = build({
+      rcon: async (server, cmds) => {
+        if (cmds[0] === 'status') { statuses++; await gate; }
+        return fakeRcon(server, cmds);
+      },
+    });
+    const first = runner.tick();
+    await settle();
+    const second = runner.tick();
+    const third = runner.tick();
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    open();
+    await first;
+    expect(statuses).toBe(1);
+    await runner.tick();
+    expect(statuses).toBe(2);
+    expect(getGame(db, gameId)!.ended_at).toBeNull();
+  });
+
+  it('a lost game whose release never settles blocks neither setSide nor loadCampaign on another game', async () => {
+    let letGo: (back: boolean) => void = () => {};
+    let goneAtRelease: string | null = 'unset';
+    let optsAtRelease: unknown = null;
+    runner = build({
+      release: (id, opts) => {
+        released.push(id);
+        goneAtRelease = (db.prepare('SELECT gone_since FROM servers WHERE id = ?').get(id) as { gone_since: string | null }).gone_since;
+        optsAtRelease = opts ?? null;
+        return new Promise<boolean>((r) => { letGo = r; });
+      },
+    });
+    const night = runner.startNight(ADMIN, 2);
+    await runner.tick();
+    await runner.idle();
+    const [g1, g2] = openGames(db, night.id);
+    expect(g1!.server_id).toBe(ids.a);
+    expect(g2!.server_id).toBe(ids.b);
+    box.a!.humans = [P[0]!];
+    box.b!.humans = [P[1]!];
+    await runner.tick();
+    box.a!.down = true;
+    await runner.tick();
+    now = START + LOST_AFTER_MS;
+    expect(await within(runner.tick())).not.toBe('timeout');
+    // Ending, not ended: adoption stays refused while the release runs.
+    expect(released).toEqual([ids.a]);
+    expect(getGame(db, g1!.id)!).toMatchObject({ end_reason: 'lost', ended_at: null });
+    expect(getGame(db, g1!.id)!.ending_at).not.toBeNull();
+    expect(saferoomGameOnServer(db, ids.a)).toBeNull();
+    // I2: the box is marked gone before the release, which passes the gone give-back.
+    expect(goneAtRelease).not.toBeNull();
+    expect(optsAtRelease).toEqual({ gone: true });
+    expect(await within(runner.setSide(P[1]!, 'b'))).not.toBe('timeout');
+    expect(await within(runner.loadCampaign(g2!.id, 'death_toll'))).toEqual({ ok: true });
+    expect(await within(runner.tick())).not.toBe('timeout');
+    expect(released).toEqual([ids.a]);
+    letGo(true);
+    await runner.idle();
+    expect(getGame(db, g1!.id)!.ended_at).not.toBeNull();
+    expect(freed).toBe(1);
+    // Back in the pool after its restart: the gone flag clears.
+    expect((db.prepare('SELECT gone_since FROM servers WHERE id = ?').get(ids.a) as { gone_since: string | null }).gone_since).toBeNull();
+  });
+});
+
+describe('a lost box is marked gone (I2)', () => {
+  it('a lost box whose restart never comes back stays gone, so nothing hands it out unrestarted', async () => {
+    runner = build({ release: async (id) => { released.push(id); return false; } });
+    const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    box.a!.down = true;
+    await runner.tick();
+    now = START + LOST_AFTER_MS;
+    await runner.tick();
+    await runner.idle();
+    expect(getGame(db, gameId)!).toMatchObject({ end_reason: 'lost' });
+    expect(getGame(db, gameId)!.ended_at).not.toBeNull();
+    expect((db.prepare('SELECT gone_since FROM servers WHERE id = ?').get(ids.a) as { gone_since: string | null }).gone_since).not.toBeNull();
+  });
+
+  it('with the real releaser: a lost box whose restart fails stays offline and gone; a plain release and the offline recovery both leave it', async () => {
+    let restarts = 0;
+    const releaser = new ServerReleaser(db, async () => {}, { restart: async () => { restarts++; return false; } });
+    runner = build({
+      release: (serverId, opts) => new Promise<boolean>((resolve) => {
+        releaser.release(serverId, { restart: true, forceRestart: true, saferoom: true, gone: opts?.gone === true }, resolve);
+      }),
+    });
+    db.prepare('UPDATE servers SET restart_after_match = 1 WHERE id = ?').run(ids.a);
+    const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    box.a!.down = true;
+    await runner.tick();
+    now = START + LOST_AFTER_MS;
+    await runner.tick();
+    await runner.idle();
+    await releaser.settled();
+    expect(restarts).toBe(1);
+    expect(getGame(db, gameId)!.ended_at).not.toBeNull();
+    const row = () => db.prepare('SELECT status, gone_since FROM servers WHERE id = ?').get(ids.a) as { status: string; gone_since: string | null };
+    expect(row().status).toBe('offline');
+    expect(row().gone_since).not.toBeNull();
+    // A plain release (staff Set idle on a box that is not gone) is refused.
+    releaser.release(ids.a);
+    expect(row().status).toBe('offline');
+    // The offline recovery never flips a gone box idle without its restart.
+    expect(await recoverOfflineServers(db, releaser, async () => ({ idle: true, humans: 0 }))).toEqual([]);
+    expect(row().status).toBe('offline');
+  });
+
+  it('a staff end is not gone and releases without the gone flag', async () => {
+    let opts: unknown = 'unset';
+    runner = build({ release: async (id, o) => { released.push(id); opts = o; return true; } });
+    const gameId = await readyNight();
+    await runner.endGame(gameId, 'staff');
+    expect(opts).toBeUndefined();
+    expect((db.prepare('SELECT gone_since FROM servers WHERE id = ?').get(ids.a) as { gone_since: string | null }).gone_since).toBeNull();
+  });
+});
+
+describe('the empty timer starts after the first human (I3)', () => {
+  it('a ready game nobody ever joined is held for 30 minutes and more', async () => {
+    const gameId = await readyNight();
+    for (const m of [0, 10, 20, 30, 45]) {
+      now = START + m * MIN;
+      await runner.tick();
+    }
+    const g = getGame(db, gameId)!;
+    expect(g.ended_at).toBeNull();
+    expect(g.empty_since).toBeNull();
+    expect(released).toEqual([]);
+  });
+
+  it('after a human came and left, the game frees after saferoom_empty_minutes', async () => {
+    const gameId = await readyNight();
+    now = START + 30 * MIN;
+    await runner.tick();
+    box.a!.humans = [P[0]!];
+    now = START + 31 * MIN;
+    await runner.tick();
+    expect(getGame(db, gameId)!.seen_human_at).toBe(new Date(START + 31 * MIN).toISOString());
+    box.a!.humans = [];
+    now = START + 32 * MIN;
+    await runner.tick();
+    now = START + 46 * MIN;
+    await runner.tick();
+    expect(getGame(db, gameId)!.ended_at).toBeNull();
+    now = START + 47 * MIN;
+    await runner.tick();
+    expect(getGame(db, gameId)!.end_reason).toBe('empty');
+  });
+});
+
+describe('minor fixes', () => {
+  it('M1: a load right after a completed match uses the swapped first side', async () => {
+    const gameId = await readyNight();
+    insertMatch(gameId, 'completed');
+    sent = [];
+    expect(await runner.loadCampaign(gameId, 'death_toll')).toEqual({ ok: true });
+    const cmds = sent.flatMap((s) => s.cmds);
+    expect(cmds).toContain('sm_pug_book_commit b');
+    expect(cmds).not.toContain('sm_pug_book_commit a');
+    expect(getGame(db, gameId)!).toMatchObject({ first_side: 'b', campaigns_played: 1 });
+  });
+
+  it('M2: a box that restarted onto its boot mode is set up again, without a restart and without a failed try', async () => {
+    const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    await runner.tick();
+    expect(restarted).toEqual(['a']);
+    // The box restarted on its own: boot game type, pug-match mode gone.
+    box.a!.type = PUB;
+    sent = [];
+    await runner.tick();
+    await runner.idle();
+    expect(restarted).toEqual(['a']);
+    expect(cmdsTo('a')).toContain('exec pug_match');
+    const g = getGame(db, gameId)!;
+    expect(g.ready_at).not.toBeNull();
+    expect(g.ended_at).toBeNull();
+    expect(box.a!.type).toBe('Roto-AZ Riverside PUG');
+  });
+
+  it('M2: a box that reverts more than 3 times in a row is lost', async () => {
+    const gameId = await readyNight();
+    box.a!.humans = [P[0]!];
+    for (let i = 1; i <= 3; i++) {
+      box.a!.type = PUB;
+      now += MIN;
+      await runner.tick();
+      await runner.idle();
+      expect(getGame(db, gameId)!.ended_at, `revert ${i}`).toBeNull();
+      expect(getGame(db, gameId)!.ready_at).not.toBeNull();
+    }
+    box.a!.type = PUB;
+    now += MIN;
+    await runner.tick();
+    await runner.idle();
+    expect(getGame(db, gameId)!.end_reason).toBe('lost');
+    expect(getGame(db, gameId)!.ended_at).not.toBeNull();
+  });
+
+  it('M3: with no Discord transport voice the view says voice is off', async () => {
+    const voice = {
+      available: () => false,
+      ensureNight: async () => {}, ensureGame: async () => {}, retryLeftovers: async () => {},
+      closeGame: async () => {}, closeNight: async () => {},
+    } as unknown as SaferoomVoice;
+    runner = build({ voice });
+    runner.startNight(ADMIN, 1);
+    now = START + 5 * MIN;
+    expect(runner.view()!.voiceWarning).toMatch(/Discord voice is off/);
+  });
+
+  it('M3: with voice up but no category after a minute, the view says the channels could not be made', async () => {
+    const voice = {
+      available: () => true,
+      ensureNight: async () => {}, ensureGame: async () => {}, retryLeftovers: async () => {},
+      closeGame: async () => {}, closeNight: async () => {},
+    } as unknown as SaferoomVoice;
+    runner = build({ voice });
+    runner.startNight(ADMIN, 1);
+    now = START + 5 * MIN;
+    expect(runner.view()!.voiceWarning).toMatch(/could not be made/);
   });
 });

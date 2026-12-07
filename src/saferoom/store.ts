@@ -48,6 +48,8 @@ export interface GameRow {
   campaigns_played: number;
   empty_since: string | null;
   ending_at: string | null;
+  /** When a human was first seen on the box; the empty timer waits for it. */
+  seen_human_at: string | null;
 }
 
 export interface PersonRow {
@@ -229,6 +231,16 @@ export function noteCampaignDone(db: DB, gameId: number): void {
 
 export function setEmptySince(db: DB, gameId: number, t: Date | null): void {
   db.prepare('UPDATE saferoom_games SET empty_since = ? WHERE id = ?').run(t ? t.toISOString() : null, gameId);
+}
+
+/** A human is on the box for the first time: from now on the empty timer runs. */
+export function markSeenHuman(db: DB, gameId: number, now: Date): void {
+  db.prepare('UPDATE saferoom_games SET seen_human_at = ? WHERE id = ? AND seen_human_at IS NULL').run(now.toISOString(), gameId);
+}
+
+/** The box lost its setup (it restarted onto its boot mode): set it up again. */
+export function clearReady(db: DB, gameId: number): void {
+  db.prepare('UPDATE saferoom_games SET ready_at = NULL WHERE id = ? AND ended_at IS NULL AND ending_at IS NULL').run(gameId);
 }
 
 /** The runner finished setting the box up. */

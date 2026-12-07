@@ -1466,6 +1466,10 @@ export interface AdminOverview {
      *  server with it, so the abort dialog reads this to say so and skip
      *  the leave-out boxes. Optional for an older server. */
     bookingId?: number | null;
+    /** The Saferoom game this match belongs to, or null. Its abort keeps the
+     *  server with the night: no requeue, no abandon boxes. Optional for an
+     *  older server. */
+    saferoomGameId?: number | null;
     /** Why the ping chooser gave this match its server (src/serverPick.ts);
      *  null when it did not run. Optional for an older server. */
     serverPickNote?: string | null;
@@ -1562,6 +1566,9 @@ export interface LiveBoardMatch {
   /** The booking this game belongs to, or null for a PUG. Optional only for
    *  a browser holding new JS against an older server. */
   bookingId?: number | null;
+  /** The Saferoom game this match belongs to, or null. Optional only for a
+   *  browser holding new JS against an older server. */
+  saferoomGameId?: number | null;
   /** The night mode look the server last rolled for this match (title like
    *  "Storm", layers from the plugin's log line). Null before the first line;
    *  optional only for a browser holding new JS against an older server. */

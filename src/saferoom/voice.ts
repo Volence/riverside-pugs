@@ -55,6 +55,14 @@ export class SaferoomVoice {
     this.deps.db.prepare(`UPDATE saferoom_games SET ${col} = ? WHERE id = ?`).run(value, id);
   }
 
+  /** Whether there is a voice transport that can make the open channels now
+   *  (a bot connected, on a transport new enough). The panel says voice is
+   *  off rather than that the channels failed when it is not. */
+  available(): boolean {
+    const voice = this.deps.voice();
+    return !!voice?.createOpenCategory && !!voice.createOpenVoice;
+  }
+
   /** The night's category and Meetup, made once while the night is open. */
   ensureNight(nightId: number): Promise<void> {
     return this.serial(`night ${nightId} ensure`, async () => { await this.doEnsureNight(nightId); });

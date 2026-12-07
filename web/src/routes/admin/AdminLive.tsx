@@ -195,7 +195,7 @@ function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload
         <button type="button" class="chip" disabled={cardBusy}
           onClick={() => {
             onAbortNotice(null);
-            abortMatchAsked(run, m.id, [...m.teamA, ...m.teamB], m.bookingId, (msg) => onAbortNotice(`#${m.id}: ${msg}`));
+            abortMatchAsked(run, m.id, [...m.teamA, ...m.teamB], m.bookingId, (msg) => onAbortNotice(`#${m.id}: ${msg}`), m.saferoomGameId);
           }}>Abort</button>
       </header>
 

@@ -10,14 +10,21 @@
  *   2. a game whose last campaign completed swaps who survives first;
  *   3. a ready game gets one burst (`status` plus every Saferoom line again):
  *      who is on goes into saferoom_people, and nobody on for
- *      saferoom_empty_minutes frees the game;
+ *      saferoom_empty_minutes frees the game (counted only once a human has
+ *      been on it: a game nobody joined yet stays held); a box back on its
+ *      boot mode (it restarted) is set up again;
  *   4. a night whose games have all ended, one of them by the empty timeout,
  *      closes itself;
  *   5. voice: the night's and each game's channels, and leftovers.
  *
  * Every tick and every admin action runs on one promise chain (`work`), so
- * none of them overlap. A setup runs beside it (a restart takes a while) and
- * re-checks its game between steps; ending a game waits for its setup first.
+ * none of them overlap. Nothing slow is awaited on it: a setup runs beside it
+ * (a restart takes a while) and re-checks its game between steps; Discord
+ * voice runs beside it too (SaferoomVoice queues its own calls); a lost game's
+ * release (a forced restart of a box that may never answer) runs beside it,
+ * the game held as ending until it settles. At most one tick is queued or
+ * running at a time. Ending a game for any other reason waits for its setup
+ * and its release on the chain.
  *
  * Nothing in memory is needed to resume: after a site restart a game with a
  * box but no ready_at is set up again, a ready one carries on, and campaign
@@ -37,7 +44,7 @@ import { parseStatusPlayers } from '../practicePlayers.js';
 import { publishAdminEvent } from '../adminFeed.js';
 import { settingNumber } from '../settings.js';
 import { redactSecrets } from '../redact.js';
-import { execVerified, waitForStartup, type BoxRcon } from '../serverSetup.js';
+import { cvarValue, execVerified, isBootGameType, waitForStartup, type BoxRcon } from '../serverSetup.js';
 import { CFG_TRIES, CLEAR_LINES, GOODBYE_MS, MAP_SETTLE_MS, SETUP_SETTLE_MS, hideAllowIds, loadsOn } from '../bookings/runner.js';
 import { abortLiveMatch } from '../bookings/games.js';
 import * as store from './store.js';
@@ -53,6 +60,11 @@ export const SAFEROOM_SETUP_TRIES = 2;
  *  drops rcon for a few seconds), short enough that a dead box does not sit
  *  in the panel all night. */
 export const LOST_AFTER_MS = 3 * 60_000;
+/** A ready box that falls back to its boot mode this many times in a row
+ *  (it keeps restarting) is lost rather than set up again forever. */
+export const MAX_REVERTS = 3;
+/** The box held its config this long since its last revert: the count starts over. */
+export const REVERT_RESET_MS = 10 * 60_000;
 /** The game config a Saferoom box runs: the PUG rules, so newcomers learn the real game. */
 const GAME_CONFIG = 'standard';
 
@@ -71,8 +83,10 @@ export interface SaferoomDeps {
   rcon: BoxRcon;
   /** Give the box back with a forced restart (server.ts passes `saferoom:
    *  true`, which the releaser needs on a Saferoom-held box); resolves once it
-   *  is back (true) or reported offline (false). */
-  release(serverId: number): Promise<boolean>;
+   *  is back (true) or reported offline (false). `gone`: a lost box, marked
+   *  servers.gone_since first, so the release passes the releaser's gone
+   *  give-back (ReleaseOpts.gone). */
+  release(serverId: number, opts?: { gone: true }): Promise<boolean>;
   /** The quit-and-wait before setup, without a release (the game still holds the box). */
   restart(server: ServerRow): Promise<boolean>;
   /** A box this runner held is back in the pool and the game's hold is gone. */
@@ -135,6 +149,18 @@ export class SaferoomRunner {
   private readonly here = new Map<number, Set<string>>();
   /** When rcon to a ready game's box started failing (LOST_AFTER_MS). */
   private readonly silentSince = new Map<number, number>();
+  /** The tick queued or running, if any: tick() hands it out rather than queue another. */
+  private tickRun: Promise<void> | null = null;
+  /** The voice steps running beside the chain, if any. */
+  private voiceRun: Promise<void> | null = null;
+  /** Lost games whose teardown (release included) runs beside the chain. */
+  private readonly lostEnds = new Map<number, Promise<void>>();
+  /** Games whose ready box fell back to its boot mode: how many times in a
+   *  row and when last. Memory only: a site restart starts the count over. */
+  private readonly reverts = new Map<number, { count: number; at: number }>();
+  /** Games set up again after such a revert: the box has just restarted
+   *  itself, so the setup's first try skips the restart. */
+  private readonly resetup = new Set<number>();
 
   constructor(private readonly deps: SaferoomDeps) {
     this.db = deps.db;
@@ -163,18 +189,26 @@ export class SaferoomRunner {
     this.timer = null;
   }
 
-  /** Resolves once no tick, action or setup is running. For tests and shutdown. */
+  /** Resolves once no tick, action, setup or lost-game teardown is running.
+   *  Voice is not waited for (it runs on its own queue). For tests and shutdown. */
   async idle(): Promise<void> {
     for (;;) {
       const w = this.work;
       await w;
-      await Promise.all([...this.setups.values()]);
-      if (w === this.work && this.setups.size === 0) return;
+      await Promise.all([...this.setups.values(), ...this.lostEnds.values()]);
+      if (w === this.work && this.setups.size === 0 && this.lostEnds.size === 0) return;
     }
   }
 
+  /** Queue a tick, unless one is queued or running already: then that one is
+   *  returned, so a slow tick never has a pile of others behind it. */
   tick(): Promise<void> {
-    return this.serial('tick', () => this.doTick());
+    if (this.tickRun) return this.tickRun;
+    const run = this.serial('tick', () => this.doTick());
+    this.tickRun = run;
+    const clear = () => { if (this.tickRun === run) this.tickRun = null; };
+    run.then(clear, clear);
+    return run;
   }
 
   startNight(by: string, games: number): NightRow {
@@ -243,9 +277,18 @@ export class SaferoomRunner {
         && this.db.prepare("SELECT 1 FROM saferoom_games WHERE night_id = ? AND end_reason = 'empty'").get(night.id);
       if (ended) await this.doCloseNight('empty');
     }
-    await this.voiceSteps();
+    this.startVoice();
   }
 
+  /** The voice steps, beside the chain: Discord being slow or down must not
+   *  hold up the tick, a side click or a load. One run at a time. */
+  private startVoice(): void {
+    if (!this.deps.voice || this.voiceRun) return;
+    const run = this.voiceSteps().finally(() => { this.voiceRun = null; });
+    this.voiceRun = run;
+  }
+
+  /** Never rejects. */
   private async voiceSteps(): Promise<void> {
     const voice = this.deps.voice;
     if (!voice) return;
@@ -291,8 +334,11 @@ export class SaferoomRunner {
     const server = getServer(this.db, g.server_id!);
     if (!server) return;
     let st: string;
+    let typeReply: string | undefined;
     try {
-      [st = ''] = await this.deps.rcon(server, ['status', ...setupLines(night, g), ...placementLines(store.roster(this.db, g.id), g.first_side)]);
+      [st = '', typeReply] = await this.deps.rcon(server, [
+        'status', 'l4d_game_type_name', ...setupLines(night, g), ...placementLines(store.roster(this.db, g.id), g.first_side),
+      ]);
       this.silentSince.delete(g.id);
     } catch (err) {
       const since = this.silentSince.get(g.id) ?? this.now();
@@ -313,15 +359,53 @@ export class SaferoomRunner {
     const known = players.filter((p) => p.steamid64 !== null).map((p) => ({ steamid: p.steamid64!, name: p.name }));
     this.here.set(g.id, new Set(known.map((p) => p.steamid)));
     store.seePeople(this.db, g.id, known, this.date());
+    if (await this.reverted(g, server, typeReply)) return;
     if (players.length > 0) {
+      if (g.seen_human_at === null) store.markSeenHuman(this.db, g.id, this.date());
       if (g.empty_since !== null) store.setEmptySince(this.db, g.id, null);
       return;
     }
+    // Nobody has joined this game yet: it stays held until staff end it or
+    // close the night (owner ruling: a game opened ahead of the players must
+    // still be there when they arrive).
+    if (g.seen_human_at === null) return;
     if (g.empty_since === null) { store.setEmptySince(this.db, g.id, this.date()); return; }
     if (this.now() - Date.parse(g.empty_since) >= emptyMinutes(this.db) * 60_000) {
       console.log(`[saferoom] game ${g.id}: nobody on ${server.name} for ${emptyMinutes(this.db)} minutes; freeing it`);
       await this.windDown(g.id, 'empty');
     }
+  }
+
+  /** Whether the box has fallen back to its boot mode (it restarted: a crash,
+   *  a host reboot), which drops the standard config the setup exec'd while
+   *  the burst puts the Saferoom cvars back, so matches would be recorded as
+   *  'standard' on pub rules. If so the game is set up again (ready_at
+   *  cleared, no restart, not a failed setup try); more than MAX_REVERTS in a
+   *  row and it is lost. A reply without the cvar decides nothing. */
+  private async reverted(g: GameRow, server: ServerRow, typeReply: string | undefined): Promise<boolean> {
+    const type = cvarValue(typeReply, 'l4d_game_type_name');
+    if (type === null) return false;
+    const last = this.reverts.get(g.id);
+    if (!isBootGameType(type)) {
+      if (last && this.now() - last.at >= REVERT_RESET_MS) this.reverts.delete(g.id);
+      return false;
+    }
+    const count = (last?.count ?? 0) + 1;
+    this.reverts.set(g.id, { count, at: this.now() });
+    if (count > MAX_REVERTS) {
+      publishAdminEvent({
+        kind: 'problem',
+        text: `Saferoom game ${g.number}: ${server.name} lost its config ${count} times in a row (it keeps restarting). `
+          + 'The game is ended; add another game to carry on.',
+      });
+      await this.windDown(g.id, 'lost');
+      return true;
+    }
+    console.warn(`[saferoom] game ${g.id}: ${server.name} is back on its boot mode ("${type}"); setting it up again (${count} of ${MAX_REVERTS})`);
+    store.clearReady(this.db, g.id);
+    this.resetup.add(g.id);
+    if (!this.setups.has(g.id)) this.startSetup(g.id);
+    return true;
   }
 
   // ---- setup ----
@@ -369,7 +453,9 @@ export class SaferoomRunner {
   }
 
   private async setupOnce(gameId: number, server: ServerRow): Promise<void> {
-    if (!(await this.deps.restart(server))) throw new Error('the box did not come back from its restart');
+    // After a revert the box has just restarted itself: once, no second restart.
+    const restart = !this.resetup.delete(gameId);
+    if (restart && !(await this.deps.restart(server))) throw new Error('the box did not come back from its restart');
     if (!this.stillSettingUp(gameId)) return;
     await waitForStartup(this.deps.rcon, server, this.sleep);
     if (!this.stillSettingUp(gameId)) return;
@@ -393,8 +479,12 @@ export class SaferoomRunner {
   // ---- admin actions ----
 
   private async doLoad(gameId: number, slug: string): Promise<LoadResult> {
-    const g = store.getGame(this.db, gameId);
-    if (!g || g.ended_at) return { ok: false, error: 'no_game' };
+    const before = store.getGame(this.db, gameId);
+    if (!before || before.ended_at) return { ok: false, error: 'no_game' };
+    // A match that completed since the last tick swaps who survives first:
+    // count it now, so this placement does not commit the old side.
+    this.countCampaigns(before);
+    const g = store.getGame(this.db, gameId)!;
     if (g.server_id === null || g.ready_at === null) return { ok: false, error: 'not_ready' };
     if (this.matchesOf(gameId).some((m) => m.state === 'live')) return { ok: false, error: 'live' };
     const server = getServer(this.db, g.server_id);
@@ -434,13 +524,31 @@ export class SaferoomRunner {
    *  would later act on a box that may by then run a PUG), the plugin told,
    *  goodbye and kick, voice closed, the Saferoom cvars cleared, the box
    *  released with a restart, then the game ends. `silent`: the box is not
-   *  answering, so nothing is said to it. */
+   *  answering, so nothing is said to it.
+   *
+   *  A lost game's teardown runs beside the chain (its forced restart may take
+   *  minutes on a box that never answers): this returns once ending_at is
+   *  stamped, so adoption is refused at once, and the game ends and frees
+   *  when the release settles. The box is marked gone (servers.gone_since)
+   *  first, so if its restart never comes back nothing puts it back in the
+   *  pool with the Saferoom cvars still on it: staff Set idle and the booking
+   *  runner's gone give-back both force a restart, the offline recovery skips
+   *  it, and a plain release refuses it. */
   private async windDown(gameId: number, reason: EndReason, silent = false): Promise<void> {
     const g = store.getGame(this.db, gameId);
-    if (!g || g.ended_at) return;
+    if (!g || g.ended_at || this.lostEnds.has(gameId)) return;
     this.closing.add(gameId);
     // First of all: a go-live from here on is not adopted as this game's match.
     store.markEnding(this.db, gameId, this.date(), reason);
+    if (reason !== 'lost') return this.teardown(g, reason, silent);
+    const p = this.teardown(g, reason, silent)
+      .catch((err: unknown) => { console.error(`[saferoom] game ${gameId}: lost teardown failed:`, err); })
+      .finally(() => { this.lostEnds.delete(gameId); });
+    this.lostEnds.set(gameId, p);
+  }
+
+  private async teardown(g: GameRow, reason: EndReason, silent: boolean): Promise<void> {
+    const gameId = g.id;
     try {
       const setup = this.setups.get(gameId);
       if (setup) await setup;
@@ -462,15 +570,21 @@ export class SaferoomRunner {
         await this.sleep(GOODBYE_MS);
         await this.bestEffort(gameId, server, 'kick', [GOODBYE_KICK]);
       }
-      try {
-        await this.deps.voice?.closeGame(gameId);
-      } catch (err) {
-        console.error(`[saferoom] game ${gameId}: voice close failed:`, err);
+      // Beside the chain: Discord being slow must not hold the box.
+      const voice = this.deps.voice;
+      if (voice) {
+        void voice.closeGame(gameId).catch((err: unknown) => { console.error(`[saferoom] game ${gameId}: voice close failed:`, err); });
       }
       if (server && !silent) await this.bestEffort(gameId, server, 'clearing the Saferoom cvars', [...CLEAR_LINES]);
       if (g.server_id !== null) {
+        const lost = reason === 'lost';
+        if (lost) {
+          this.db.prepare('UPDATE servers SET gone_since = ? WHERE id = ? AND gone_since IS NULL').run(this.date().toISOString(), g.server_id);
+        }
         try {
-          await this.deps.release(g.server_id);
+          const back = await (lost ? this.deps.release(g.server_id, { gone: true }) : this.deps.release(g.server_id));
+          // Restarted and back in the pool: nothing of the game is left on it.
+          if (lost && back) this.db.prepare('UPDATE servers SET gone_since = NULL WHERE id = ?').run(g.server_id);
         } catch (err) {
           console.error(`[saferoom] game ${gameId}: releasing server ${g.server_id} failed:`, err);
         }
@@ -489,17 +603,27 @@ export class SaferoomRunner {
       this.lastMap.delete(gameId);
       this.here.delete(gameId);
       this.silentSince.delete(gameId);
+      this.reverts.delete(gameId);
+      this.resetup.delete(gameId);
     }
   }
 
   private async doCloseNight(reason: 'staff' | 'empty'): Promise<void> {
     const night = store.openNight(this.db);
     if (!night) return;
-    for (const g of store.openGames(this.db, night.id)) await this.windDown(g.id, 'night');
-    try {
-      await this.deps.voice?.closeNight(night.id);
-    } catch (err) {
-      console.error(`[saferoom] night ${night.id}: voice close failed:`, err);
+    for (const g of store.openGames(this.db, night.id)) {
+      // A lost game keeps its reason, and its release carries on beside the
+      // chain (it ends here with the night; the release settles later).
+      if (g.ending_at !== null && g.end_reason === 'lost') {
+        await this.windDown(g.id, 'lost', true);
+        store.endGame(this.db, g.id, 'lost', this.date());
+        continue;
+      }
+      await this.windDown(g.id, 'night');
+    }
+    const voice = this.deps.voice;
+    if (voice) {
+      void voice.closeNight(night.id).catch((err: unknown) => { console.error(`[saferoom] night ${night.id}: voice close failed:`, err); });
     }
     store.closeNight(this.db, night.id, reason, this.date());
     console.log(`[saferoom] night ${night.id} closed (${reason})`);
@@ -549,7 +673,7 @@ export class SaferoomRunner {
     if (!night) return null;
     const games = this.db.prepare('SELECT * FROM saferoom_games WHERE night_id = ? ORDER BY number').all(night.id) as GameRow[];
     let voiceWarning: string | null = null;
-    if (!this.deps.voice) voiceWarning = 'Discord voice is off (no bot configured); the night runs without channels.';
+    if (!this.deps.voice?.available()) voiceWarning = 'Discord voice is off (no bot connected); the night runs without channels.';
     else if (!night.voice_category_id && this.now() - Date.parse(night.started_at) > 60_000) {
       voiceWarning = 'The Discord channels could not be made (see the site log); the night runs without them.';
     }

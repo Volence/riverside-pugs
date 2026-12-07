@@ -241,3 +241,14 @@ describe('SaferoomVoice.closeNight', () => {
     expect(nightRow(night.id).voice_category_id).toBeNull();
   });
 });
+
+describe('SaferoomVoice.available', () => {
+  it('is true with a connected transport that has the open channel calls, false otherwise', () => {
+    connected = true;
+    expect(sv.available()).toBe(true);
+    connected = false;
+    expect(sv.available()).toBe(false);
+    const bare = { ...fv.ops, createOpenCategory: undefined, createOpenVoice: undefined } as VoiceOps;
+    expect(new SaferoomVoice({ db, voice: () => bare }).available()).toBe(false);
+  });
+});

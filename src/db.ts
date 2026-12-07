@@ -3017,6 +3017,10 @@ export function openDb(path: string): DB {
   // Saferoom Nights: stamped when the runner starts ending a game (before the
   // abort), so a go-live during the teardown is not adopted as a new match.
   ensureColumn(db, 'saferoom_games', 'ending_at', 'TEXT');
+  // Saferoom Nights: when the runner first saw a human on the game's box. The
+  // empty timer runs only after that, so a game nobody has joined yet stays
+  // held until staff end it or close the night.
+  ensureColumn(db, 'saferoom_games', 'seen_human_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

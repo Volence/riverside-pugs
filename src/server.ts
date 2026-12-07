@@ -2645,8 +2645,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const saferoomRunner = new SaferoomRunner({
     db: deps.db,
     rcon: deps.bookingRcon ?? realServerRcon,
-    release: (serverId) => new Promise<boolean>((resolve) => {
-      releaser.release(serverId, { restart: true, forceRestart: true, saferoom: true }, resolve);
+    // A lost game's box is marked gone first; `gone` passes the releaser's gone check.
+    release: (serverId, opts) => new Promise<boolean>((resolve) => {
+      releaser.release(serverId, { restart: true, forceRestart: true, saferoom: true, gone: opts?.gone === true }, resolve);
     }),
     restart: (server) => restarter.restart(server),
     freed: () => holdFreed(),

@@ -5,7 +5,7 @@ import { setSetting } from '../src/settings.js';
 import {
   openNight, startNight, addGame, openGames, getGame, holdBox, endGame, closeNight,
   seePeople, setSide, roster, setCampaign, noteCampaignDone, setEmptySince,
-  saferoomGameOnServer, markReady,
+  saferoomGameOnServer, markReady, markSeenHuman, clearReady, markEnding,
 } from '../src/saferoom/store.js';
 
 const ADMIN = '76561199000000001';
@@ -211,5 +211,28 @@ describe('timestamps', () => {
   it('a non-finite games count still starts one game', () => {
     const night = startNight(db, ADMIN, Number.NaN);
     expect(openGames(db, night.id)).toHaveLength(1);
+  });
+});
+
+describe('seen_human_at and clearReady', () => {
+  it('markSeenHuman stamps the first sighting only', () => {
+    const night = startNight(db, ADMIN, 1, now);
+    const g = openGames(db, night.id)[0]!;
+    expect(g.seen_human_at).toBeNull();
+    markSeenHuman(db, g.id, now);
+    markSeenHuman(db, g.id, new Date(now.getTime() + 60_000));
+    expect(getGame(db, g.id)!.seen_human_at).toBe(now.toISOString());
+  });
+
+  it('clearReady drops ready_at on an open game, never on one being ended', () => {
+    const night = startNight(db, ADMIN, 2, now);
+    const [g1, g2] = openGames(db, night.id);
+    markReady(db, g1!.id, now);
+    markReady(db, g2!.id, now);
+    clearReady(db, g1!.id);
+    expect(getGame(db, g1!.id)!.ready_at).toBeNull();
+    markEnding(db, g2!.id, now, 'lost');
+    clearReady(db, g2!.id);
+    expect(getGame(db, g2!.id)!.ready_at).toBe(now.toISOString());
   });
 });

@@ -33,7 +33,8 @@ stats and replays, and everything gives itself back when the night is over.
 - After a game (campaign) ends, the server stays put (no auto-advance) until the admin picks the next map.
   Sides carry over unless an admin moves someone.
 - Close: manually (whole night or one game), or a game auto-frees after N minutes with no humans on its
-  server (setting, default 15). When the last game of a night has freed, the night closes. Freed servers
+  server (setting, default 15), counted only once someone has joined that game; a game nobody has joined
+  yet stays held until staff end it or close the night. When the last game of a night has freed, the night closes. Freed servers
   go back to the pool and their channels are removed.
 
 ## Non-goals

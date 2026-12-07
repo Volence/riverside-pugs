@@ -13,7 +13,7 @@ describe('saferoom nights schema', () => {
     ]);
     expect(columns(db, 'saferoom_games')).toEqual([
       'id', 'night_id', 'number', 'server_id', 'wanted_server_id', 'requested_at', 'ready_at', 'ended_at', 'end_reason',
-      'voice_a_id', 'voice_b_id', 'campaign', 'map_requested_at', 'first_side', 'campaigns_played', 'empty_since', 'ending_at',
+      'voice_a_id', 'voice_b_id', 'campaign', 'map_requested_at', 'first_side', 'campaigns_played', 'empty_since', 'ending_at', 'seen_human_at',
     ]);
     expect(columns(db, 'saferoom_people')).toEqual(['night_id', 'game_id', 'steamid', 'name', 'side', 'seen_at']);
   });
