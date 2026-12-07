@@ -50,6 +50,7 @@ bool g_bBookPlace[MAXPLAYERS + 1]; // place this client on their side (arrival, 
 int g_iBookTries[MAXPLAYERS + 1];
 int g_iBookRole[MAXPLAYERS + 1];   // the role last seen for this client; a change re-arms the placement
 float g_fBookToldAt[MAXPLAYERS + 1];
+ConVar g_cvBookMode;               // "saferoom": newcomer wording and ready-up only at 4v4 (Saferoom Nights)
 
 void Book_Init()
 {
@@ -59,18 +60,60 @@ void Book_Init()
 	RegServerCmd("sm_pug_book_commit", Cmd_BookCommit, "sm_pug_book_commit <a|b> - make the staged people active; that side survives first on this campaign's first map");
 	RegServerCmd("sm_pug_book_clear", Cmd_BookClear, "sm_pug_book_clear - forget the booked scrim's people (the booking ended)");
 	RegServerCmd("sm_pug_book_status", Cmd_BookStatus, "sm_pug_book_status [steamid64] - counts, the first side, and one id's role");
+	g_cvBookMode = CreateConVar("sm_pug_book_mode", "", "\"saferoom\": a Saferoom Night lobby (newcomer wording, ready-up only at 4v4); empty: a booked scrim. sm_pug_book_clear resets it.", FCVAR_DONTRECORD);
+	// Readyup's ready commands (sm_r is Rotoblin's alias). Refused only during
+	// the ready-up (MS_None), so a live pause's unpause is never touched.
+	AddCommandListener(Book_ListenReady, "sm_ready");
+	AddCommandListener(Book_ListenReady, "sm_r");
 }
 
 /** A booked scrim's people are loaded and the box is booked right now (l4d_booking's
  *  password is set): the placement runs and the lock holds for an auto-tracked match. */
 bool Book_Active()
 {
-	if (!g_bBookLoaded || g_hBook.Size == 0) return false;
+	if (!g_bBookLoaded) return false;
+	// A Saferoom Night commits an empty list before a mentor has put anyone on
+	// a side: everyone waits in spectator until then. A booking never does.
+	if (g_hBook.Size == 0 && !Book_ModeIsSaferoom()) return false;
 	ConVar cv = FindConVar("l4d_booking_password");
 	if (cv == null) return false;
 	char pass[8];
 	cv.GetString(pass, sizeof(pass));
 	return pass[0] != '\0';
+}
+
+static bool Book_ModeIsSaferoom()
+{
+	char mode[16];
+	g_cvBookMode.GetString(mode, sizeof(mode));
+	return StrEqual(mode, "saferoom");
+}
+
+/** A Saferoom Night lobby: the booking path is active and sm_pug_book_mode is "saferoom". */
+bool Book_Saferoom()
+{
+	return Book_Active() && Book_ModeIsSaferoom();
+}
+
+static int Book_HumansOn(int team)
+{
+	int n = 0;
+	for (int c = 1; c <= MaxClients; c++)
+	{
+		if (IsClientInGame(c) && !IsFakeClient(c) && GetClientTeam(c) == team) n++;
+	}
+	return n;
+}
+
+/** In a Saferoom lobby, ready-up opens only with 4 humans on each team. */
+public Action Book_ListenReady(int client, const char[] command, int argc)
+{
+	if (client < 1 || client > MaxClients || !IsClientInGame(client)) return Plugin_Continue;
+	if (g_State != MS_None || !Book_Saferoom()) return Plugin_Continue;
+	int sur = Book_HumansOn(TEAM_SURVIVOR), inf = Book_HumansOn(TEAM_INFECTED);
+	if (sur >= 4 && inf >= 4) return Plugin_Continue;
+	PrintToChat(client, "[Saferoom] Ready-up opens at 4v4 (now %d v %d).", sur, inf);
+	return Plugin_Handled;
 }
 
 static bool Book_IsId64(const char[] id)
@@ -157,6 +200,7 @@ public Action Cmd_BookClear(int args)
 	g_hBook.Clear();
 	g_bBookLoaded = false;
 	g_iBookFirst = 0;
+	g_cvBookMode.SetString("");
 	for (int c = 0; c <= MaxClients; c++)
 	{
 		g_bBookPlace[c] = false;
@@ -178,10 +222,12 @@ public Action Cmd_BookStatus(int args)
 		GetCmdArg(1, id, sizeof(id));
 		if (!g_hBook.GetValue(id, role)) role = 0;
 	}
-	PrintToServer("PUGOK book loaded=%d ids=%d staged=%d first=%s firstmap=%d active=%d teamlock=%d role=%d",
+	char mode[16];
+	g_cvBookMode.GetString(mode, sizeof(mode));
+	PrintToServer("PUGOK book loaded=%d ids=%d staged=%d first=%s firstmap=%d active=%d teamlock=%d role=%d mode=%s",
 		g_bBookLoaded ? 1 : 0, g_hBook.Size, g_hBookStaged == null ? -1 : g_hBookStaged.Size,
 		g_iBookFirst == BOOK_SIDE_A ? "a" : g_iBookFirst == BOOK_SIDE_B ? "b" : "none",
-		Book_FirstHalfOfFirstMap() ? 1 : 0, Book_Active() ? 1 : 0, TeamLockActive() ? 1 : 0, role);
+		Book_FirstHalfOfFirstMap() ? 1 : 0, Book_Active() ? 1 : 0, TeamLockActive() ? 1 : 0, role, mode);
 	return Plugin_Handled;
 }
 
@@ -271,6 +317,7 @@ void Book_Pass()
 	// self-started): its roster is the authority, not a booking list.
 	if (g_State != MS_None && !g_bSelfStarted) return;
 	bool tracked = g_State == MS_Pending || g_State == MS_Live;
+	bool saferoom = Book_Saferoom();
 	for (int c = 1; c <= MaxClients; c++)
 	{
 		if (!IsClientInGame(c) || IsFakeClient(c) || IsClientSourceTV(c)) continue;
@@ -294,26 +341,37 @@ void Book_Pass()
 			if (role == 0 && GetUserAdmin(c) != INVALID_ADMIN_ID) continue;
 			if (!onSide) continue;
 			ChangeClientTeam(c, TEAM_SPEC);
-			if (role == BOOK_WATCH) Book_Tell(c, "[Booking] You can watch this scrim. To play, ask a captain to type !sub with your name.");
+			if (saferoom) Book_Tell(c, "[Saferoom] Welcome! Hang tight, a mentor will put you on a side.");
+			else if (role == BOOK_WATCH) Book_Tell(c, "[Booking] You can watch this scrim. To play, ask a captain to type !sub with your name.");
 			else Book_Tell(c, "[Booking] You are not on this booking. A captain can type !allow with your name to let you watch, or !sub to let you play.");
 			continue;
 		}
 		int want = Book_TeamOfSide(role);
 		if (want == 0) continue;
-		if (have == want) { g_bBookPlace[c] = false; g_iBookTries[c] = 0; continue; }
+		if (have == want)
+		{
+			// Saferoom: say which side once the placement (arrival, role change,
+			// a move made here) has landed.
+			if (saferoom && g_bBookPlace[c]) Book_Tell(c, role == BOOK_SIDE_A ? "[Saferoom] You are on Side A." : "[Saferoom] You are on Side B.");
+			g_bBookPlace[c] = false;
+			g_iBookTries[c] = 0;
+			continue;
+		}
 		if (onSide)
 		{
 			ChangeClientTeam(c, TEAM_SPEC);
 			g_bBookPlace[c] = true;
 			g_iBookTries[c] = 0;
-			Book_Tell(c, "[Booking] That is the other side's team. Moving you to your own.");
+			if (saferoom) Book_Tell(c, "[Saferoom] That is the other side. Moving you to yours.");
+			else Book_Tell(c, "[Booking] That is the other side's team. Moving you to your own.");
 			continue;
 		}
 		if (!g_bBookPlace[c]) continue; // sitting out by choice
 		if (g_iBookTries[c] >= BOOK_PLACE_TRIES)
 		{
 			g_bBookPlace[c] = false;
-			Book_Tell(c, "[Booking] Your side's team is full, so you stay in spectator. Join it when a slot opens.");
+			if (saferoom) Book_Tell(c, "[Saferoom] Your side is full, so you stay in spectator for now.");
+			else Book_Tell(c, "[Booking] Your side's team is full, so you stay in spectator. Join it when a slot opens.");
 			continue;
 		}
 		g_iBookTries[c]++;
