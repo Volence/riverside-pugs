@@ -50,6 +50,7 @@ bool g_bBookPlace[MAXPLAYERS + 1]; // place this client on their side (arrival, 
 int g_iBookTries[MAXPLAYERS + 1];
 int g_iBookRole[MAXPLAYERS + 1];   // the role last seen for this client; a change re-arms the placement
 float g_fBookToldAt[MAXPLAYERS + 1];
+float g_fBookRefusedAt[MAXPLAYERS + 1]; // GetEngineTime of the last "ready-up opens at 4v4" notice
 ConVar g_cvBookMode;               // "saferoom": newcomer wording and ready-up only at 4v4 (Saferoom Nights)
 
 void Book_Init()
@@ -65,6 +66,15 @@ void Book_Init()
 	// the ready-up (MS_None), so a live pause's unpause is never touched.
 	AddCommandListener(Book_ListenReady, "sm_ready");
 	AddCommandListener(Book_ListenReady, "sm_r");
+	// l4dready's own ready paths (deploy/plugins-src/l4dready.sp, 8.6.2):
+	// its secret ready commands, chat words in its say/say_team handler, and
+	// "Vote Yes" (the F1 key) during the ready-up.
+	AddCommandListener(Book_ListenReady, "sm_bonesaw");
+	AddCommandListener(Book_ListenReady, "sm_trophy");
+	AddCommandListener(Book_ListenReady, "sm_harrypotter");
+	AddCommandListener(Book_ListenSay, "say");
+	AddCommandListener(Book_ListenSay, "say_team");
+	AddCommandListener(Book_ListenVote, "Vote");
 }
 
 /** A booked scrim's people are loaded and the box is booked right now (l4d_booking's
@@ -105,15 +115,96 @@ static int Book_HumansOn(int team)
 	return n;
 }
 
+/** A Saferoom lobby below 4v4: ready-up stays shut. sur/inf get the team counts. */
+static bool Book_ReadyShut(int &sur, int &inf)
+{
+	sur = 0;
+	inf = 0;
+	if (g_State != MS_None || !Book_Saferoom()) return false;
+	sur = Book_HumansOn(TEAM_SURVIVOR);
+	inf = Book_HumansOn(TEAM_INFECTED);
+	return sur < 4 || inf < 4;
+}
+
+/** The refusal notice, once per attempt: "!ready" in chat reaches both the say
+ *  listener and, through SourceMod's chat trigger, the sm_ready one. */
+static void Book_TellReadyShut(int client, int sur, int inf)
+{
+	float now = GetEngineTime();
+	if (g_fBookRefusedAt[client] > 0.0 && now - g_fBookRefusedAt[client] < 1.0) return;
+	g_fBookRefusedAt[client] = now;
+	PrintToChat(client, "[Saferoom] Ready-up opens at 4v4 (now %d v %d).", sur, inf);
+}
+
+/** l4dready's say handler and Vote listener are SourceHook pre-hooks of their
+ *  own, which a listener's Plugin_Handled does not stop (it only stops the
+ *  engine's command), so a ready they set is taken back on the next frame. */
+static void Book_QueueUndoReady(int client, bool tell)
+{
+	DataPack dp = new DataPack();
+	dp.WriteCell(GetClientUserId(client));
+	dp.WriteCell(tell);
+	RequestFrame(Book_UndoReady, dp);
+}
+
+public void Book_UndoReady(DataPack dp)
+{
+	dp.Reset();
+	int client = GetClientOfUserId(dp.ReadCell());
+	bool tell = dp.ReadCell();
+	delete dp;
+	if (client < 1 || !IsClientInGame(client)) return;
+	int sur, inf;
+	if (!Book_ReadyShut(sur, inf)) return;
+	if (!InReadyUp() || GetFeatureStatus(FeatureType_Native, "IsReady") != FeatureStatus_Available) return;
+	if (!IsReady(client)) return;
+	FakeClientCommand(client, "sm_unready");
+	if (tell) Book_TellReadyShut(client, sur, inf);
+}
+
 /** In a Saferoom lobby, ready-up opens only with 4 humans on each team. */
 public Action Book_ListenReady(int client, const char[] command, int argc)
 {
 	if (client < 1 || client > MaxClients || !IsClientInGame(client)) return Plugin_Continue;
-	if (g_State != MS_None || !Book_Saferoom()) return Plugin_Continue;
-	int sur = Book_HumansOn(TEAM_SURVIVOR), inf = Book_HumansOn(TEAM_INFECTED);
-	if (sur >= 4 && inf >= 4) return Plugin_Continue;
-	PrintToChat(client, "[Saferoom] Ready-up opens at 4v4 (now %d v %d).", sur, inf);
+	int sur, inf;
+	if (!Book_ReadyShut(sur, inf)) return Plugin_Continue;
+	Book_TellReadyShut(client, sur, inf);
 	return Plugin_Handled;
+}
+
+/** A chat word l4dready's say handler readies on: "!r" / "/r" (either case),
+ *  or "ready" (any case) starting at index 1, such as "!ready" or "/READY". */
+static bool Book_IsReadyWord(const char[] text)
+{
+	char word[64];
+	strcopy(word, sizeof(word), text);
+	TrimString(word);
+	if (StrEqual(word, "!r", false) || StrEqual(word, "/r", false)) return true;
+	return StrContains(word, "ready", false) == 1;
+}
+
+public Action Book_ListenSay(int client, const char[] command, int argc)
+{
+	if (argc < 1 || client < 1 || client > MaxClients || !IsClientInGame(client)) return Plugin_Continue;
+	int sur, inf;
+	if (!Book_ReadyShut(sur, inf) || !InReadyUp()) return Plugin_Continue;
+	char text[64];
+	GetCmdArg(1, text, sizeof(text));
+	if (!Book_IsReadyWord(text)) return Plugin_Continue;
+	Book_TellReadyShut(client, sur, inf);
+	Book_QueueUndoReady(client, false);
+	return Plugin_Handled;
+}
+
+/** "Vote Yes" readies in l4dready's ready-up unless a real vote is on. Never
+ *  blocked (a real vote must count); a ready it set is taken back. */
+public Action Book_ListenVote(int client, const char[] command, int argc)
+{
+	if (client < 1 || client > MaxClients || !IsClientInGame(client)) return Plugin_Continue;
+	int sur, inf;
+	if (!Book_ReadyShut(sur, inf)) return Plugin_Continue;
+	Book_QueueUndoReady(client, true);
+	return Plugin_Continue;
 }
 
 static bool Book_IsId64(const char[] id)
