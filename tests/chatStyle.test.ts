@@ -148,6 +148,19 @@ describe('checkMatchChatStyle', () => {
     expect(checkMatchChatStyle(db, 900, NOW)).toEqual([]);
   });
 
+  it('posts with the account\'s earlier Steam names once Steam answers', async () => {
+    const out = runChatStyleCheck(db, 900, NOW, async () => ['Su1C1D4L 4Ng3L', 'Touch Love']);
+    expect(out).toHaveLength(1);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0].steamNames).toEqual(['Su1C1D4L 4Ng3L', 'Touch Love']);
+  });
+
+  it('still posts, without names, when Steam does not answer', async () => {
+    runChatStyleCheck(db, 900, NOW, async () => { throw new Error('down'); });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0].steamNames).toBeUndefined();
+  });
+
   it('never throws into the sweep', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     db.exec('DROP TABLE chat_style_alerts');

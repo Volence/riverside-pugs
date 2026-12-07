@@ -148,6 +148,9 @@ export type AdminEvent =
     kind: 'chat_style_match'; steamid: string; matchId: number; personId: number; personLabel: string;
     rank: number; field: number; member: string; memberName: string; lines: number; shared: string[];
     alsoFingerprint: boolean; nearest: { steamid: string; evader: boolean }[];
+    /** The account's earlier Steam names, newest first (src/steamAliases.ts).
+     *  Absent when Steam did not answer; [] when it has none. */
+    steamNames?: string[];
   }
   /** A ban appeal was filed, or denied at once for a slur. Quiet appeals
    *  (by staff, or from a restricted ticket) never publish this. */

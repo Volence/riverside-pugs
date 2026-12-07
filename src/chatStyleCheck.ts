@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import { getSetting } from './settings.js';
-import { publishAdminEvent } from './adminFeed.js';
+import { publishAdminEvent, type AdminEvent } from './adminFeed.js';
+import { fetchSteamAliases } from './steamAliases.js';
 import { resolveAlias } from './aliases.js';
 import { getPlayer } from './players.js';
 import { allTypedLines, rankFor, sharedWords, styleCounts, styleSpace, type StyleCounts } from './chatStyle.js';
@@ -73,7 +74,9 @@ export interface ChatStyleOutcome {
   matchId: number; steamid: string; personId: number; rank: number; member: string; alsoFingerprint: boolean;
 }
 
-export function checkMatchChatStyle(db: DB, matchId: number, now = new Date()): ChatStyleOutcome[] {
+type Publish = (e: AdminEvent) => void;
+
+export function checkMatchChatStyle(db: DB, matchId: number, now = new Date(), publish: Publish = publishAdminEvent): ChatStyleOutcome[] {
   if (chatStyleMode(db) === 'off') return [];
   const people = openPeople(db).map((p) => ({ id: p.id, label: p.label, members: new Set(steamMembersOf(db, p.id).map((m) => resolveAlias(db, m))) }));
   if (people.length === 0) return [];
@@ -105,7 +108,7 @@ export function checkMatchChatStyle(db: DB, matchId: number, now = new Date()): 
         `INSERT OR IGNORE INTO chat_style_alerts (steamid, person_id, rank, score, member, lines, field, shared_json, match_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(steamid, person.id, at + 1, top[at].score, member, n, ranked.length, JSON.stringify(shared), matchId, now.toISOString());
-      publishAdminEvent({
+      publish({
         kind: 'chat_style_match', steamid, matchId, personId: person.id, personLabel: person.label,
         rank: at + 1, field: ranked.length, member, memberName: getPlayer(db, member)?.name ?? member,
         lines: n, shared, alsoFingerprint,
@@ -117,11 +120,25 @@ export function checkMatchChatStyle(db: DB, matchId: number, now = new Date()): 
   return out;
 }
 
+type FetchAliases = (steamid: string) => Promise<string[] | null>;
+
 /** The sweep's entry point: a failure is logged with the match id and never
- *  reaches the sweep. */
-export function runChatStyleCheck(db: DB, matchId: number, now = new Date()): ChatStyleOutcome[] {
+ *  reaches the sweep. Each post waits for the account's earlier Steam names
+ *  (src/steamAliases.ts, up to 5 s) and goes out without them if Steam does
+ *  not answer. Alerts are rare, so this is one request now and then. */
+export function runChatStyleCheck(
+  db: DB, matchId: number, now = new Date(), fetchAliases: FetchAliases = (id) => fetchSteamAliases(id),
+): ChatStyleOutcome[] {
   try {
-    return checkMatchChatStyle(db, matchId, now);
+    const held: AdminEvent[] = [];
+    const out = checkMatchChatStyle(db, matchId, now, (e) => held.push(e));
+    for (const e of held) {
+      const id = e.kind === 'chat_style_match' ? e.steamid : null;
+      void (id ? fetchAliases(id).catch(() => null) : Promise.resolve(null))
+        .then((names) => publishAdminEvent(e.kind === 'chat_style_match' && names ? { ...e, steamNames: names } : e))
+        .catch((err) => console.error(`[chatstyle] could not post a chat style match for match ${matchId}:`, err));
+    }
+    return out;
   } catch (err) {
     console.error(`[chatstyle] chat style check failed for match ${matchId}:`, err);
     return [];

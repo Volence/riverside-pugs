@@ -446,10 +446,13 @@ export class AdminFeedPoster {
           ? ` Shared words: ${e.shared.map((w) => `\`${w.replace(/`/g, "'")}\``).join(' ')}.`
           : '';
         const nearest = e.nearest.map((n) => `${this.name(n.steamid)}${n.evader ? ' (evader)' : ''}`).join(', ');
+        const steamNames = e.steamNames === undefined ? ''
+          : e.steamNames.length === 0 ? ' Earlier Steam names: none.'
+            : ` Earlier Steam names: ${e.steamNames.map((n) => `\`${clipTo(n, 40).replace(/`/g, "'")}\``).join(', ')}.`;
         return {
           text: clipTo(`${head} ${this.name(e.steamid)} types like known evader ${label}: their account `
             + `${this.name(e.member)} is #${e.rank} nearest of ${e.field} by chat style, from ${e.lines} typed lines `
-            + `(match [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})).${words} Nearest: ${nearest}. `
+            + `(match [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})).${words} Nearest: ${nearest}.${steamNames} `
             + 'Nothing was done to the account. Chat style alone is not proof: read the chat. '
             + `[File](${this.file(e.steamid)}) · [Alts](${desk})`, 3900),
           color: COLOR.problem,

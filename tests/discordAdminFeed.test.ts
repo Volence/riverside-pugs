@@ -564,6 +564,21 @@ describe('admin feed', () => {
     expect(JSON.stringify(hold)).toContain('a VPN or hosting connection');
   });
 
+  it('a chat style post lists the account\'s earlier Steam names, or says it has none', async () => {
+    const base = {
+      kind: 'chat_style_match' as const, steamid: IDS[1], matchId, personId: 1, personLabel: 'TRUTH', rank: 1, field: 150,
+      member: IDS[2], memberName: 'ego', lines: 36, shared: ['aight'], alsoFingerprint: false, nearest: [],
+    };
+    publishAdminEvent({ ...base, steamNames: ['Su1C1D4L 4Ng3L', 'Touch `Love`'] });
+    publishAdminEvent({ ...base, steamNames: [] });
+    publishAdminEvent(base);
+    await settled();
+    const [named, none, unknown] = inFeed().map((m) => JSON.stringify(m.payload));
+    expect(named).toContain("Earlier Steam names: `Su1C1D4L 4Ng3L`, `Touch 'Love'`.");
+    expect(none).toContain('Earlier Steam names: none.');
+    expect(unknown).not.toContain('Earlier Steam names');
+  });
+
   it('a fingerprint post with 20 long connections stays under the embed limit and says how many more; loud pings', async () => {
     setSetting(db, 'mod_call_role_id', '123456789012345678');
     const connections = Array.from({ length: 20 }, (_, i) => ({ country: 'GB', asOrg: `PROVIDER-${i}-${'X'.repeat(300)}`, vpn: true }));
