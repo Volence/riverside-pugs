@@ -470,7 +470,7 @@ export class SaferoomRunner {
     ]);
     // pug-match 0.3.57 has Saferoom mode; an older one would show booking wording and allow ready-up below 4v4.
     const [mode] = await this.deps.rcon(server, ['sm_pug_book_mode']);
-    if (!/"sm_pug_book_mode"\s*=\s*"saferoom"/.test(mode ?? '')) throw new Error('pug-match on this box has no Saferoom mode (needs 0.3.57)');
+    if (!/"sm_pug_book_mode"\s*=\s*"saferoom"/.test(mode ?? '')) throw new Error('pug-match on this box has no Saferoom mode (needs 0.3.58)');
     if (!this.stillSettingUp(gameId)) return;
     store.markReady(this.db, gameId, this.date());
     console.log(`[saferoom] game ${gameId} ready on ${server.name}`);

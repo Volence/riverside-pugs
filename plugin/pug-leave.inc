@@ -15,6 +15,18 @@
 // (they "reconnect" through the map load), but the engine only fires
 // player_disconnect when a client actually leaves the server, crashes or
 // times out included.
+//
+// 0.3.57: a crash is caught before it becomes a disconnect. A crashed game
+// sends nothing, but the engine only drops the client at sv_timeout, or when
+// the restarted game connects again (match 1411, 2026-12-07: adam's frozen
+// hunter stayed in the round until his relaunch reconnected, and nothing
+// paused). The engine marks a client "timing out" once 4.0 s pass with no
+// packet (CNetChan::IsTimingOut, the client's "connection problem" warning;
+// constant read from engine.so). A rostered player on a team who stays timing
+// out for sm_pug_lag_pause seconds more (default 2, so ~5-6 s of silence) is
+// "lagged out": the game pauses as for a disconnect, their allowance is not
+// charged, and it unpauses when packets come back. If they really drop, the
+// disconnect takes over from there. Why 2: see the cvar below.
 
 native bool IsInPause();   // rotoblin-az, optional
 // rotoblin-az 8.6.4-riverside3, optional: a one-shot chat line for the next
@@ -25,6 +37,12 @@ ConVar g_cvLeaveBudget;
 ConVar g_cvLeaveAutoUnpause;
 ConVar g_cvLeaveHoldMax;
 ConVar g_cvDcTeamSeconds;
+ConVar g_cvLagPause;
+
+// 0.3.57: timing-out players (see the top of this file).
+int g_iLagTicks[MAX_ROSTER];        // consecutive seconds seen timing out
+bool g_bLagOut[MAX_ROSTER];         // lagged out: the game waits for them
+float g_fLagSince[MAX_ROSTER];      // engine time they lagged out
 
 // Plan T5: on a tournament box the reconnect time is the team's, per game.
 float g_fTeamDcUsed[3];             // [1] pug team a, [2] pug team b: seconds spent this game
@@ -37,6 +55,7 @@ int g_iLeaveWarned[MAX_ROSTER];     // the last warning threshold announced
 char g_sLeaveName[MAX_ROSTER][MAX_NAME_LENGTH];
 bool g_bLeavePaused;                // this module paused the game
 bool g_bLeaveUnpausing;
+int g_iLeaveUnpauseSerial;          // the countdown Timer_LeaveUnpause may act for
 char g_sAbandoner[32];              // steamid64 of the FIRST player who ran out, else ""
 // Owner ruling 2026-10-10: every player who runs out is an abandoner, not only
 // the first. Tracking goes on until the match ends, and each one is reported.
@@ -90,6 +109,20 @@ void LeaveInit()
 	g_cvDcTeamSeconds = CreateConVar("sm_pug_dc_team_seconds", "0",
 		"Tournament box: reconnect seconds each team has per game while a rostered player is disconnected; at zero the team forfeits the game. 0 = off.",
 		FCVAR_NOTIFY, true, 0.0, true, 3600.0);
+	// 2: the pause lands 4-6 s after the last packet. Measured on a private
+	// rig, 2026-12-07 (Proton client on the runner box, two-way iptables cuts
+	// of exactly 7, 8 and 9 s, 4 interleaved runs each with the feature off
+	// and at 2): the client came back healthy 4/12 off and 7/12 at 2 (8 s
+	// cuts: 0/4 off, 4/4 at 2). A cut of 7 s or more often leaves the client
+	// stuck ("send reliable stream overflow", only a reconnect clears it)
+	// whatever the server does, so an early pause costs nothing there and
+	// the stuck client is lagged out again ~5 s after it wedges. An earlier
+	// draft used 6 on single runs that looked like a late pause (6.5 s+)
+	// broke a client; the controls above show that was the cut, not the
+	// pause. Lower (1) would also pause for 4-5 s hiccups.
+	g_cvLagPause = CreateConVar("sm_pug_lag_pause", "2",
+		"Seconds a rostered player on a team may stay timing out (the engine marks it after 4 s with no packets, as from a crashed game) before the game pauses for them. Default 2 pauses about 5 s after a crash. 0 = off.",
+		FCVAR_NOTIFY, true, 0.0, true, 60.0);
 	HookEvent("player_disconnect", Event_LeaveDisconnect, EventHookMode_Pre);
 	RegServerCmd("sm_pug_abandon_end", Cmd_AbandonEnd,
 		"sm_pug_abandon_end <token> <steamid64>: end a match whose abandoner left it already decided; the leading team wins.");
@@ -111,6 +144,9 @@ void LeaveReset()
 		g_fHoldSince[i] = 0.0;
 		g_iLeaveWarned[i] = 0;
 		g_sLeaveName[i][0] = '\0';
+		g_iLagTicks[i] = 0;
+		g_bLagOut[i] = false;
+		g_fLagSince[i] = 0.0;
 	}
 	for (int t = 0; t < 3; t++)
 	{
@@ -206,8 +242,9 @@ bool LeaveAnyAbsent()
 	for (int i = 0; i < g_iRosterCount; i++)
 	{
 		// An abandoner counts as away: the game stays paused until the site
-		// ends or aborts the match.
-		if (g_fAbsentSince[i] > 0.0 || g_bSlotAbandoned[i]) return true;
+		// ends or aborts the match. So does a lagged-out player (0.3.57): every
+		// "someone is away" rule (no unpause, pause clocks held) applies.
+		if (g_fAbsentSince[i] > 0.0 || g_bSlotAbandoned[i] || g_bLagOut[i]) return true;
 	}
 	return false;
 }
@@ -216,12 +253,33 @@ public Action Event_LeaveDisconnect(Event event, const char[] name, bool dontBro
 {
 	if (!LeaveTracking()) return Plugin_Continue;
 	int client = GetClientOfUserId(event.GetInt("userid"));
-	if (client <= 0 || client > MaxClients || IsFakeClient(client)) return Plugin_Continue;
-	int slot = g_iClientRoster[client];
+	int slot = -1;
+	if (client > 0 && client <= MaxClients)
+	{
+		if (IsFakeClient(client)) return Plugin_Continue;
+		slot = g_iClientRoster[client];
+	}
+	// 0.3.57: when a crashed player's restarted game connects again, the
+	// engine drops the old slot ("Connection closing") with OnClientDisconnect
+	// run BEFORE this event, so the client is gone and its roster slot already
+	// cleared (match 1411: CONN drop pre=1 secs=-1, and no LEAVE). The event's
+	// networkid still names them.
+	bool gone = slot < 0;
+	if (gone)
+	{
+		char networkid[64];
+		event.GetString("networkid", networkid, sizeof(networkid));
+		slot = DfSlotOfNetworkId(networkid);
+	}
 	if (slot < 0 || g_fAbsentSince[slot] > 0.0 || Tourney_SlotOut(slot)) return Plugin_Continue;
 
+	// A real drop now: whatever lag-out it began as becomes an absence, and
+	// the allowance runs from here.
+	g_bLagOut[slot] = false;
+	g_iLagTicks[slot] = 0;
 	g_fAbsentSince[slot] = GetEngineTime();
-	GetClientName(client, g_sLeaveName[slot], sizeof(g_sLeaveName[]));
+	if (gone) event.GetString("name", g_sLeaveName[slot], sizeof(g_sLeaveName[]));
+	else GetClientName(client, g_sLeaveName[slot], sizeof(g_sLeaveName[]));
 	g_iLeaveWarned[slot] = 0;
 	int left = LeaveRemaining(slot);
 	if (LeaveTeamMode())
@@ -249,13 +307,24 @@ void LeaveOnReturn(int slot)
 	PrintToChatAll("\x04[PUG]\x01 %s is back (\x05%d:%02d\x01 of reconnect time left).",
 		g_sLeaveName[slot], left / 60, left % 60);
 	EmitPug("RETURN steamid=%s remaining=%d", g_sRosterId[slot], left);
+	LeaveResumeIfClear();
+}
+
+/** Nobody is away any more and this module's pause still holds: unpause on
+ *  the countdown, or hand it to the teams' !ready. */
+void LeaveResumeIfClear()
+{
 	if (LeaveAnyAbsent() || !g_bLeavePaused) return;
 
 	if (g_cvLeaveAutoUnpause.BoolValue)
 	{
+		if (g_bLeaveUnpausing) return; // a countdown already runs
 		PrintToChatAll("\x04[PUG]\x01 Everyone is back. Unpausing in 10 seconds.");
 		g_bLeaveUnpausing = true;
-		CreateTimer(10.0, Timer_LeaveUnpause, _, TIMER_FLAG_NO_MAPCHANGE);
+		// 0.3.57: the countdown carries its serial. A lag-out cancels a
+		// countdown by clearing g_bLeaveUnpausing, and a quick return starts a
+		// new one; the old timer must not unpause 10 s after the OLD return.
+		CreateTimer(10.0, Timer_LeaveUnpause, ++g_iLeaveUnpauseSerial, TIMER_FLAG_NO_MAPCHANGE);
 	}
 	else
 	{
@@ -264,18 +333,111 @@ void LeaveOnReturn(int slot)
 	}
 }
 
-public Action Timer_LeaveUnpause(Handle timer)
+public Action Timer_LeaveUnpause(Handle timer, any serial)
 {
 	// Someone dropped again during the countdown: stay paused.
-	if (!g_bLeaveUnpausing || LeaveAnyAbsent()) return Plugin_Stop;
+	if (!g_bLeaveUnpausing || serial != g_iLeaveUnpauseSerial || LeaveAnyAbsent()) return Plugin_Stop;
 	g_bLeaveUnpausing = false;
 	LeaveUnpauseNow();
 	return Plugin_Stop;
 }
 
+/** 0.3.57: once a second, find rostered players whose game has gone silent
+ *  (see the top of this file), and let go of those whose packets are back. */
+static void LeaveLagScan()
+{
+	int clientOf[MAX_ROSTER];
+	bool timingOut[MAX_ROSTER];
+	for (int i = 0; i < MAX_ROSTER; i++) clientOf[i] = 0;
+	int humans = 0, silent = 0;
+	for (int c = 1; c <= MaxClients; c++)
+	{
+		if (!IsClientInGame(c) || IsFakeClient(c)) continue;
+		int slot = g_iClientRoster[c];
+		if (slot < 0 || slot >= MAX_ROSTER) continue;
+		int team = GetClientTeam(c);
+		if (team != TEAM_SURVIVOR && team != TEAM_INFECTED) continue;
+		clientOf[slot] = c;
+		timingOut[slot] = IsClientTimingOut(c);
+		humans++;
+		if (timingOut[slot]) silent++;
+	}
+	// One crashed game silences one player. Half the lobby silent at once is
+	// the server or its network stalling, and pausing would not help: wait.
+	bool stall = humans >= 2 && silent * 2 >= humans;
+	int need = g_cvLagPause.IntValue;
+	// New lag-outs only while a round is in play; LeaveTryPause could not
+	// pause anything else, and a real drop is still caught by the event.
+	bool live = g_State == MS_Live && !g_bRoundEnded && !InReadyUp();
+
+	for (int i = 0; i < g_iRosterCount; i++)
+	{
+		int c = clientOf[i];
+		if (g_bLagOut[i])
+		{
+			// Packets again: back. No longer in game on a team without a
+			// disconnect event (moved to spectators, or a map change the
+			// players unpaused into): stop waiting, the event catches a drop.
+			if (c == 0 || !timingOut[i]) LeaveLagEnd(i, c != 0);
+			continue;
+		}
+		if (c == 0 || !timingOut[i] || stall || need <= 0 || !live
+			|| g_fAbsentSince[i] > 0.0 || g_bSlotAbandoned[i] || Tourney_SlotOut(i))
+		{
+			g_iLagTicks[i] = 0;
+			continue;
+		}
+		if (++g_iLagTicks[i] < need) continue;
+
+		g_bLagOut[i] = true;
+		g_fLagSince[i] = GetEngineTime();
+		GetClientName(c, g_sLeaveName[i], sizeof(g_sLeaveName[]));
+		PrintToChatAll("\x04[PUG]\x01 %s lost connection (nothing from their game for %d seconds). The game pauses until they are back.",
+			g_sLeaveName[i], 4 + need);
+		EmitPug("LAGOUT steamid=%s", g_sRosterId[i]);
+		LogMessage("pug-match: %s (%s) lagged out in match %d", g_sLeaveName[i], g_sRosterId[i], g_iMatchId);
+		g_bLeaveUnpausing = false;
+		LeaveTryPause();
+	}
+}
+
+/** A lagged-out slot stops being waited for: its packets came back (`back`),
+ *  or it left the teams without a disconnect. Unpauses when nobody is away. */
+static void LeaveLagEnd(int slot, bool back)
+{
+	g_bLagOut[slot] = false;
+	g_iLagTicks[slot] = 0;
+	int secs = RoundToFloor(GetEngineTime() - g_fLagSince[slot]);
+	g_fLagSince[slot] = 0.0;
+	EmitPug("LAGBACK steamid=%s secs=%d back=%d", g_sRosterId[slot], secs, back ? 1 : 0);
+	if (back) PrintToChatAll("\x04[PUG]\x01 %s's connection is back.", g_sLeaveName[slot]);
+	LeaveResumeIfClear();
+}
+
+/** The first lagged-out slot, or -1. */
+int LeaveFirstLagOut()
+{
+	for (int i = 0; i < g_iRosterCount; i++)
+	{
+		if (g_bLagOut[i]) return i;
+	}
+	return -1;
+}
+
 public Action Timer_LeaveClock(Handle timer)
 {
-	if (!LeaveTracking() || !LeaveAnyAbsent()) return Plugin_Continue;
+	if (!LeaveTracking())
+	{
+		// The match ended or stopped tracking: nobody is waited for.
+		for (int i = 0; i < MAX_ROSTER; i++)
+		{
+			g_bLagOut[i] = false;
+			g_iLagTicks[i] = 0;
+		}
+		return Plugin_Continue;
+	}
+	LeaveLagScan();
+	if (!LeaveAnyAbsent()) return Plugin_Continue;
 
 	// A disconnect during ready-up or between rounds cannot pause (there is
 	// nothing to pause), so keep trying until a round is live.
@@ -577,9 +739,11 @@ void LeaveTryPause()
 	// borrowed. Say who disconnected instead (older Rotoblin: unchanged).
 	char notice[192];
 	int away = LeaveFirstAbsent();
-	if (away >= 0)
+	int lagged = away >= 0 ? -1 : LeaveFirstLagOut();
+	if (away >= 0 || lagged >= 0)
 	{
-		FormatEx(notice, sizeof(notice), "Game paused: %s disconnected.", g_sLeaveName[away]);
+		if (away >= 0) FormatEx(notice, sizeof(notice), "Game paused: %s disconnected.", g_sLeaveName[away]);
+		else FormatEx(notice, sizeof(notice), "Game paused: %s lost connection.", g_sLeaveName[lagged]);
 		ReplaceString(notice, sizeof(notice), "{", "("); // no color tags from a name
 	}
 	else strcopy(notice, sizeof(notice), "Game paused for a disconnected player.");
@@ -834,6 +998,11 @@ void LeaveStatus()
 		g_sAbandoner[0] == '\0' ? "none" : g_sAbandoner,
 		g_cvLeaveBudget.IntValue, g_cvLeaveAutoUnpause.IntValue, g_bLeavePaused ? 1 : 0,
 		g_cvLeaveHoldMax.IntValue);
+	// 0.3.57: a line of its own, so src/abandon.ts's "STATUS leave slot=" match is untouched.
+	for (int i = 0; i < g_iRosterCount; i++)
+		if (g_bLagOut[i] || g_iLagTicks[i] > 0)
+			DumpLine("STATUS lagout slot=%d steamid=%s out=%d ticks=%d secs=%d", i, g_sRosterId[i],
+				g_bLagOut[i] ? 1 : 0, g_iLagTicks[i], g_bLagOut[i] ? RoundToFloor(GetEngineTime() - g_fLagSince[i]) : 0);
 	for (int i = 0; i < g_iRosterCount; i++)
 	{
 		// != rather than <=: an admin add takes used below zero, and that slot
