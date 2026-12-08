@@ -213,28 +213,38 @@ export function abandonedByChoices(players: { steamid: string; name: string }[])
  *  The "abandoned the match" boxes (not on a booking game, which is never
  *  ended as an abandon) charge whoever left with the abandon rules: their
  *  ban and rating loss, and in a match the !gg rule already decided, the
- *  result stands instead of an abort. The route's message says which. */
+ *  result stands instead of an abort. The route's message says which.
+ *
+ *  A Saferoom game's match (`saferoomGameId` not null) is like a booking
+ *  game: the box stays with the night, nobody is requeued and no abandon is
+ *  ever recorded (the route ignores both lists), so neither box is offered. */
 export function abortMatchAsked(
   run: Run, matchId: number, roster: { steamid: string; name: string }[],
-  bookingId?: number | null, onMessage?: (message: string) => void,
+  bookingId?: number | null, onMessage?: (message: string) => void, saferoomGameId?: number | null,
 ): void {
   const booking = bookingId != null;
+  const saferoom = !booking && saferoomGameId != null;
+  const held = booking || saferoom;
   const leaveOut = leaveOutChoices(roster);
   const abandoned = abandonedByChoices(roster);
-  void run(() => adminApi.abortMatch(matchId, booking ? [] : ticked(leaveOut), booking ? [] : ticked(abandoned)).then((r) => {
+  void run(() => adminApi.abortMatch(matchId, held ? [] : ticked(leaveOut), held ? [] : ticked(abandoned)).then((r) => {
     if (r.message) onMessage?.(r.message);
   }), {
     title: `Abort match #${matchId}?`,
     body: booking
       ? 'The game is dropped; the booking keeps its server and carries on. Nothing is rated. '
         + 'The roster and how far it got stay on the match page. Everyone on it is told why.'
+      : saferoom
+      ? 'The game ends but the Saferoom server stays with the night, so its players can start another. '
+        + 'Nothing is rated, nobody goes to the queue and nobody is charged with an abandon. '
+        + 'The roster and how far it got stay on the match page.'
       : 'The server is freed and nothing is rated. The roster and how far it got stay on the match page. '
         + 'Everyone on it is told why, and those who may queue go back to the front of the queue, except anyone ticked below. '
         + 'Tick who abandoned it to give them the abandon ban and rating loss; if the match was already decided, '
         + 'the result stands for the leading team instead.',
     confirmLabel: 'Abort match',
     danger: true,
-    choices: booking ? undefined : [...leaveOut, ...abandoned],
+    choices: held ? undefined : [...leaveOut, ...abandoned],
   });
 }
 
@@ -278,7 +288,7 @@ export function OpenMatchesPanel({ open, busy, run }: { open: AdminOverview['ope
                   <td><button class="chip" disabled={busy}
                     onClick={() => {
                       setNotice(null);
-                      abortMatchAsked(run, m.id, m.roster ?? [], m.bookingId, setNotice);
+                      abortMatchAsked(run, m.id, m.roster ?? [], m.bookingId, setNotice, m.saferoomGameId);
                     }}>Abort</button></td>
                 </tr>
               ))}

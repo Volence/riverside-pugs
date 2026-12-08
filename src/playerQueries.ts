@@ -14,7 +14,7 @@ import { resolveCampaignForMap, campaignDisplayName } from './campaignRegistry.j
 import { chemistryFor } from './chemistry.js';
 import { allTitles, endorsementSummary } from './endorsements.js';
 import { playerWeeklyAwards } from './weeklyStore.js';
-import { completedPug, seasonFilter } from './matchKinds.js';
+import { completedPug, completedSaferoom, seasonFilter } from './matchKinds.js';
 import { notBannedSql } from './banState.js';
 
 /** Read models shared by the HTTP routes and the Discord slash commands, so a
@@ -220,6 +220,23 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
     ...matchSrChange(m.mu_after === null ? null : rulesOf(m.rh_season), m.game_no ?? undefined, m),
   }));
 
+  // Saferoom Night games (unrated casual nights), listed on their own and in
+  // no number on the page. Every season, whatever the scope: they have none
+  // of the PUG figures the scope exists to keep apart. Same row shape as
+  // `matches`, with no SR change.
+  const saferoomMatches = (db.prepare(
+    `SELECT m.id, m.campaign, m.ended_at, m.team_a_score, m.team_b_score, m.winner, mp.team
+     FROM match_players mp JOIN matches m ON m.id = mp.match_id
+     WHERE mp.player_id = ? AND ${completedSaferoom('m')}
+     ORDER BY m.id DESC LIMIT ?`,
+  ).all(steamid, PROFILE_MATCH_LIMIT) as { id: number; campaign: string; ended_at: string | null; team_a_score: number; team_b_score: number; winner: string | null; team: string }[])
+    .map((m) => ({
+      id: m.id, campaign: m.campaign, endedAt: m.ended_at,
+      teamAScore: m.team_a_score, teamBScore: m.team_b_score, team: m.team,
+      result: m.winner === 'draw' ? 'draw' : m.winner === m.team ? 'win' : 'loss',
+      srDelta: null, placement: null, placedRank: null,
+    }));
+
   // SR, rank, placement and the SR line belong to a season. A Career view
   // has none of them: an SR from one season beside a career record is the
   // mix this scope exists to stop.
@@ -350,6 +367,8 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
     // Public on purpose: the owner wants forfeiting allowed but visible.
     forfeits: forfeitRecord(db, steamid, inScope),
     totals, matches, history,
+    // Saferoom Night games, newest first, apart from everything above.
+    saferoomMatches,
     statTotals,
     // Top-5 places in the season, per match, among ranked players. Keyed like
     // the stat bag plus `winrate` and `boomer_rate`. Empty in Career view:

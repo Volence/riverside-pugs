@@ -451,12 +451,18 @@ export interface MatchSummary {
   players?: { a: MatchListPlayer[]; b: MatchListPlayer[] };
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
   /** Each side's top-rated player going in (else the first rostered), so a
    *  list of many matches can name a side: "alice's team". Null for a side
    *  with nobody rostered. */
   teamALead?: string | null;
   teamBLead?: string | null;
 }
+
+/** Which Saferoom Night, and which game of it, an unranked casual match was. */
+export interface SaferoomOf { nightDate: string; game: number }
 
 export interface MatchListPlayer { steamid: string; name: string; avatar: string | null }
 
@@ -836,6 +842,9 @@ export interface MatchDetail {
   abortWho?: AbortWho;
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
   /** Per-round side attribution. An empty array means this match predates
    *  round capture, which is NOT the same as a match that had no rounds. */
   rounds: {
@@ -1142,6 +1151,9 @@ export interface Profile {
     revives: number;
   };
   matches: ProfileMatch[];
+  /** Saferoom Night games, newest first, in none of the numbers. Optional so
+   *  an older response still renders. */
+  saferoomMatches?: ProfileMatch[];
   /** Events played, newest first. Optional so an older response still renders. */
   events?: ProfileEvent[];
   history: { matchId: number; sr: number }[];
@@ -1454,6 +1466,10 @@ export interface AdminOverview {
      *  server with it, so the abort dialog reads this to say so and skip
      *  the leave-out boxes. Optional for an older server. */
     bookingId?: number | null;
+    /** The Saferoom game this match belongs to, or null. Its abort keeps the
+     *  server with the night: no requeue, no abandon boxes. Optional for an
+     *  older server. */
+    saferoomGameId?: number | null;
     /** Why the ping chooser gave this match its server (src/serverPick.ts);
      *  null when it did not run. Optional for an older server. */
     serverPickNote?: string | null;
@@ -1550,6 +1566,9 @@ export interface LiveBoardMatch {
   /** The booking this game belongs to, or null for a PUG. Optional only for
    *  a browser holding new JS against an older server. */
   bookingId?: number | null;
+  /** The Saferoom game this match belongs to, or null. Optional only for a
+   *  browser holding new JS against an older server. */
+  saferoomGameId?: number | null;
   /** The night mode look the server last rolled for this match (title like
    *  "Storm", layers from the plugin's log line). Null before the first line;
    *  optional only for a browser holding new JS against an older server. */
@@ -2597,7 +2616,7 @@ export interface ModCallView {
 }
 
 /** Server chat (src/routes/serverChat.ts). */
-export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
+export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'saferoom' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
 export interface ChatLineView {
   id: number; at: number; kind: 'say' | 'staff_in' | 'staff_out'; steamid: string | null; name: string | null;
   team: number | null; scope: 'all' | 'team' | null; message: string; matchId: number | null;
@@ -3385,6 +3404,43 @@ export interface AdminBookingRow {
 /** src/routes/adminBookings.ts: the scrim cap and PUG reserve (each per region), and the scrims holding a box per region (server priority Ruling 9). */
 export interface AdminBookingPriority { scrimMax: number; pugReserve: number; regions: { region: string; scrimsHolding: number }[] }
 
+/** src/saferoom/runner.ts SaferoomView, as GET /api/admin/saferoom serves it. */
+export type SaferoomGameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ended';
+export interface SaferoomPerson { steamid: string; name: string; here: boolean }
+export interface SaferoomGameView {
+  id: number;
+  number: number;
+  server: { id: number; name: string } | null;
+  state: SaferoomGameState;
+  campaign: string | null;
+  map: string | null;
+  /** steam://connect/host:port/password; null with no box or once ended. */
+  connect: string | null;
+  matchId: number | null;
+  /** Of each side, how many are on the box right now. */
+  onTeams: { a: number; b: number };
+  a: SaferoomPerson[];
+  b: SaferoomPerson[];
+  unassigned: SaferoomPerson[];
+  voice: { a: string | null; b: string | null };
+}
+export interface SaferoomView {
+  nightId: number;
+  startedAt: string;
+  password: string;
+  games: SaferoomGameView[];
+  meetup: string | null;
+  voiceWarning: string | null;
+}
+/** src/routes/adminSaferoom.ts GET. `maxGames` is optional: the panel
+ *  falls back to the saferoom_max_games default (4) without it. */
+export interface AdminSaferoom {
+  view: SaferoomView | null;
+  boxes: { id: number; name: string; free: boolean }[];
+  campaigns: { slug: string; name: string }[];
+  maxGames?: number;
+}
+
 /** src/routes/adminEvents.ts */
 export interface AdminEventRow {
   id: number; slug: string; name: string; status: EventStatus; entryKind: EntryKind; startsAt: string; stages: number; updatedAt: string;
@@ -3614,6 +3670,14 @@ export const adminApi = {
   /** +1 campaign, staff side: a named campaign is appended to the playlist. */
   extendBooking: (id: number, campaign?: string) => post(`/api/admin/bookings/${id}/extend`, campaign ? { campaign } : {}),
   endBooking: (id: number) => post(`/api/admin/bookings/${id}/end`),
+  /** Saferoom Night (src/routes/adminSaferoom.ts). */
+  saferoom: (signal?: AbortSignal) => get<AdminSaferoom>('/api/admin/saferoom', signal),
+  saferoomStart: (games: number) => post('/api/admin/saferoom/start', { games }),
+  saferoomAddGame: (serverId?: number) => post('/api/admin/saferoom/games', serverId === undefined ? {} : { serverId }),
+  saferoomEndGame: (id: number) => post(`/api/admin/saferoom/games/${id}/end`),
+  saferoomCampaign: (id: number, slug: string) => post(`/api/admin/saferoom/games/${id}/campaign`, { slug }),
+  saferoomSide: (body: { steamid: string; side: 'a' | 'b' | null; gameId?: number }) => post('/api/admin/saferoom/side', body),
+  saferoomClose: () => post('/api/admin/saferoom/close'),
   /** Staff excuse a side's late cancel or no-show (plan 2), with an optional note. */
   excuseBooking: (id: number, side: BookingSide, note: string) => post(`/api/admin/bookings/${id}/excuse`, { side, note }),
   /** Staff add someone to a side: accepted at once, no invite. */

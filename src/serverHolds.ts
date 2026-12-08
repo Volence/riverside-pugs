@@ -4,8 +4,8 @@ import type { DB } from './db.js';
  * Who holds a box out of the pool, in two layers.
  *
  * In the database: anything besides a match that keeps an idle box for
- * itself (a practice lease, a queue side game) is an open row of its own
- * table, and the view open_server_holds (src/db.ts) is the union of them. The
+ * itself (a booking, a Saferoom game, a practice lease, a queue side game)
+ * is an open row of its own table, and the view open_server_holds (src/db.ts) is the union of them. The
  * box stays 'idle' in servers.status, so everything that takes an idle box
  * for itself must AND in NOT_HELD_SQL; tests/serverHoldGuard.test.ts fails on
  * SQL that does not. Priority between holders is each holder's own business
@@ -20,11 +20,20 @@ import type { DB } from './db.js';
  */
 
 /** A kind of database hold; one arm of open_server_holds each. A booking
- *  (rank 0) outranks a practice lease (1) and a side game (2). Between two
+ *  (rank 0) outranks a Saferoom game (1), which outranks a practice lease (2)
+ *  and a side game (3). Between two
  *  bookings the view never chooses: which booking gets the next free box is
  *  the runner's queue order (src/bookings/rules.ts byPriority, a tournament
  *  match before a scrim), and two bookings never hold one box. */
-export type HoldKind = 'booking' | 'practice' | 'side';
+export type HoldKind = 'booking' | 'saferoom' | 'practice' | 'side';
+
+/** A hold kind as a noun for messages ("a side game holds it"). */
+export const HOLD_LABEL: Record<HoldKind, string> = {
+  booking: 'booking',
+  saferoom: 'Saferoom game',
+  practice: 'practice lease',
+  side: 'side game',
+};
 
 export interface Hold {
   kind: HoldKind;

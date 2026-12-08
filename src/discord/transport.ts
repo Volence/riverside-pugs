@@ -256,6 +256,16 @@ export interface VoiceOps {
    * ignores a channel that is already gone.
    */
   setMemberAccess(channelId: string, userId: string, allow: boolean): Promise<void>;
+  /** An OPEN category (Saferoom Nights): everyone in the guild can see and
+   *  join, so there is no @everyone overwrite at all; the only overwrite is
+   *  the bot's own (ManageChannels, MoveMembers) so it can tidy up and move
+   *  people. Holds one open voice channel, `firstChannel`. When the channel
+   *  fails the category is deleted again before the error is rethrown, as
+   *  createMatchChannels does. Optional so older fakes still compile. */
+  createOpenCategory?(name: string, firstChannel: string): Promise<{ categoryId: string; channelId: string }>;
+  /** One more open voice channel under an open category (same overwrites as
+   *  createOpenCategory). Returns its id. */
+  createOpenVoice?(categoryId: string, name: string): Promise<string>;
 }
 
 /** Adding and removing one opt-in role, for the queue-alert toggle.

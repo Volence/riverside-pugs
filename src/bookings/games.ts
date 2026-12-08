@@ -132,11 +132,21 @@ export function teamScrims(db: DB, teamId: number): TeamScrim[] {
 /** Abort a live booking game because its booking ended (or, plan 5, its
  *  box was lost and the game could not be restored: `server_lost`). Returns the match
  *  token so the caller can unregister it, or null when the match is not a
- *  live booking game. ended_at is written in the same `YYYY-MM-DD HH:MM:SS`
- *  form as datetime('now') everywhere else. */
+ *  live booking game. */
 export function abortBookingGame(db: DB, matchId: number, now: Date, cause: 'booking_ended' | 'server_lost' = 'booking_ended'): string | null {
+  const isBooking = db.prepare('SELECT 1 FROM matches WHERE id = ? AND booking_id IS NOT NULL').get(matchId);
+  return isBooking ? abortLiveMatch(db, matchId, now, cause) : null;
+}
+
+/** Abort any live match whose holder (a booking, a Saferoom game) ended or
+ *  lost its box. Returns the match token so the caller can unregister it and
+ *  tell the plugin, or null when the match is not live. ended_at is written in
+ *  the same `YYYY-MM-DD HH:MM:SS` form as datetime('now') everywhere else.
+ *  (Not called abortMatch: src/admin/matches.ts has the staff abort by that
+ *  name, which also archives and releases.) */
+export function abortLiveMatch(db: DB, matchId: number, now: Date, cause: string): string | null {
   return db.transaction(() => {
-    const row = db.prepare("SELECT token FROM matches WHERE id = ? AND booking_id IS NOT NULL AND state = 'live'")
+    const row = db.prepare("SELECT token FROM matches WHERE id = ? AND state = 'live'")
       .get(matchId) as { token: string } | undefined;
     if (!row) return null;
     db.prepare("UPDATE matches SET state = 'aborted', abort_cause = ?, ended_at = ? WHERE id = ? AND state = 'live'")

@@ -479,6 +479,36 @@ describe('RealOrchestrator', () => {
     expect(srv.cmds.some((c) => c.startsWith('sm_pug_endnote'))).toBe(false);
   });
 
+  it('finishMatch posts the final line for a PUG but not for a Saferoom game', async () => {
+    for (const saferoom of [false, true]) {
+      db = openDb(':memory:');
+      const mid = 1;
+      const dump = [
+        `DUMP match=${mid}`,
+        'MAP map=l4d_hospital01 a=245 b=310',
+        ...IDS.map((id, i) => `STAT steamid=${id} team=${i < 4 ? 'a' : 'b'} sidmg=1 sikill=0 ck=0 ff=0 rev=0`),
+        'END winner=b a=245 b=310',
+      ].join('\n');
+      const srv = await fakeServer(dump);
+      cleanup.push(srv.close);
+      addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+      const listener = new LogListener(() => {});
+      await listener.listen(0);
+      cleanup.push(() => listener.close());
+      const posts: string[] = [];
+      const orch = new RealOrchestrator({
+        db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+        notify: (m) => { posts.push(m); },
+      });
+      const realMid = seedMatch(db);
+      await orch.setupMatch(realMid);
+      if (saferoom) db.prepare('UPDATE matches SET saferoom_game_id = 1 WHERE id = ?').run(realMid);
+      posts.length = 0;
+      expect(await orch.finishMatch(realMid)).toBe('completed');
+      expect(posts.some((m) => m.includes('final:'))).toBe(!saferoom);
+    }
+  });
+
   it('finishMatch requeues who asked and sends each player their end note before sm_pug_abort', async () => {
     const mid = 1;
     const dump = [

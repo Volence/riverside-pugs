@@ -77,7 +77,7 @@ native bool Score_GetAltHold(int &sections, float &holdUnits, float &covered);
 // values as the wire's cfg= token.
 native bool Score_GetHrConfig(float values[11], char[] token, int maxlen);
 
-#define PLUGIN_VERSION "0.3.57"
+#define PLUGIN_VERSION "0.3.58"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who

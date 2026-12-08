@@ -23,7 +23,7 @@ export interface SettingDef {
   key: string;
   label: string;
   help: string;
-  group: 'Queue' | 'Match' | 'Stats' | 'Discord' | 'Admin feed' | 'Penalties' | 'Replays' | 'Community' | 'Practice' | 'Competitive' | 'Appeals';
+  group: 'Queue' | 'Match' | 'Stats' | 'Discord' | 'Admin feed' | 'Penalties' | 'Replays' | 'Community' | 'Practice' | 'Competitive' | 'Appeals' | 'Saferoom Night';
   type: SettingType;
   /** Masked in the panel until revealed, and never written to the audit log. */
   secret?: boolean;
@@ -192,6 +192,8 @@ export const SETTINGS_SCHEMA: SettingDef[] = [
   ] } },
   { key: 'scrim_night_start_utc', group: 'Competitive', label: 'Scrim night start (UTC)', help: 'When scrim night starts, as 24 hour HH:MM in UTC. An unreadable value is treated the same as scrim night being off.', type: { kind: 'string', maxLength: 5, allowEmpty: false } },
   { key: 'scrim_night_hours', group: 'Competitive', label: 'Scrim night length (hours)', help: 'How long the scrim night window lasts, from its start. It may cross midnight UTC.', type: { kind: 'int', min: 1, max: 12 } },
+  { key: 'saferoom_empty_minutes', group: 'Saferoom Night', label: 'End an empty game after (minutes)', help: 'A Saferoom game whose server has had nobody on it for this long ends on its own and the server goes back to the pool. When every game of the night has ended that way, the night closes itself.', type: { kind: 'int', min: 5, max: 60 } },
+  { key: 'saferoom_max_games', group: 'Saferoom Night', label: 'Games at once', help: 'How many Saferoom games a night may have open at the same time, each on its own server. A game never takes a server a PUG or a booking is using: with none free it waits.', type: { kind: 'int', min: 1, max: 6 } },
 ];
 
 const BY_KEY = new Map(SETTINGS_SCHEMA.map((d) => [d.key, d]));

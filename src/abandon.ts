@@ -192,7 +192,7 @@ export function publishRecorded(matchId: number, recorded: RecordedAbandon[], de
   }
 }
 
-interface MatchRow { id: number; server_id: number | null; booking_id: number | null; kind: string; token: string }
+interface MatchRow { id: number; server_id: number | null; booking_id: number | null; saferoom_game_id: number | null; kind: string; token: string }
 
 /**
  * A rostered player used up their reconnect allowance (pug-leave.inc).
@@ -222,7 +222,7 @@ interface MatchRow { id: number; server_id: number | null; booking_id: number | 
 export async function handleAbandon(deps: AbandonDeps, token: string, steamid: string): Promise<number | null> {
   const { db } = deps;
   const match = db.prepare(
-    "SELECT id, server_id, booking_id, kind, token FROM matches WHERE token = ? AND state IN ('configuring', 'live')",
+    "SELECT id, server_id, booking_id, saferoom_game_id, kind, token FROM matches WHERE token = ? AND state IN ('configuring', 'live')",
   ).get(token) as MatchRow | undefined;
   if (!match || match.server_id === null) return null;
   // A booked game (a scrim, or a tournament game the series engine started)
@@ -233,6 +233,16 @@ export async function handleAbandon(deps: AbandonDeps, token: string, steamid: s
     if (!bookedLogged.has(token)) {
       bookedLogged.add(token);
       console.warn(`[abandon] ignored ABANDON of ${steamid} on match ${match.id}: it is a booked game (booking ${match.booking_id})`);
+    }
+    return null;
+  }
+  // A Saferoom game (casual night for newcomers, mentors supervise) is never
+  // ended as an abandon either: no abort, no abandon loss or ban, no requeue.
+  // Its box is pushed sm_pug_leave_budget 0 so the plugin should never send this.
+  if (match.saferoom_game_id !== null) {
+    if (!bookedLogged.has(token)) {
+      bookedLogged.add(token);
+      console.warn(`[abandon] ignored ABANDON of ${steamid} on match ${match.id}: it is a Saferoom game (game ${match.saferoom_game_id})`);
     }
     return null;
   }

@@ -118,3 +118,53 @@ describe('POST /api/profile', () => {
     expect(JSON.stringify(prof.json())).not.toContain('123456');
   });
 });
+
+describe('Saferoom Night games on the site', () => {
+  function seedSaferoom(): number {
+    const night = Number(db.prepare(
+      "INSERT INTO saferoom_nights (started_by, started_at, password) VALUES (?, '2026-12-06T01:00:00.000Z', 'pw')",
+    ).run(P1).lastInsertRowid);
+    const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number) VALUES (?, 3)').run(night).lastInsertRowid);
+    const id = Number(db.prepare(
+      `INSERT INTO matches (season_id, state, campaign, winner, team_a_score, team_b_score, ended_at, kind, visibility, saferoom_night_id, saferoom_game_id)
+       VALUES (1, 'completed', 'no_mercy', 'b', 400, 500, '2026-12-05 21:00:00', 'scrim', 'public', ?, ?)`,
+    ).run(night, game).lastInsertRowid);
+    db.prepare('INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, ?)').run(id, P1, 'a');
+    db.prepare('INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, ?)').run(id, P2, 'b');
+    return id;
+  }
+
+  it('lists it under saferoomMatches on the profile, never under matches or the totals', async () => {
+    const id = seedSaferoom();
+    const body = (await app.inject({ method: 'GET', url: `/api/players/${P1}` })).json();
+    expect(body.saferoomMatches.map((m: { id: number }) => m.id)).toEqual([id]);
+    expect(body.saferoomMatches[0]).toMatchObject({ result: 'loss', teamAScore: 400, teamBScore: 500 });
+    expect(body.matches).toEqual([]);
+    expect(body.totals.games).toBe(0);
+    const career = (await app.inject({ method: 'GET', url: `/api/players/${P1}?season=career` })).json();
+    expect(career.saferoomMatches.map((m: { id: number }) => m.id)).toEqual([id]);
+    expect(career.totals.games).toBe(0);
+    expect(career.record).toEqual({ wins: 0, losses: 0 });
+  });
+
+  it('gives the match page and the public list its night date and game number', async () => {
+    const id = seedSaferoom();
+    const detail = (await app.inject({ method: 'GET', url: `/api/matches/${id}` })).json();
+    expect(detail.saferoom).toEqual({ nightDate: '2026-12-05', game: 3 });
+    expect(detail.booked).toBeUndefined();
+    const list = (await app.inject({ method: 'GET', url: '/api/matches' })).json();
+    const row = list.matches.find((m: { id: number }) => m.id === id);
+    expect(row.saferoom).toEqual({ nightDate: '2026-12-05', game: 3 });
+    expect(row.booked).toBeUndefined();
+  });
+
+  it('gives a PUG saferoom null on both', async () => {
+    const id = Number(db.prepare(
+      `INSERT INTO matches (season_id, state, campaign, winner, team_a_score, team_b_score, ended_at)
+       VALUES (1, 'completed', 'no_mercy', 'a', 500, 400, '2026-12-05 21:00:00')`,
+    ).run().lastInsertRowid);
+    expect((await app.inject({ method: 'GET', url: `/api/matches/${id}` })).json().saferoom).toBeNull();
+    const list = (await app.inject({ method: 'GET', url: '/api/matches' })).json();
+    expect(list.matches.find((m: { id: number }) => m.id === id).saferoom).toBeNull();
+  });
+});

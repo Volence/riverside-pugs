@@ -82,3 +82,22 @@ describe('the abort dialog for a booking game', () => {
     expect(await screen.findByText(message)).toBeTruthy();
   });
 });
+
+describe('the abort dialog for a Saferoom game match', () => {
+  it('says the server stays with the night, offers no requeue or abandon boxes, sends empty lists, and shows the route\'s message', async () => {
+    const message = 'This was a Saferoom game match: it is aborted and the Saferoom game carries on on its server.';
+    mockAbort.mockResolvedValue({ ok: true, message });
+    render(<Harness open={[openMatch({ saferoomGameId: 3 })]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abort' }));
+    const dialog = await waitFor(() => screen.getByRole('alertdialog'));
+    expect(dialog.textContent).toContain('The game ends but the Saferoom server stays with the night');
+    expect(dialog.textContent).not.toContain('The server is freed');
+    expect(dialog.textContent).not.toMatch(/front of the queue/);
+    expect(within(dialog).queryAllByRole('checkbox')).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Abort match' }));
+    await waitFor(() => expect(mockAbort).toHaveBeenCalledWith(10, [], []));
+    expect(await screen.findByText(message)).toBeTruthy();
+  });
+});

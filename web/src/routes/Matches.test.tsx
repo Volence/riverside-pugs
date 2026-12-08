@@ -75,4 +75,15 @@ describe('Matches', () => {
     expect(container.querySelector('.page-head__eyebrow')?.textContent).toBe('All seasons');
     expect((screen.getByRole('combobox', { name: 'Season' }) as HTMLSelectElement).value).toBe('all');
   });
+
+  it('labels a Saferoom Night game Saferoom', async () => {
+    mockApi.matches.mockResolvedValue({
+      matches: [{ ...row(11, 2), saferoom: { nightDate: '2026-12-05', game: 2 } }, { ...row(10, 2), saferoom: null }],
+      more: false, summary, season: { id: 2, name: 'Season 1: Wrong Way', current: true },
+    });
+    const { container } = render(<Matches />);
+    await waitFor(() => expect(container.querySelectorAll('.mlist__row').length).toBe(2));
+    const notes = [...container.querySelectorAll('.mlist__row')].map((r) => r.querySelector('.mlist__notes')?.textContent ?? '');
+    expect(notes).toEqual(['Saferoom', '']);
+  });
 });

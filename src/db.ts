@@ -100,6 +100,50 @@ CREATE TABLE IF NOT EXISTS side_games (
   end_reason  TEXT
 );
 CREATE INDEX IF NOT EXISTS side_games_open ON side_games (server_id) WHERE ended_at IS NULL;
+-- Saferoom Nights: an admin-held casual night of unrated 4v4 games
+-- (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md). A night has
+-- one password and its voice channels; each game holds one box while open
+-- (server_id NULL while it waits for one), the 'saferoom' arm of
+-- open_server_holds. A person belongs to one game of the night at a time;
+-- side NULL = unassigned (moved to spectator on the box).
+CREATE TABLE IF NOT EXISTS saferoom_nights (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_by        TEXT NOT NULL,
+  started_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at          TEXT,
+  end_reason        TEXT,
+  password          TEXT NOT NULL,
+  voice_category_id TEXT,
+  voice_meetup_id   TEXT
+);
+CREATE TABLE IF NOT EXISTS saferoom_games (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  night_id          INTEGER NOT NULL REFERENCES saferoom_nights(id),
+  number            INTEGER NOT NULL,
+  server_id         INTEGER REFERENCES servers(id),
+  wanted_server_id  INTEGER,
+  requested_at      TEXT NOT NULL DEFAULT (datetime('now')),
+  ready_at          TEXT,
+  ended_at          TEXT,
+  end_reason        TEXT,
+  voice_a_id        TEXT,
+  voice_b_id        TEXT,
+  campaign          TEXT,
+  map_requested_at  TEXT,
+  first_side        TEXT NOT NULL DEFAULT 'a' CHECK (first_side IN ('a','b')),
+  campaigns_played  INTEGER NOT NULL DEFAULT 0,
+  empty_since       TEXT
+);
+CREATE INDEX IF NOT EXISTS saferoom_games_open ON saferoom_games (server_id) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS saferoom_people (
+  night_id  INTEGER NOT NULL,
+  game_id   INTEGER NOT NULL,
+  steamid   TEXT NOT NULL,
+  name      TEXT,
+  side      TEXT CHECK (side IN ('a','b')),
+  seen_at   TEXT,
+  PRIMARY KEY (night_id, steamid)
+);
 CREATE TABLE IF NOT EXISTS matches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   season_id INTEGER NOT NULL REFERENCES seasons(id),
@@ -1942,6 +1986,9 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   scrim_night_day: 'off',
   scrim_night_start_utc: '21:00',
   scrim_night_hours: '4',
+  // Saferoom Nights (src/saferoom): the empty-game timeout and the open-game cap.
+  saferoom_empty_minutes: '15',
+  saferoom_max_games: '4',
 };
 
 /** Patch triage backfill (sub-project 1 of the balance catalogue roadmap).
@@ -2031,9 +2078,11 @@ function widenCheck(db: DB, table: string, marker: string, indexes: string[]): v
 const SERVER_HOLDS_VIEW = `CREATE VIEW open_server_holds AS
   SELECT server_id, 'booking' AS kind, id AS row_id, 0 AS rank FROM bookings WHERE server_id IS NOT NULL AND ended_at IS NULL
   UNION ALL
-  SELECT server_id, 'practice' AS kind, id AS row_id, 1 AS rank FROM practice_leases WHERE ended_at IS NULL
+  SELECT server_id, 'saferoom' AS kind, id AS row_id, 1 AS rank FROM saferoom_games WHERE server_id IS NOT NULL AND ended_at IS NULL
   UNION ALL
-  SELECT server_id, 'side' AS kind, id AS row_id, 2 AS rank FROM side_games WHERE ended_at IS NULL`;
+  SELECT server_id, 'practice' AS kind, id AS row_id, 2 AS rank FROM practice_leases WHERE ended_at IS NULL
+  UNION ALL
+  SELECT server_id, 'side' AS kind, id AS row_id, 3 AS rank FROM side_games WHERE ended_at IS NULL`;
 
 /** Create open_server_holds, or replace it when its definition has changed.
  *  An up-to-date view is left alone: scripts open the live database while the
@@ -2962,6 +3011,17 @@ export function openDb(path: string): DB {
   // 'next_restored' so it is never given back twice.
   ensureColumn(db, 'matches', 'hr_pick_source', 'TEXT');
   ensureColumn(db, 'matches', 'hr_next_at', 'TEXT');
+  // Saferoom Nights: a match played on a Saferoom game's box (kind 'scrim',
+  // unrated) names its night and game. NULL on every other match.
+  ensureColumn(db, 'matches', 'saferoom_night_id', 'INTEGER');
+  ensureColumn(db, 'matches', 'saferoom_game_id', 'INTEGER');
+  // Saferoom Nights: stamped when the runner starts ending a game (before the
+  // abort), so a go-live during the teardown is not adopted as a new match.
+  ensureColumn(db, 'saferoom_games', 'ending_at', 'TEXT');
+  // Saferoom Nights: when the runner first saw a human on the game's box. The
+  // empty timer runs only after that, so a game nobody has joined yet stays
+  // held until staff end it or close the night.
+  ensureColumn(db, 'saferoom_games', 'seen_human_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

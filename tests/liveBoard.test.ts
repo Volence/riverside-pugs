@@ -103,6 +103,14 @@ describe('the match line', () => {
     db.prepare('UPDATE matches SET booking_id = ? WHERE id = ?').run(booking, matchId);
     expect(board().matches[0].bookingId).toBe(booking);
   });
+
+  it('carries the Saferoom game a match belongs to, so the card aborts it as one; the admin overview too', async () => {
+    expect(board().matches[0].saferoomGameId).toBeNull();
+    db.prepare('UPDATE matches SET saferoom_game_id = 7 WHERE id = ?').run(matchId);
+    expect(board().matches[0].saferoomGameId).toBe(7);
+    const { adminOverview } = await import('../src/admin/matches.js');
+    expect(adminOverview(db).open[0]!.saferoomGameId).toBe(7);
+  });
 });
 
 describe('exactly one status per player', () => {

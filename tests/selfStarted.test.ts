@@ -6,6 +6,7 @@ import type { LogEvent } from '../src/logParse.js';
 import { subscribeAdminEvents } from '../src/adminFeed.js';
 import { addAlias, canonicalise } from '../src/aliases.js';
 import { banPlayer } from '../src/admin/players.js';
+import { endGame, holdBox, markEnding, markReady, openGames, startNight } from '../src/saferoom/store.js';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
 const MAP = 'l4d_vs_hospital01_apartment';
@@ -578,5 +579,93 @@ describe('SelfStartedMatches: a burst that never completes is forgotten', () => 
     vi.advanceTimersByTime(61_000);
     adopter.handle(roster(ids(1)[0], 'a', 'x', tokenN(1)));
     expect(adopter.pendingCount).toBe(1);
+  });
+});
+
+// Saferoom Nights: a go-live on a box a Saferoom game holds is that game's
+// match (public, unrated scrim filed under the night), never a rated PUG, and
+// the box stays idle and held by the game.
+describe('SelfStartedMatches: a Saferoom box', () => {
+  const problems: string[] = [];
+  let unsub: () => void;
+  beforeEach(() => {
+    problems.length = 0;
+    unsub?.();
+    unsub = subscribeAdminEvents((e) => { if (e.kind === 'problem') problems.push(e.text); });
+  });
+
+  function saferoomGame(ready: boolean): { nightId: number; gameId: number } {
+    const night = startNight(db, ids(1)[0], 1, new Date('2026-12-07T20:00:00Z'));
+    const game = openGames(db, night.id)[0];
+    if (!holdBox(db, game.id, 1)) throw new Error('hold failed');
+    if (ready) markReady(db, game.id, new Date('2026-12-07T20:01:00Z'));
+    return { nightId: night.id, gameId: game.id };
+  }
+
+  function go() {
+    const [a, b] = ids(2);
+    adopter.handle(create(TOKEN, 2));
+    adopter.handle(roster(a, 'a', 'Alice'));
+    adopter.handle(roster(b, 'b', 'Bob'));
+    adopter.handle(end(2));
+  }
+
+  it('adopts a go-live on a ready Saferoom box as the game\'s match, leaving the box idle', async () => {
+    const { nightId, gameId } = saferoomGame(true);
+    go();
+    await vi.waitFor(() => expect(setIds.length).toBe(1));
+    const rows = db.prepare(
+      `SELECT kind, visibility, game_config, rules_json, booking_id, origin, saferoom_night_id, saferoom_game_id, state
+       FROM matches`,
+    ).all();
+    expect(rows).toEqual([{
+      kind: 'scrim', visibility: 'public', game_config: 'standard', rules_json: null, booking_id: null,
+      origin: 'in_game', saferoom_night_id: nightId, saferoom_game_id: gameId, state: 'live',
+    }]);
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'idle' });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM match_players').get()).toEqual({ n: 2 });
+    expect(problems).toEqual([]);
+  });
+
+  it('adopts nothing after the game has ended, and makes no PUG', () => {
+    const { gameId } = saferoomGame(true);
+    endGame(db, gameId, 'staff');
+    go();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches').get()).toEqual({ n: 0 });
+    expect(setIds).toEqual([]);
+    expect(registered).toEqual([]);
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'idle' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/Saferoom server whose game has just ended/);
+  });
+
+  it('adopts a PUG as before once the ended game\'s box has had time to restart', async () => {
+    const { gameId } = saferoomGame(true);
+    endGame(db, gameId, 'staff', new Date(Date.now() - 10 * 60_000));
+    go();
+    await vi.waitFor(() => expect(setIds.length).toBe(1));
+    expect(db.prepare('SELECT kind, saferoom_game_id FROM matches').get()).toEqual({ kind: 'pug', saferoom_game_id: null });
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'live' });
+  });
+
+  it('adopts nothing while the runner is ending the game (ending_at set, ended_at not yet)', () => {
+    const { gameId } = saferoomGame(true);
+    markEnding(db, gameId, new Date());
+    go();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches').get()).toEqual({ n: 0 });
+    expect(setIds).toEqual([]);
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'idle' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/Saferoom server whose game is still being set up or is ending/);
+  });
+
+  it('adopts nothing while the game is still setting the box up, and tells the admins', () => {
+    saferoomGame(false);
+    go();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM matches').get()).toEqual({ n: 0 });
+    expect(setIds).toEqual([]);
+    expect(db.prepare('SELECT status FROM servers WHERE id = 1').get()).toEqual({ status: 'idle' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/Saferoom server whose game is still being set up/);
   });
 });

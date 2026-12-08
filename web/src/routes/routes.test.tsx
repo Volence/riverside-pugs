@@ -271,6 +271,26 @@ describe('Matches', () => {
 });
 
 describe('MatchDetail', () => {
+  it('shows the Saferoom Night strip for a Saferoom game, and none for a PUG', async () => {
+    const base = {
+      match: { id: 7, campaign: 'no_mercy', state: 'completed', endedAt: '2026-12-05T21:00:00', teamAScore: 900, teamBScore: 800, winner: 'a', kind: 'scrim' },
+      maps: [], players: [], demos: [], events: [],
+    };
+    mockApi.match.mockResolvedValue({ ...base, saferoom: { nightDate: '2026-12-05', game: 3 } });
+    const { container, unmount } = render(<MatchDetail id="7" me={null} />);
+    await waitFor(() => expect(container.querySelector('.mdsaferoom')).toBeTruthy());
+    expect(container.querySelector('.mdsaferoom__kind')?.textContent).toBe('Saferoom Night');
+    expect(container.querySelector('.mdsaferoom__what')?.textContent).toBe('2026-12-05 · Game 3 · not ranked');
+    expect(container.querySelector('.mdbooked:not(.mdsaferoom)')).toBeNull();
+    unmount();
+    // Another id, so nothing the first render fetched is reused.
+    mockApi.match.mockResolvedValue({ ...base, match: { ...base.match, id: 8, kind: 'pug' }, saferoom: null });
+    const pug = render(<MatchDetail id="8" me={null} />);
+    await waitFor(() => expect(mockApi.match).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pug.container.textContent).toContain('Match #8'));
+    expect(pug.container.querySelector('.mdsaferoom')).toBeNull();
+  });
+
   it('renders match totals plus a per-map section with that map own stats', async () => {
     mockApi.match.mockResolvedValue({
       match: { id: 7, campaign: 'no_mercy', state: 'completed', endedAt: '2026-09-06T04:00:00', teamAScore: 900, teamBScore: 800, winner: 'a' },

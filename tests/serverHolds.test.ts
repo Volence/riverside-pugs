@@ -22,6 +22,15 @@ function sideGame(db: DB, serverId: number, extra: { endReason?: string; ended?:
     'INSERT INTO side_games (server_id, token, password, end_reason, ended_at) VALUES (?, ?, ?, ?, ?)',
   ).run(serverId, `t${serverId}`, 'p', extra.endReason ?? null, extra.ended ? new Date().toISOString() : null).lastInsertRowid);
 }
+function nightRow(db: DB): number {
+  return Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES (?, 'pw')").run(OWNER).lastInsertRowid);
+}
+function saferoomGame(db: DB, serverId: number | null, extra: { ended?: boolean } = {}): number {
+  const night = nightRow(db);
+  return Number(db.prepare(
+    'INSERT INTO saferoom_games (night_id, number, server_id, ended_at) VALUES (?, 1, ?, ?)',
+  ).run(night, serverId, extra.ended ? new Date().toISOString() : null).lastInsertRowid);
+}
 let hosts = 0;
 function box(db: DB, name: string): number {
   return addServer(db, { name, host: `10.0.0.${++hosts}`, port: 27015, rconPort: 27015, rconPassword: 'x' });
@@ -71,6 +80,46 @@ describe('holdFor / isHeld', () => {
     const id = lease(db, s1);
     sideGame(db, s1);
     expect(holdFor(db, s1)).toEqual({ kind: 'practice', rowId: id });
+  });
+});
+
+describe('saferoom holds', () => {
+  it('an open saferoom game holds its box, naming the game row', () => {
+    const id = saferoomGame(db, s1);
+    expect(holdFor(db, s1)).toEqual({ kind: 'saferoom', rowId: id });
+    expect(isHeld(db, s2)).toBe(false);
+  });
+
+  it('a saferoom game still waiting for a box (server_id NULL) holds nothing', () => {
+    saferoomGame(db, null);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM open_server_holds').get()).toEqual({ n: 0 });
+  });
+
+  it('an ended saferoom game holds nothing', () => {
+    const id = saferoomGame(db, s1);
+    db.prepare("UPDATE saferoom_games SET ended_at = datetime('now') WHERE id = ?").run(id);
+    expect(holdFor(db, s1)).toBeNull();
+  });
+
+  it('a saferoom game outranks a practice lease and a side game on the same box', () => {
+    lease(db, s1);
+    sideGame(db, s1);
+    const id = saferoomGame(db, s1);
+    expect(holdFor(db, s1)).toEqual({ kind: 'saferoom', rowId: id });
+  });
+
+  it('ranks: booking 0, saferoom 1, practice 2, side 3', () => {
+    lease(db, s1); sideGame(db, s2); saferoomGame(db, s3);
+    const ranks = db.prepare('SELECT kind, rank FROM open_server_holds ORDER BY rank').all();
+    expect(ranks).toEqual([
+      { kind: 'saferoom', rank: 1 }, { kind: 'practice', rank: 2 }, { kind: 'side', rank: 3 },
+    ]);
+  });
+
+  it('NOT_HELD_SQL excludes a saferoom box', () => {
+    saferoomGame(db, s2);
+    const ids = (db.prepare(`SELECT id FROM servers WHERE ${NOT_HELD_SQL} ORDER BY id`).all() as { id: number }[]).map((r) => r.id);
+    expect(ids).toEqual([s1, s3]);
   });
 });
 

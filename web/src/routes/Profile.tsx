@@ -2,7 +2,7 @@ import { api, ApiError, modApi, communityApi } from '../api';
 import { ProfileClips } from './Clips';
 import { ProfileEvents } from '../components/ProfileEvents';
 import { useFetch } from '../hooks/useFetch';
-import type { Profile as ProfileData, Standing } from '../api';
+import type { Profile as ProfileData, ProfileMatch, Standing } from '../api';
 import { campaignName, campaignTint, DEAD_STAT_KEYS, deriveLiveStats, fmtDate, labelFor, mapName, statHelp, orderLiveStatKeys, qualifiedMapName, survivalNote, sortMapRows, type MapSort } from '../format';
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
@@ -319,6 +319,7 @@ export function Profile(
                 </button>
               )}
             </Panel>
+            <SaferoomNights matches={data.saferoomMatches ?? []} />
             <ProfileClips steamid={steamid} />
           </div>
 
@@ -583,6 +584,43 @@ function ProfileFigures(
           <div><dt>Friendly fire</dt><dd class="num">{totals.ffDealt}</dd></div>
           <div><dt>Revives</dt><dd class="num">{totals.revives}</dd></div>
         </dl>
+      </div>
+    </Panel>
+  );
+}
+
+/** The player's Saferoom Night games (unranked casual nights), newest first,
+ *  apart from the PUG history above and in none of the page's numbers.
+ *  Nothing at all when they have played none. */
+function SaferoomNights({ matches }: { matches: ProfileMatch[] }) {
+  if (matches.length === 0) return null;
+  return (
+    <Panel class="panel--table prof__matches prof__saferoom">
+      <h3>Saferoom Nights</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><span class="sr-only">Result</span></th>
+              <th>Campaign</th>
+              <th class="num">Score</th>
+              <th class="num prof__when">Ended</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matches.map((m) => (
+              <tr key={m.id} style={{ '--campaign': campaignTint(m.campaign) } as Record<string, string>}>
+                <td><ResultChip result={m.result} /></td>
+                <td class="campaign-cell">
+                  <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
+                  <span class="prof__when-short muted">{shortDate(m.endedAt)}</span>
+                </td>
+                <td class="num">{m.teamAScore} - {m.teamBScore}</td>
+                <td class="num muted prof__when">{fmtDate(m.endedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </Panel>
   );

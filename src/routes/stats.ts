@@ -17,7 +17,7 @@ import { getLiveMatches, mapStatsFor, eventsFor } from '../liveView.js';
  *  page, not to window anything a real match produces. */
 const MATCH_EVENT_LIMIT = 20_000;
 import { getCampaignPool } from '../settings.js';
-import { completedPug, stockScored } from '../matchKinds.js';
+import { completedPug, saferoomColumns, saferoomOf, stockScored } from '../matchKinds.js';
 import { viewerFor, canViewMatch, visibleMatchesSql } from '../matchVisibility.js';
 import { mapDetail, mapIndex } from '../playerStats.js';
 import { loadMultiplierTable, publicMultipliers } from '../mapMultipliers.js';
@@ -319,9 +319,10 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
               (SELECT GROUP_CONCAT(n, ' and ') FROM (SELECT COALESCE(p.name, a.player_id) AS n FROM match_abandons a
                  LEFT JOIN players p ON p.steamid = a.player_id
                  WHERE a.match_id = m.id AND a.decided IS NOT NULL ORDER BY a.player_id)) AS abandonedBy,
-              ${teamLeadSql('a')} AS teamALead, ${teamLeadSql('b')} AS teamBLead
+              ${teamLeadSql('a')} AS teamALead, ${teamLeadSql('b')} AS teamBLead,
+              ${saferoomColumns('m')}
        FROM matches m WHERE ${scopeSql}${before !== null ? ' AND m.id < ?' : ''} ORDER BY m.id DESC LIMIT ?`,
-    ).all(...scopeParams, ...(before !== null ? [before] : []), RECENT_MATCH_LIMIT + 1) as ({ id: number; bookingId: number | null } & Record<string, unknown>)[];
+    ).all(...scopeParams, ...(before !== null ? [before] : []), RECENT_MATCH_LIMIT + 1) as ({ id: number; bookingId: number | null; srStartedAt: string | null; srGame: number | null } & Record<string, unknown>)[];
     // One row past the page is how `more` is known without a second count.
     const more = page.length > RECENT_MATCH_LIMIT;
     const matches = page.slice(0, RECENT_MATCH_LIMIT);
@@ -343,12 +344,14 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     }
     // A scrim or tournament game a viewer may see goes by its teams' names,
     // not the PUG's Team A / Team B. Only rows with a booking behind them pay
-    // for the lookup.
+    // for the lookup. A Saferoom Night game (a scrim with no booking) says
+    // which night and game it was instead, null for every other match.
     return {
-      matches: matches.map(({ bookingId, ...m }) => {
+      matches: matches.map(({ bookingId, srStartedAt, srGame, ...m }) => {
         const booked = bookingId !== null ? bookedSidesFor(db, m.id) : null;
         const players = rosters.get(m.id) ?? { a: [], b: [] };
-        return booked ? { ...m, players, booked } : { ...m, players };
+        const saferoom = saferoomOf({ srStartedAt, srGame });
+        return booked ? { ...m, players, booked, saferoom } : { ...m, players, saferoom };
       }),
       more,
       summary: matchListSummary(db, scopeSql, scopeParams),
@@ -535,12 +538,17 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     }
 
     const booked = bookedSidesFor(db, id);
+    // A Saferoom Night game's night and game number for the page's strip
+    // (unranked, no booking behind it); null for every other match.
+    const saferoom = saferoomOf(db.prepare(`SELECT ${saferoomColumns('m')} FROM matches m WHERE m.id = ?`)
+      .get(id) as { srStartedAt: string | null; srGame: number | null });
     return {
       ongoing: false, match, maps, players, rounds, demos, events, statDefs: STAT_DEFS, winLine,
       // Absent when the match has no test scoring to show.
       ...(healthRun ? { healthRun } : {}),
       // Team names and the event for a scrim or tournament game; absent for a PUG.
       ...(booked ? { booked } : {}),
+      saferoom,
       ...(forecast ? { forecast } : {}),
       ...(abortWho ? { abortWho } : {}),
       ...(sourcetv ? { sourcetv } : {}),
