@@ -51,13 +51,17 @@ it does not fill often. It still has to exist for the people who would not other
 10. Approach 1 below.
 11. **Ranked guard:** at 6 of 8 in ranked, players in both are taken out of unranked (see "The two queues").
 12. **Visibility:** same as a ranked game, clearly labelled Unranked (see "Visibility").
+13. **Own Discord channel** for the unranked queue, with a link line on the ranked card.
 
 ## Behaviour
 
 ### The two queues
 
-- Two queue panels on the site's queue page and two cards on Discord (same channel). The unranked card is titled
-  "Unranked 4v4" and says it is practice that does not change your rating. The ranked card's footer text ("it is the
+- Two queue panels on the site's queue page. On Discord the unranked queue has **its own channel** (owner, 12-08; a
+  new setting for its channel id): its card, pop and ready-check messages and its "almost full" alert all post there,
+  never in the ranked queue channel. The ranked card gets one extra line showing the unranked count with a link to
+  that channel (e.g. "Unranked: 5/8, join in #unranked-queue"), so ranked players still see when unranked is close.
+  The unranked card is titled "Unranked 4v4" and says it is practice that does not change your rating. The ranked card's footer text ("it is the
   same queue") stays true per queue: site and Discord share each queue.
 - Join/Leave per queue. Same join rules as ranked (Discord linked and in the server, not banned, not timed out, not in
   a lobby or open match), plus the "may join unranked" check (always yes for now).
@@ -130,7 +134,7 @@ Nothing ranked-only (SR change, placement, rank) is shown for it.
 
 ### Getting it to fill
 
-- An opt-in "unranked almost full" ping: a separate Discord role, pinged at a threshold (default 6/8) with the same
+- An opt-in "unranked almost full" ping, posted in the unranked channel: a separate Discord role, pinged at a threshold (default 6/8) with the same
   one-open-alert, edit-don't-repost, cooldown behaviour as the ranked alert (src/discord/queueAlert.ts). Own settings:
   role id, threshold, cooldown.
 
