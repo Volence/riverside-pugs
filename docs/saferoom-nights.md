@@ -7,8 +7,8 @@ A Saferoom Night is a casual evening of unrated 4v4 games for new players. Staff
 Everything is on **Admin > Live**, in the **Saferoom Night** box. Admins and mods can use it.
 
 1. **Start the night.** Pick how many games to open (1 to the "Games at once" setting) and press **Start Saferoom Night**. The panel shows the night's password and one row per game.
-2. **Wait for each game to be ready.** Each game takes a free server (the **Box** picker: Auto takes the next free one in pick order, or name one). The server restarts and loads the PUG config, which takes about half a minute. The game shows "setting up", then "lobby". If no server is free, the game shows "waiting" and takes the next one that frees. It never takes a server from a PUG or a booking.
-3. **Share the connect link.** Press **Copy connect link** on a game (it also shows the link as text) and post it where players are. The link carries the password. Every game of the night uses the same password.
+2. **Wait for each game to be ready.** Each game takes a free server: the games opened by Start take the next free one in pick order (Dallas first when it is free). To choose a server, use the **Box** picker next to **+ Add game**, which appears once the night is open (Auto, or name one). A running game cannot move servers: End it and add a new one on the server you want. The server restarts and loads the PUG config, which takes about half a minute. The game shows "setting up", then "lobby". If no server is free, the game shows "waiting" and takes the next one that frees. It never takes a server from a PUG or a booking.
+3. **Share the connect command.** Press **Copy connect command** on a game (it also shows the command as text) and post it where players are, such as Discord chat. Players paste it into the game console (the ~ key). It reads `password <password>; connect <ip>:<port>`, password first: the other order fails. Every game of the night uses the same password.
 4. **Put players on sides.** Players who join show up under **Unassigned** within about 10 seconds. Press **A** or **B** next to a name. The game moves them in a few seconds. The picker next to a name can also send a person to another game of the night. Press **x** next to a name on a side to take them off it again.
 5. **Load a campaign.** Pick a campaign for the game and press **Load**. The server changes to that campaign's first chapter. The players stay on their sides.
 6. **Let them play.** Ready-up opens once there are 4 players on each side. The match is tracked on its own from the moment the round goes live, and the next campaign is a new match.
@@ -17,7 +17,7 @@ Everything is on **Admin > Live**, in the **Saferoom Night** box. Admins and mod
 
 ## What players see in game
 
-- They connect with the link (or the password). They start in spectator.
+- They connect by pasting the connect command into the console. They start in spectator.
 - If they try to join a team before staff place them, they are moved back to spectator with: "[Saferoom] Welcome! Hang tight, a mentor will put you on a side."
 - Once placed: "[Saferoom] You are on Side A." (or Side B). If they pick the other team themselves: "[Saferoom] That is the other side. Moving you to yours." If their side's team is full: "[Saferoom] Your side is full, so you stay in spectator for now."
 - Typing !ready with fewer than 4 on each side: "[Saferoom] Ready-up opens at 4v4 (now X v Y)."
@@ -44,6 +44,6 @@ Both settings are under **Admin > Setup > Settings**, group "Saferoom Night".
 ## If a server is lost
 
 - If a game's server stops answering for 3 minutes, or cannot be set up after two tries, or keeps restarting, the game ends on its own and staff get an alert. Nothing is said in game (the server is not answering).
-- To carry on, press **+ Add game**. It takes the next free server. Post the new connect link; the password is the same, and players can be put on sides again as they join.
+- To carry on, press **+ Add game**. It takes the next free server. Post the new connect command; the password is the same, and players can be put on sides again as they join.
 - The lost server is given back with a forced restart. If it never comes back, it is marked gone and stays out of the pool until staff check it in the **Servers** table on the Live desk and press **Set idle**.
 - If a server crashes and comes back on its own, the game sets it up again by itself (up to 3 times in a row before it counts as lost). Players just reconnect.

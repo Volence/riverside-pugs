@@ -49,7 +49,7 @@ import { CFG_TRIES, CLEAR_LINES, GOODBYE_MS, MAP_SETTLE_MS, SETUP_SETTLE_MS, hid
 import { abortLiveMatch } from '../bookings/games.js';
 import * as store from './store.js';
 import type { GameRow, NightRow, Side } from './store.js';
-import { connectLink, logLines, placementLines, setupLines } from './lines.js';
+import { connectLine, logLines, placementLines, setupLines } from './lines.js';
 import type { SaferoomVoice } from './voice.js';
 
 export const SAFEROOM_TICK_MS = 10_000;
@@ -708,7 +708,7 @@ export class SaferoomRunner {
       server: server ? { id: server.id, name: server.name } : null,
       state, campaign: g.campaign,
       map: this.lastMap.get(g.id) ?? null,
-      connect: server && !g.ended_at ? connectLink(server, night.password) : null,
+      connect: server && !g.ended_at ? connectLine(server, night.password) : null,
       matchId: last?.id ?? null,
       onTeams: { a: a.filter((p) => p.here).length, b: b.filter((p) => p.here).length },
       a, b, unassigned: rows.filter((r) => r.side === null).map(person),

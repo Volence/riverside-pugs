@@ -3409,7 +3409,7 @@ export interface SaferoomGameView {
   state: SaferoomGameState;
   campaign: string | null;
   map: string | null;
-  /** steam://connect/host:port/password; null with no box or once ended. */
+  /** Console line `password <pw>; connect host:port`; null with no box or once ended. */
   connect: string | null;
   matchId: number | null;
   /** Of each side, how many are on the box right now. */

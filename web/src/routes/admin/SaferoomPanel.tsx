@@ -65,7 +65,7 @@ function TwoStep({ label, ask, busy, onYes }: { label: string; ask: string; busy
 /**
  * Saferoom Night on the Live desk (spec "Admin panel"). Off: start a night
  * with a games count. On: the password, add a game, close the night, and per
- * game its box, state, campaign + Load, connect link, sides and End game.
+ * game its box, state, campaign + Load, connect command, sides and End game.
  * Polls every 3 s while mounted; every action asks again at once.
  */
 export function SaferoomPanel({ nudge }: { nudge: number }) {
@@ -225,10 +225,10 @@ function GameCard({ g, campaigns, others, busy, run }: {
             onClick={() => void run(() => adminApi.saferoomCampaign(g.id, pick))}>Load</button>{' '}
           {g.connect && (
             <>
-              <button class="btn btn--ghost btn--sm" onClick={copy}>Copy connect link</button>{' '}
+              <button class="btn btn--ghost btn--sm" onClick={copy}>Copy connect command</button>{' '}
               <code class="saferoom__connect">{g.connect}</code>
               {copied === 'ok' && <span class="muted"> Copied</span>}
-              {copied === 'failed' && <span class="error"> Copy failed: select the link</span>}
+              {copied === 'failed' && <span class="error"> Copy failed: select the command</span>}
             </>
           )}
         </div>
