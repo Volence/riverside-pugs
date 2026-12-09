@@ -111,7 +111,11 @@ int main(int argc, char** argv) {
 		     ",\"decoded\":" + (fr.decoded ? "true" : "false") + ",\"length\":" + std::to_string(fr.raw.size()) +
 		     ",\"value\":" + (fr.decoded ? Value(fr.value) : std::string("null")) + ",\"raw_hex\":" + Json(hex) + "}";
 	}
-	o += "]}}";
+	o += "]}";
+	// The reader's own verdict (RFile::completeness, l4d-source order rec1, API 0.8).
+	const char* judged = f.completeness == mapi::RFile::kComplete ? "complete" : f.completeness == mapi::RFile::kPartial ? "partial" : "unknown";
+	o += std::string(",\"judge\":{\"completeness\":\"") + judged + "\",\"last_tick\":" + std::to_string(f.last_tick) +
+	     ",\"end_reason\":" + std::to_string(f.end_reason) + ",\"state\":" + Json(f.State()) + "}}";
 	std::puts(o.c_str());
 	return 0;
 }

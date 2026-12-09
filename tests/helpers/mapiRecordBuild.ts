@@ -28,11 +28,30 @@ export function fileHead(format = 1): Buffer {
   return b;
 }
 
-/** The schema of the synthetic file: a cut-down record.toml with every value type. */
-export const TEST_SCHEMA = [
+/** The rows and fields API 0.8 added (l4d-source order rec1): each is appended, so SCHEMA_07 is a prefix line for line. */
+const HEADER_07 = 'record 0x0C02 record.header format:u32 api_version:str abi_version:u32 idl_digest:str build_id:str map:str match_id:str profile:u8 tick_interval:f32 start_tick:u32 mods:list<record.mod_entry> rules:list<record.rule_entry> pending:list<record.rule_entry> match_config:str match_sha256:str required:list<str> forbid_capabilities:list<str> match_name:str match_files:list<record.config_file>';
+const ROUND_START_07 = 'record 0x0D02 record.round_start tick:u32 seq:u32 reason:u8 half:u8 round:u16';
+const ROWS_08 = [
+  'record 0x0C25 record.player_identity tick:u32 seq:u32 player:handle steamid64:u64 bot:u8 team:u8 character:u8 cause:u8 name:str',
+  'record 0x0C26 record.match_identity tick:u32 seq:u32 match_id:str attempt:u32 map_ordinal:u32',
+  'record 0x0C27 record.end tick:u32 seq:u32 reason:u8 frames:u32',
+  'value record.end_reason 1 map_end the map ended',
+  'value record.end_reason 2 shutdown the server\'s game ended',
+  'value record.end_reason 3 record_stop the host stopped the record',
+  'value record.identity_cause 1 record_start',
+  'value record.identity_cause 2 connect',
+  'value record.identity_cause 3 team_change',
+  'value record.identity_cause 4 authorized',
+  'value record.identity_cause 5 seen',
+];
+
+/** The schema of the synthetic file: a cut-down record.toml with every value type. `api` 0.7 leaves out
+ *  everything 0.8 added (no record.end row: such a file's completeness is unknown). */
+const schemaFor = (api: '0.7' | '0.8') => [
   'record 0x0C01 record.schema text:str',
-  'record 0x0C02 record.header format:u32 api_version:str abi_version:u32 idl_digest:str build_id:str map:str match_id:str profile:u8 tick_interval:f32 start_tick:u32 mods:list<record.mod_entry> rules:list<record.rule_entry> pending:list<record.rule_entry> match_config:str match_sha256:str required:list<str> forbid_capabilities:list<str> match_name:str match_files:list<record.config_file>',
-  'record 0x0D02 record.round_start tick:u32 seq:u32 reason:u8 half:u8 round:u16',
+  api === '0.8' ? `${HEADER_07} attempt:u32 map_ordinal:u32` : HEADER_07,
+  api === '0.8' ? `${ROUND_START_07} survivor_slot:i32` : ROUND_START_07,
+  ...(api === '0.8' ? ROWS_08 : []),
   'record 0x0D03 record.round_end tick:u32 seq:u32 reason:u8 survivors_made_it:u8 winner:u8 cancelled:u8',
   'record 0x0D09 record.damage_take tick:u32 seq:u32 victim:handle health_before:i32 raw:f32 origin:vec3 angles:qangle',
   'record 0x0E01 record.wide tick:u32 seq:u32 big:u64 neg:i64',
@@ -56,6 +75,9 @@ export const TEST_SCHEMA = [
   'future 0x0001 a kind a newer writer added',
 ].join('\n');
 
+export const TEST_SCHEMA = schemaFor('0.8');
+export const TEST_SCHEMA_07 = schemaFor('0.7');
+
 export interface HeaderOpts {
   map?: string;
   matchId?: string;
@@ -64,11 +86,14 @@ export interface HeaderOpts {
   matchName?: string;
   matchSha256?: string;
   matchFiles?: { layer: number; path: string; sha256: string }[];
+  /** API 0.8 header fields; default 1 and 1 with a match id, else 0 and 0, as the server writes them. */
+  attempt?: number;
+  mapOrdinal?: number;
 }
 
-export function headerPayload(o: HeaderOpts = {}): Buffer {
+export function headerPayload(o: HeaderOpts = {}, api: '0.7' | '0.8' = '0.8'): Buffer {
   const w = new RecBytes()
-    .u32(1).str('0.7').u32(0).str('ab'.repeat(32)).str(o.buildId ?? 'l4dsrc server.so standalone')
+    .u32(1).str(api).u32(0).str('ab'.repeat(32)).str(o.buildId ?? 'l4dsrc server.so standalone')
     .str(o.map ?? 'l4d_vs_hospital01_apartment').str(o.matchId ?? '').u8(0).f32(1 / 30).u32(30);
   const mods = o.mods ?? [];
   w.u16(mods.length);
@@ -79,10 +104,29 @@ export function headerPayload(o: HeaderOpts = {}): Buffer {
   const files = o.matchFiles ?? [{ layer: 3, path: 'cfg/riverside/pug_4v4.match.toml', sha256: 'ef'.repeat(32) }];
   w.u16(files.length);
   for (const f of files) w.u8(f.layer).str(f.path).str(f.sha256);
+  if (api === '0.8') w.u32(o.attempt ?? (o.matchId ? 1 : 0)).u32(o.mapOrdinal ?? (o.matchId ? 1 : 0));
   return w.bytes();
 }
 
-export const roundStart = (tick: number, half: number) => frame(0x0d02, new RecBytes().u32(tick).u32(tick).u8(0).u8(half).u16(half + 1).bytes());
+/** A round start as API 0.8 writes it (survivor_slot = the half: the sides swap at half time). An 0.7 reader
+ *  schema stops before the last field, so the same bytes do not suit an 0.7 file: use roundStart07 there. */
+export const roundStart = (tick: number, half: number, survivorSlot = half) =>
+  frame(0x0d02, new RecBytes().u32(tick).u32(tick).u8(0).u8(half).u16(half + 1).i32(survivorSlot).bytes());
+export const roundStart07 = (tick: number, half: number) => frame(0x0d02, new RecBytes().u32(tick).u32(tick).u8(0).u8(half).u16(half + 1).bytes());
+export const playerIdentity = (tick: number, o: { player: number; steamId64?: bigint; bot?: boolean; team: number; character?: number; cause?: number; name?: string }) =>
+  frame(0x0c25, new RecBytes().u32(tick).u32(tick).u32(o.player).u64(o.steamId64 ?? 0n).u8(o.bot ? 1 : 0).u8(o.team).u8(o.character ?? 255).u8(o.cause ?? 3).str(o.name ?? '').bytes());
+export const matchIdentity = (tick: number, matchId: string, attempt: number, mapOrdinal: number) =>
+  frame(0x0c26, new RecBytes().u32(tick).u32(tick).str(matchId).u32(attempt).u32(mapOrdinal).bytes());
+/** record.end: `frames` is the number of frames before it (the schema and header frames count). */
+export const endFrame = (tick: number, frames: number, reason = 1) => frame(0x0c27, new RecBytes().u32(tick).u32(tick).u8(reason).u32(frames).bytes());
+
+/** Whole frames in a run of frame bytes (no file head). */
+export function countFrames(b: Uint8Array): number {
+  const v = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+  let n = 0;
+  for (let at = 0; at + 6 <= v.length; at += 6 + v.readUInt32LE(at + 2)) n++;
+  return n;
+}
 export const roundEnd = (tick: number) => frame(0x0d03, new RecBytes().u32(tick).u32(tick).u8(0).u8(1).u8(0).u8(0).bytes());
 
 export function numbersFrame(nums: { name: string; value: string; delivery: string }[]): Buffer {
@@ -91,12 +135,28 @@ export function numbersFrame(nums: { name: string; value: string; delivery: stri
   return frame(0x1902, w.str('').bytes());
 }
 
-/** A whole synthetic map: schema, header, numbers, both halves started and ended. */
-export function buildRecord(opts: { header?: HeaderOpts; numbers?: { name: string; value: string; delivery: string }[]; extra?: Buffer[]; halves?: number } = {}): Buffer {
-  const parts: Buffer[] = [fileHead(), frame(0x0c01, new RecBytes().str(TEST_SCHEMA).bytes()), frame(0x0c02, headerPayload(opts.header))];
+export interface BuildOpts {
+  header?: HeaderOpts;
+  numbers?: { name: string; value: string; delivery: string }[];
+  extra?: Buffer[];
+  halves?: number;
+  /** '0.8' (default): the 0.8 schema and a closing record.end. '0.7': the older schema, no record.end row or frame. */
+  api?: '0.7' | '0.8';
+  /** 0.8 only. false: leave the record.end frame out (a file still being written, or a crash). A number: the
+   *  record.end reason (default 1 map_end). */
+  end?: boolean | number;
+}
+
+/** A whole synthetic map: schema, header, numbers, both halves started and ended, then (0.8) record.end. */
+export function buildRecord(opts: BuildOpts = {}): Buffer {
+  const api = opts.api ?? '0.8';
+  const rs = api === '0.8' ? roundStart : roundStart07;
+  const parts: Buffer[] = [frame(0x0c01, new RecBytes().str(schemaFor(api)).bytes()), frame(0x0c02, headerPayload(opts.header, api))];
   if (opts.numbers) parts.push(numbersFrame(opts.numbers));
   const halves = opts.halves ?? 2;
-  for (let h = 0; h < halves; h++) parts.push(roundStart(100 + h * 1000, h), roundEnd(900 + h * 1000));
+  for (let h = 0; h < halves; h++) parts.push(rs(100 + h * 1000, h), roundEnd(900 + h * 1000));
   parts.push(...(opts.extra ?? []));
-  return Buffer.concat(parts);
+  const body = Buffer.concat(parts);
+  if (api === '0.7' || opts.end === false) return Buffer.concat([fileHead(), body]);
+  return Buffer.concat([fileHead(), body, endFrame(9999, countFrames(body), typeof opts.end === 'number' ? opts.end : 1)]);
 }

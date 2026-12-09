@@ -13,6 +13,13 @@ only on a mod's action, not on the game's own event.
 
 ## 0. Blockers for every per-player stat
 
+Update 2026-12-08: all five rows below were answered by l4d-source order rec1 in API 0.8 (the rec1 note FOR-PUG.md:
+`record.player_identity` 0x0C25, `record.round_start.survivor_slot`, the header's `match_id`, `attempt` and
+`map_ordinal` with `record.match_identity` 0x0C26, a git commit in `build_id`, and `record.end` 0x0C27 with the
+`.part` name while a file is written). `src/mapiRecord.ts` reads them and judges completeness by `record.end`
+(`docs/mapi-shadow-ingest.md`). The table is kept as written, for the reasoning. Sections 1 onward (the gameplay
+rows) are still open.
+
 | Need | Status | Why it blocks |
 | --- | --- | --- |
 | Player identity: handle to SteamID64 (and bot flag) | none | Every player field in the record is an entity handle (`player:handle`, `victim`, `attacker`). PUG keys everything by SteamID64. `player.steam_id64` exists as a query, but no record row writes it. Ask: a `record.player_identity` frame (tick, handle, steamid64:u64, bot:u8, name:str) at connect and at record start for players already in. |

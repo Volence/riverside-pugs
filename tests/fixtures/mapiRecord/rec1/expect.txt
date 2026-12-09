@@ -1,0 +1,5 @@
+complete-vh.mapirec: complete, 140 frames, last tick 3931, end reason 1, undecoded 0
+cut-between.mapirec: partial, 71 frames, last tick 304, end reason -1, undecoded 0
+cut-midframe.mapirec: partial, 71 frames, last tick 304 (the last frame is cut), end reason -1, undecoded 0
+crash-vb.mapirec.part: partial, 469 frames, last tick 1870, end reason -1, undecoded 0
+old-0.7-729671081.mapirec: unknown (written before record.end, 0.8), 884 frames, end reason -1, undecoded 0

@@ -1,7 +1,9 @@
 """Print mapi-tools' decoding of a MAPIREC1 file in the normal form of src/mapiRecord.ts (normalizeMapiRecord).
 
 Usage: python3 -I -B normalize_py.py <mapi-tools dir> <file.mapirec>
-Prints {"ok": true, "record": {...}} or {"ok": false, "error": "..."} as JSON.
+Prints {"ok": true, "record": {...}, "judge": {...}} or {"ok": false, "error": "..."} as JSON. "judge" is the
+reader's own verdict on the file (completeness, last_tick, end_reason: mapi-tools 3991e0b and later, API 0.8);
+an older mapi-tools has none and the key is left out.
 Read-only: it imports mapi_tools.record and reads one file.
 """
 from __future__ import annotations
@@ -65,7 +67,10 @@ def main() -> int:
             for f in r.frames
         ],
     }
-    print(json.dumps({"ok": True, "record": out}, allow_nan=False))
+    res = {"ok": True, "record": out}
+    if hasattr(r, "completeness"):
+        res["judge"] = {"completeness": r.completeness, "last_tick": r.last_tick, "end_reason": r.end_reason}
+    print(json.dumps(res, allow_nan=False))
     return 0
 
 

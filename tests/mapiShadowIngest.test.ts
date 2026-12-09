@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes, slotId, type ShadowRouteOptions } from '../src/mapiShadowIngest.js';
-import { buildRecord, roundStart } from './helpers/mapiRecordBuild.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { buildRecord, countFrames, endFrame, frame, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
+
+const REC1 = join(import.meta.dirname, 'fixtures/mapiRecord/rec1');
 
 const TOKEN = 'test-shadow-token';
 const MAP = 'l4d_vs_hospital01_apartment';
@@ -91,17 +95,66 @@ describe('mapiShadowRoutes: identity, completeness, idempotency', () => {
     expect(store.get({ matchId: 4242, attempt: 1, mapOrdinal: 0, half: 2 })!.size).toBe(whole.length);
   });
 
-  it('a file claimed complete that reads truncated or partial is refused, never stored as complete', async () => {
+  it('x-mapi-final: complete is refused (422) unless the file reads complete by the record.end rule', async () => {
     const { app: a, store } = await make();
     const whole = buildRecord();
-    const cut = await upload(a, whole.subarray(0, whole.length - 3));
-    expect(cut.statusCode).toBe(422);
-    expect(cut.json().error).toMatch(/claimed complete but the file reads truncated/);
-    const oneOpenHalf = buildRecord({ halves: 1, extra: [roundStart(5000, 1)] }); // half 2 started, never ended
-    const open = await upload(a, oneOpenHalf);
-    expect(open.statusCode).toBe(422);
-    expect(open.json().error).toMatch(/reads partial/);
+    const open = buildRecord({ end: false });
+    const n = countFrames(open.subarray(12));
+    const refused: [string, Buffer, RegExp][] = [
+      ['cut inside the end frame', whole.subarray(0, whole.length - 3), /ends inside a frame/],
+      ['cut inside an earlier frame', whole.subarray(0, whole.length - 30), /ends inside a frame/],
+      ['cut between frames: no record.end frame', open, /no record\.end frame/],
+      ['a frame after record.end', Buffer.concat([whole, roundEnd(10000)]), /1 frame\(s\) follow record\.end/],
+      ['an unknown frame after record.end', Buffer.concat([whole, frame(0x9999, Buffer.from([1]))]), /follow record\.end/],
+      ['loose bytes after record.end', Buffer.concat([whole, Buffer.from([0])]), /ends inside a frame/],
+      ['count one short', Buffer.concat([open, endFrame(9999, n - 1)]), /record\.end counts 5 frames before it, the file has 6/],
+      ['count one over', Buffer.concat([open, endFrame(9999, n + 1)]), /record\.end counts 7 frames before it, the file has 6/],
+      ['an end frame that does not decode', Buffer.concat([open, frame(0x0c27, Buffer.from([1, 2]))]), /does not decode/],
+    ];
+    for (const [name, body, why] of refused) {
+      const res = await upload(a, body);
+      expect(res.statusCode, name).toBe(422);
+      expect(res.json(), name).toMatchObject({ error: 'claimed complete but the file reads partial', status: 'partial' });
+      expect(res.json().reasons.join('; '), name).toMatch(why);
+    }
     expect(store.size).toBe(0);
+    // A round left open does not make a closed file partial: the map changed mid-round, record.end says so.
+    const openRound = await upload(a, buildRecord({ halves: 1, extra: [roundStart(5000, 1)] }));
+    expect(openRound.statusCode).toBe(200);
+    expect(openRound.json()).toMatchObject({ final: 'complete' });
+  });
+
+  it('a file from before API 0.8 reads unknown: refused as complete, stored when claimed partial', async () => {
+    const { app: a, store } = await make();
+    const old = buildRecord({ api: '0.7' });
+    const res = await upload(a, old);
+    expect(res.statusCode).toBe(422);
+    expect(res.json()).toMatchObject({ error: 'claimed complete but the file reads unknown', status: 'unknown' });
+    expect(res.json().reasons[0]).toMatch(/written before API 0\.8/);
+    expect(store.size).toBe(0);
+    const asPartial = await upload(a, old, { 'x-mapi-final': 'partial' });
+    expect(asPartial.statusCode).toBe(200);
+    expect(asPartial.json()).toMatchObject({ final: 'partial', verdict: 'incomplete' });
+  });
+
+  it('the real rec1 files: the closed 0.8 record is accepted as complete, the cuts, the crash .part and the 0.7 file are not', async () => {
+    const { app: a, store } = await make({
+      pugContext: () => ({ expectedMap: MAP, expectedRecordMatchId: 'rec1-b77', inventory: null }),
+    });
+    const file = (n: string) => readFileSync(join(REC1, n));
+    for (const [n, status] of [['cut-between.mapirec', 'partial'], ['cut-midframe.mapirec', 'partial'], ['crash-vb.mapirec.part', 'partial'], ['old-0.7-729671081.mapirec', 'unknown']] as const) {
+      const res = await upload(a, file(n));
+      expect(res.statusCode, n).toBe(422);
+      expect(res.json().status, n).toBe(status);
+    }
+    expect(store.size).toBe(0);
+    // The server's own order: flushes of the .part while the map runs, then the closed file.
+    const growing = await upload(a, file('cut-between.mapirec'), { 'x-mapi-final': 'partial' });
+    expect(growing.json()).toMatchObject({ ok: true, final: 'partial', verdict: 'incomplete' });
+    const done = await upload(a, file('complete-vh.mapirec'));
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toMatchObject({ ok: true, superseded: true, final: 'complete', verdict: 'agree' });
+    expect(store.get({ matchId: 4242, attempt: 1, mapOrdinal: 0, half: 2 })!.report.record).toMatchObject({ status: 'complete', endReason: 'map_end', frames: 140 });
   });
 
   it('attempts and halves are separate slots', async () => {

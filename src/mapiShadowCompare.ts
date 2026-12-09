@@ -61,6 +61,9 @@ export interface ShadowReport {
   record: {
     status: MapiRecord['completeness']['status'];
     reasons: string[];
+    /** record.end's reason name of a complete file (map_end, shutdown, record_stop); '' otherwise. */
+    endReason: string;
+    lastTick: number;
     truncated: boolean;
     undecoded: number;
     frames: number;
@@ -82,8 +85,9 @@ export interface ShadowReport {
   pugPluginsWithoutMod: string[];
   /** Partial-file and decode warnings. */
   warnings: string[];
-  /** incomplete: the file is truncated or partial, so mismatches may be
-   *  missing data; disagree: a complete file with at least one mismatch. */
+  /** incomplete: the file does not read complete (partial, or unknown for a
+   *  file from before API 0.8), so mismatches may be missing data; disagree:
+   *  a complete file with at least one mismatch. */
   verdict: 'agree' | 'disagree' | 'incomplete';
 }
 
@@ -151,7 +155,8 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
   // --- the file itself
   if (rec.truncated) warnings.push(`partial file: ${rec.warning}`);
   else if (rec.completeness.status === 'partial') warnings.push(`partial file: ${rec.completeness.reasons.join('; ')}`);
-  if (!rec.completeness.endMarker) warnings.push('the record format has no end-of-file frame: a file cut between frames cannot be told from a whole one');
+  if (rec.completeness.status === 'unknown') warnings.push(`completeness unknown: ${rec.completeness.reasons.join('; ')}`);
+  for (const n of rec.completeness.notes) if (!(rec.truncated && n === 'the file ends inside a frame')) warnings.push(`note: ${n}`);
   if (rec.undecoded > 0) warnings.push(`${rec.undecoded} frame(s) of a known row did not decode`);
   if (rec.valueBudgetHit) warnings.push('the value budget ran out: the file asks for more values than its size justifies');
 
@@ -160,12 +165,23 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
   if (!h) {
     missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'the record has no header' });
   } else if (!h.matchId) {
-    missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'record.header match_id is empty (the server does not write it yet)' });
+    missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'record.header match_id is empty (no mapi_match_id was set on the server, or the file is from before API 0.8)' });
   } else {
     pair({ area: 'identity', key: 'match_id', record: h.matchId, pug: wantId }, h.matchId === wantId);
   }
   if (ctx.attempt !== undefined) {
-    missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header has no attempt field' });
+    if (h?.attempt === undefined) {
+      missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header has no attempt field (a file from before API 0.8)' });
+    } else if (!h.matchId) {
+      missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header attempt is 0 with no match id' });
+    } else {
+      pair({ area: 'identity', key: 'attempt', record: String(h.attempt), pug: String(ctx.attempt) }, h.attempt === ctx.attempt);
+    }
+  }
+  // The record counts maps from 1 (0: unbooked, or a map already running when the id was named); PUG's ordinal is 0-based.
+  if (h?.mapOrdinal !== undefined && h.matchId) {
+    if (h.mapOrdinal === 0) recordOnly.push({ area: 'identity', key: 'map_ordinal', record: '0', note: 'the map was already running when the match id was named: no ordinal to compare' });
+    else pair({ area: 'identity', key: 'map_ordinal', record: String(h.mapOrdinal), pug: String(ctx.mapOrdinal + 1), note: 'the record counts maps from 1, PUG from 0' }, h.mapOrdinal === ctx.mapOrdinal + 1);
   }
 
   // --- map: the record's header against PUG's booking and the dump's map list
@@ -270,6 +286,8 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
     record: {
       status: rec.completeness.status,
       reasons: [...rec.completeness.reasons],
+      endReason: rec.completeness.endReasonName,
+      lastTick: rec.completeness.lastTick,
       truncated: rec.truncated,
       undecoded: rec.undecoded,
       frames: rec.frames.length,

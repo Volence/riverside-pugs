@@ -14,9 +14,10 @@ import { compareRecordWithPug, type ShadowContext, type ShadowReport } from './m
  * handle, and nothing it stores is read by a score, a ranking or a result.
  *
  * Identity: one upload slot per (match, attempt, map ordinal, half). The
- * record format carries none of attempt, ordinal or half, so the uploader
- * states them in headers; the record's own header must not contradict PUG
- * (its match_id, once the server writes one, and its map).
+ * uploader states them in headers; the record's own header must not
+ * contradict PUG (its match_id, when the server was given one, and its map).
+ * From API 0.8 the record header also carries attempt and map_ordinal; the
+ * shadow report compares them, the route does not refuse on them.
  *
  * Idempotency, per slot:
  *   same bytes again              -> 200, duplicate: true (nothing changes)
@@ -26,10 +27,15 @@ import { compareRecordWithPug, type ShadowContext, type ShadowReport } from './m
  *                                    slot only grows)
  *
  * Complete vs partial: the uploader says which it believes (x-mapi-final);
- * the decoded file must agree. A claimed-complete file that decodes as
- * truncated or partial is refused (422): fail closed, never stored as
- * complete. A claimed-partial file that decodes complete is stored as partial
- * (the uploader knows the map was still running).
+ * the decoded file must agree. `complete` is accepted only when the file
+ * reads complete by the API 0.8 rule (FOR-PUG.md section 6; the C++ and
+ * Python readers' rule): its schema lists record.end, its last frame is a
+ * whole record.end, and that frame's count equals the frames before it. A
+ * claimed-complete file that reads partial (cut between frames, cut inside a
+ * frame, anything after the end frame, a wrong count) or unknown (written
+ * before 0.8: no record.end row) is refused (422): fail closed, never stored
+ * as complete. A claimed-partial file that decodes complete is stored as
+ * partial (the uploader knows the map was still running).
  */
 
 export const SHADOW_ROUTE = '/api/mapi/shadow-record';
@@ -146,6 +152,7 @@ export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOp
       if (final === 'complete' && rec.completeness.status !== 'complete') {
         return reply.code(422).send({
           error: `claimed complete but the file reads ${rec.completeness.status}`,
+          status: rec.completeness.status,
           reasons: rec.completeness.reasons,
         });
       }

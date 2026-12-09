@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Dump } from '../src/dumpParse.js';
 import { readMapiRecord } from '../src/mapiRecord.js';
 import { compareRecordWithPug, halvesSeen, numbersInForce, sameNumberText, type ShadowContext } from '../src/mapiShadowCompare.js';
-import { RecBytes, buildRecord, frame } from './helpers/mapiRecordBuild.js';
+import { RecBytes, buildRecord, frame, roundStart } from './helpers/mapiRecordBuild.js';
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/mapiRecord/l4d_vs_hospital02_subway-1796441046.mapirec');
 
@@ -59,11 +59,14 @@ describe('compareRecordWithPug', () => {
     expect(r.authority).toBe('pug-dump');
     expect(r.verdict).toBe('agree'); // gaps and record-only items are findings, not disagreements
     expect(keys(r.matched)).toEqual([
-      'build:build_id', 'config:match_name', 'config:match_sha256', 'half:round_start', 'identity:match_id', 'map:map', 'map:map (dump)',
+      'build:build_id', 'config:match_name', 'config:match_sha256', 'half:round_start', 'identity:attempt', 'identity:map_ordinal',
+      'identity:match_id', 'map:map', 'map:map (dump)',
       'numbers:hunter.pounce_damage (z_pounce_damage)', 'numbers:tank.health (z_tank_health)',
     ].sort());
     expect(keys(r.mismatched)).toEqual([]);
-    expect(keys(r.missingInRecord)).toEqual(['identity:attempt', 'numbers:c:versus_boss_buffer', 'numbers:x:l4d_gone_cvar'].sort());
+    expect(keys(r.missingInRecord)).toEqual(['numbers:c:versus_boss_buffer', 'numbers:x:l4d_gone_cvar'].sort());
+    expect(r.record).toMatchObject({ status: 'complete', reasons: [], endReason: 'map_end', lastTick: 9999 });
+    expect(r.warnings).toEqual([]);
     expect(keys(r.recordOnly)).toEqual(['mods:native_mod', 'numbers:boss.tank_flow', 'numbers:common.limit (z_common_limit)'].sort());
     expect(keys(r.notComparable)).toEqual(['config:file cfg/riverside/pug_4v4.match.toml', 'mods:l4d_boss_percent', 'mods:l4dready'].sort());
     expect(r.pugPluginsWithoutMod).toEqual(['pug-match.smx']);
@@ -90,31 +93,66 @@ describe('compareRecordWithPug', () => {
     expect(r.mismatched.find((i) => i.key === 'hunter.pounce_damage (z_pounce_damage)')).toMatchObject({ record: '40', pug: '25' });
   });
 
-  it('reports the gaps of today\'s records: no match id, no commit in the build label, no attempt', () => {
-    const rec = readMapiRecord(buildRecord());
+  it('compares the 0.8 header attempt and map ordinal with PUG\'s (the record counts maps from 1, PUG from 0)', () => {
+    const rec = readMapiRecord(buildRecord({ header: { matchId: '4242', buildId: 'l4dsrc server.so standalone a1b2c3d4e5f6', attempt: 2, mapOrdinal: 3 } }));
+    const agree = compareRecordWithPug(rec, ctx({ attempt: 2, mapOrdinal: 2, dump: null }));
+    expect(keys(agree.matched)).toContain('identity:attempt');
+    expect(keys(agree.matched)).toContain('identity:map_ordinal');
+    const other = compareRecordWithPug(rec, ctx({ attempt: 1, mapOrdinal: 0, dump: null }));
+    expect(other.verdict).toBe('disagree');
+    expect(other.mismatched.find((i) => i.key === 'attempt')).toMatchObject({ record: '2', pug: '1' });
+    expect(other.mismatched.find((i) => i.key === 'map_ordinal')).toMatchObject({ record: '3', pug: '1' });
+    // Ordinal 0 with a match id: the map was already running when the id was named. Nothing to compare.
+    const running = readMapiRecord(buildRecord({ header: { matchId: '4242', buildId: 'l4dsrc server.so standalone a1b2c3d4e5f6', mapOrdinal: 0 } }));
+    const r = compareRecordWithPug(running, ctx());
+    expect(keys(r.recordOnly)).toContain('identity:map_ordinal');
+    expect(r.verdict).toBe('agree');
+    // An unbooked 0.8 record: attempt 0 and ordinal 0 say nothing.
+    const unbooked = compareRecordWithPug(readMapiRecord(buildRecord()), ctx({ inventory: null }));
+    expect(unbooked.missingInRecord.find((i) => i.key === 'attempt')?.note).toMatch(/attempt is 0 with no match id/);
+    expect(keys([...unbooked.matched, ...unbooked.mismatched, ...unbooked.recordOnly])).not.toContain('identity:map_ordinal');
+  });
+
+  it('reports the gaps of a pre-0.8 record: no match id, no commit in the build label, no attempt, completeness unknown', () => {
+    const rec = readMapiRecord(buildRecord({ api: '0.7' }));
     const r = compareRecordWithPug(rec, ctx({ inventory: null }));
     const missing = Object.fromEntries(r.missingInRecord.map((i) => [`${i.area}:${i.key}`, i.note]));
     expect(missing['identity:match_id']).toMatch(/empty/);
     expect(missing['identity:attempt']).toMatch(/no attempt/);
     expect(missing['build:build_id']).toMatch(/names no commit/);
     expect(r.record.matchId).toBe('');
-    expect(r.warnings).toContain('the record format has no end-of-file frame: a file cut between frames cannot be told from a whole one');
+    expect(r.record.status).toBe('unknown');
+    expect(r.verdict).toBe('incomplete'); // unknown is never taken as complete
+    expect(r.warnings).toEqual(['completeness unknown: written before API 0.8 (the schema has no record.end row): the file alone cannot say whether it is whole']);
   });
 
   it('a partial or truncated record is never a disagreement, only incomplete', () => {
     const whole = buildRecord({ header: { matchId: '9999' }, numbers: NUMBERS });
     const cut = readMapiRecord(whole.subarray(0, whole.length - 3));
     const r = compareRecordWithPug(cut, ctx());
-    expect(r.record.status).toBe('truncated');
+    expect(r.record.status).toBe('partial');
+    expect(r.record.truncated).toBe(true);
     expect(r.verdict).toBe('incomplete');
+    expect(r.mismatched.length).toBeGreaterThan(0); // match id 9999 against 4242: still not a disagreement
+    expect(r.warnings).toHaveLength(1);
     expect(r.warnings[0]).toMatch(/^partial file: truncated at byte \d+ of \d+$/);
 
-    const oneHalf = readMapiRecord(buildRecord({ halves: 1, extra: [frame(0x0d02, new RecBytes().u32(5000).u32(9).u8(0).u8(1).u16(2).bytes())] }));
+    // A server still in half 2: no record.end yet.
+    const oneHalf = readMapiRecord(buildRecord({ halves: 1, extra: [roundStart(5000, 1)], end: false }));
     const p = compareRecordWithPug(oneHalf, ctx({ half: 2 }));
-    expect(p.record.status).toBe('partial');
+    expect(p.record).toMatchObject({ status: 'partial', truncated: false, endReason: '', lastTick: 5000 });
     expect(p.verdict).toBe('incomplete');
     expect(p.record.halvesSeen).toEqual([1, 2]);
-    expect(p.warnings[0]).toBe('partial file: round started at tick 5000 has no record.round_end');
+    expect(p.warnings).toEqual([
+      'partial file: no record.end frame: the record was still being written, or the server died while writing it',
+      'note: round started at tick 5000 has no record.round_end',
+    ]);
+
+    // The same map closed by a level change mid-round: a whole file. The open round is a note, not a verdict.
+    const closed = compareRecordWithPug(readMapiRecord(buildRecord({ header: { matchId: '4242', buildId: 'l4dsrc server.so standalone a1b2c3d4e5f6' }, halves: 1, extra: [roundStart(5000, 1)] })), ctx({ half: 2 }));
+    expect(closed.record.status).toBe('complete');
+    expect(closed.verdict).toBe('agree');
+    expect(closed.warnings).toEqual(['note: round started at tick 5000 has no record.round_end']);
   });
 
   it('a half the record never started is missing, not matched', () => {
@@ -123,7 +161,19 @@ describe('compareRecordWithPug', () => {
     expect(r.missingInRecord.find((i) => i.area === 'half')).toMatchObject({ pug: '2', record: '1' });
   });
 
-  it('reads the real record: provenance present, identity missing, file partial', () => {
+  it('reads the real 0.8 record: identity present and compared, file complete', () => {
+    const rec = readMapiRecord(readFileSync(join(import.meta.dirname, 'fixtures/mapiRecord/rec1/complete-vh.mapirec')));
+    const r = compareRecordWithPug(rec, ctx({
+      expectedRecordMatchId: 'rec1-b77', attempt: 1, mapOrdinal: 0, half: 1, dump: null, expectedMatchConfig: null, inventory: null,
+      expectedBuild: 'a9a46fc2dea1de7fcc705d302e6e0769a4675676',
+    }));
+    expect(r.verdict).toBe('agree');
+    expect(keys(r.matched)).toEqual(['build:build_id', 'half:round_start', 'identity:attempt', 'identity:map_ordinal', 'identity:match_id', 'map:map']);
+    expect(r.record).toMatchObject({ status: 'complete', endReason: 'map_end', lastTick: 3931, frames: 140, matchId: 'rec1-b77' });
+    expect(r.missingInRecord).toEqual([]);
+  });
+
+  it('reads the real pre-0.8 record: provenance present, identity missing, completeness unknown', () => {
     const rec = readMapiRecord(readFileSync(FIXTURE));
     const r = compareRecordWithPug(rec, ctx({ expectedMap: 'l4d_vs_hospital02_subway', dump: null, expectedMatchConfig: null, expectedBuild: null, inventory: null }));
     expect(r.verdict).toBe('incomplete');

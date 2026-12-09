@@ -133,12 +133,15 @@ export interface MapiRecordHeader {
   apiVersion?: string;
   abiVersion?: number;
   idlDigest?: string;
-  /** Build label. Today the generic "l4dsrc server.so standalone"; the
-   *  playbook asks for the exact build (git sha). */
+  /** Build label. From API 0.8: "l4dsrc server.so standalone <40-hex commit>"
+   *  ("+dirty" after the commit for an unclean tree), or a "commit unknown ..."
+   *  / "commit unverified ..." text when the build stamp beside the image is
+   *  missing or names another image. Before 0.8: the generic label only. */
   buildId?: string;
   map?: string;
-  /** The booking / match id. Empty in every record written so far
-   *  (mapi_server.cpp writes ""); undefined when the field is absent. */
+  /** The booking / match id (mapi_match_id on the server console). Empty on a
+   *  server with no booking and in every file before 0.8; undefined when the
+   *  field is absent. */
   matchId?: string;
   profile?: number;
   tickInterval?: number;
@@ -152,23 +155,84 @@ export interface MapiRecordHeader {
   forbidCapabilities?: string[];
   matchName?: string;
   matchFiles?: MapiConfigFile[];
+  /** API 0.8: how many times this booking was started (1 the first time; 0
+   *  with no match id). Undefined in a file written before 0.8. */
+  attempt?: number;
+  /** API 0.8: which map of the match this file is (1 = the first map started
+   *  after the id was named; 0 with no match id, or for a map already running
+   *  when the id was named). Undefined before 0.8. */
+  mapOrdinal?: number;
+}
+
+/** One record.player_identity frame (API 0.8): who an entity handle is from
+ *  `tick` on. A later frame for the same handle replaces it; handles are
+ *  reused after a disconnect. */
+export interface MapiPlayerIdentity {
+  /** Position of the frame in the file. */
+  index: number;
+  tick: number;
+  seq: number;
+  /** The entity handle every other row uses for this player. */
+  player: number;
+  /** Decimal SteamID64. '0' for a bot and for a human whose id is not known
+   *  yet (a later frame with cause `authorized` carries it). A string because
+   *  the value is past the safe integer range. */
+  steamId64: string;
+  bot: boolean;
+  /** 0 unassigned (also written at a disconnect), 1 spectator, 2 survivors, 3 infected. */
+  team: number;
+  /** Survivor character 0 to 3 on team 2, else 255. */
+  character: number;
+  /** record.identity_cause number and its name from the schema ('?' when the schema has none). */
+  cause: number;
+  causeName: string;
+  name: string;
+}
+
+/** One record.round_start frame. `survivorSlot` (API 0.8) is the score slot
+ *  the survivors hold this round (0 or 1; flips at the half-time swap; -1
+ *  outside versus); undefined in a file written before 0.8. */
+export interface MapiRoundStart {
+  index: number;
+  tick: number;
+  /** 0-based half, as the record counts it. */
+  half: number;
+  round: number;
+  survivorSlot?: number;
 }
 
 /**
- * Whether the file holds a whole map.
- * - `truncated`: the file ends inside a frame (a crash or a cut copy).
- * - `partial`: it ends on a frame boundary but something says it is not
- *   whole: no header, a round that started and never ended, or frames
- *   dropped at the size limit (record.overflow).
- * - `complete`: none of those. The format has no end-of-file frame, so a
- *   file cut exactly between two frames after the last round ended reads as
- *   complete; `endMarker` says so, and the gap report asks for one.
+ * Whether the file is a whole record. The rule is the C++ reader's
+ * (RFile::completeness) and mapi-tools' (RecordFile.completeness), from
+ * l4d-source order rec1, API 0.8:
+ * - `complete`: the schema lists record.end (0x0C27), the last frame is a
+ *   whole, decoded record.end, and its `frames` equals the number of frames
+ *   before it (the schema and header frames count).
+ * - `partial`: the schema lists record.end and that is not so: a file cut
+ *   between frames, cut inside a frame, anything after the end frame, or a
+ *   wrong count. `reasons` says which.
+ * - `unknown`: the schema does not list record.end. The file was written
+ *   before 0.8 and cannot say on its own whether it is whole.
+ *
+ * Nothing else decides the status. A whole 0.8 file may close with a round
+ * still open (a level change mid-round) or after the size limit dropped
+ * frames; those are listed in `notes`, as are the old hints for a pre-0.8
+ * file (no header, an open round, a cut inside a frame).
  */
 export interface MapiCompleteness {
-  status: 'complete' | 'partial' | 'truncated';
+  status: 'complete' | 'partial' | 'unknown';
+  /** Why the file is not complete; empty for a complete file. */
   reasons: string[];
-  /** Whether the schema has an end-of-file row at all (none does today). */
+  /** Whether the schema lists record.end (false: a file from before API 0.8). */
   endMarker: boolean;
+  /** record.end's reason of a complete file (record.end_reason: 1 map_end, 2 shutdown, 3 record_stop); -1 otherwise. */
+  endReason: number;
+  /** The reason's name from the schema; '' when there is no end reason. */
+  endReasonName: string;
+  /** The largest integer `tick` field of a decoded frame; -1 when none has one. */
+  lastTick: number;
+  /** Observations that do not decide the status. */
+  notes: string[];
 }
 
 export interface MapiRecord {
@@ -511,6 +575,8 @@ export function headerOf(v: MapiStruct): MapiRecordHeader {
     forbidCapabilities: strs(v.forbid_capabilities),
     matchName: str(v.match_name),
     matchFiles: structs(v.match_files)?.map(fileOf),
+    attempt: num(v.attempt),
+    mapOrdinal: num(v.map_ordinal),
   });
 }
 
@@ -524,33 +590,115 @@ export function enumName(schema: MapiSchema, enumKey: string, n: number): string
   return schema.names.values.get(enumKey)?.get(n)?.name ?? '?';
 }
 
-/** Rows a future writer may add to close a file; none exists in API 0.7. */
-const END_MARKERS = ['record.end', 'record.close', 'record.file_end'];
+/** record.player_identity frames in file order (API 0.8; none in an older file). */
+export function playerIdentities(rec: Pick<MapiRecord, 'frames' | 'schema'>): MapiPlayerIdentity[] {
+  return framesNamed(rec, 'record.player_identity').map((f) => {
+    const v = f.value!;
+    const cause = num(v.cause) ?? 0;
+    return {
+      index: f.index, tick: num(v.tick) ?? 0, seq: num(v.seq) ?? 0, player: num(v.player) ?? HANDLE_NONE,
+      steamId64: typeof v.steamid64 === 'bigint' ? v.steamid64.toString() : '0',
+      bot: num(v.bot) === 1, team: num(v.team) ?? 0, character: num(v.character) ?? 255,
+      cause, causeName: enumName(rec.schema, 'record.identity_cause', cause), name: str(v.name) ?? '',
+    };
+  });
+}
+
+/** The identity in force for each handle at `tick`: the latest frame for that
+ *  handle with a tick at or before it (FOR-PUG section 3). */
+export function identitiesAt(rec: Pick<MapiRecord, 'frames' | 'schema'>, tick: number): Map<number, MapiPlayerIdentity> {
+  const out = new Map<number, MapiPlayerIdentity>();
+  for (const id of playerIdentities(rec)) if (id.tick <= tick) out.set(id.player, id);
+  return out;
+}
+
+/** record.round_start frames in file order. */
+export function roundStarts(rec: Pick<MapiRecord, 'frames'>): MapiRoundStart[] {
+  return framesNamed(rec, 'record.round_start').map((f) => {
+    const v = f.value!;
+    return defined<MapiRoundStart>({
+      index: f.index, tick: num(v.tick) ?? 0, half: num(v.half) ?? 0, round: num(v.round) ?? 0, survivorSlot: num(v.survivor_slot),
+    });
+  });
+}
+
+/** The row that closes a file from API 0.8 on (api/record.toml, 0x0C27). */
+export const END_ROW = 'record.end';
+/** Field types the other readers hold as integers (a `tick` of another type never counts toward lastTick). */
+const INT_TYPES = new Set(['u8', 'u16', 'u32', 'handle', 'i32', 'i64', 'u64']);
 
 function completenessOf(frames: MapiFrame[], schema: MapiSchema, truncated: boolean, header: MapiRecordHeader | null): MapiCompleteness {
-  const endRows = [...schema.records.values()].filter((r) => END_MARKERS.includes(r.name)).map((r) => r.name);
-  const endMarker = endRows.length > 0;
-  const reasons: string[] = [];
-  if (truncated) reasons.push('the file ends inside a frame');
-  if (!header) reasons.push('no record.header frame');
-  // Rounds: every round_start should be closed by a round_end before the next start or the end of file.
+  const endMarker = [...schema.records.values()].some((r) => r.name === END_ROW);
+
+  let lastTick = -1;
+  const notes: string[] = [];
   let open: number | null = null;
   for (const f of frames) {
     if (!f.decoded || !f.value) continue;
+    const t = f.value.tick;
+    const tickType = schema.records.get(f.id)?.fields.find(([n]) => n === 'tick')?.[1];
+    if (tickType !== undefined && INT_TYPES.has(tickType)) {
+      const n = typeof t === 'bigint' ? Number(t) : typeof t === 'number' ? t : -1;
+      if (n > lastTick) lastTick = n;
+    }
     if (f.name === 'record.round_start') {
-      if (open !== null) reasons.push(`round started at tick ${open} has no record.round_end`);
+      if (open !== null) notes.push(`round started at tick ${open} has no record.round_end`);
       open = num(f.value.tick) ?? -1;
     } else if (f.name === 'record.round_end') {
       open = null;
     } else if (f.name === 'record.overflow') {
-      reasons.push(`the size limit dropped ${num(f.value.dropped_frames) ?? '?'} frames (record.overflow)`);
+      notes.push(`the size limit dropped ${num(f.value.dropped_frames) ?? '?'} frames (record.overflow)`);
     }
   }
-  if (open !== null) reasons.push(`round started at tick ${open} has no record.round_end`);
-  if (endMarker && !frames.some((f) => f.decoded && endRows.includes(f.name))) reasons.push('no end-of-file frame');
-  const status = truncated ? 'truncated' : reasons.length ? 'partial' : 'complete';
-  // record.overflow is written twice (final 0, then final 1); keep one line per distinct reason
-  return { status, reasons: [...new Set(reasons)], endMarker };
+  if (open !== null) notes.push(`round started at tick ${open} has no record.round_end`);
+  if (!header) notes.push('no record.header frame');
+  // record.overflow is written twice (final 0, then final 1); keep one line per distinct note
+  const uniqueNotes = [...new Set(notes)];
+
+  if (!endMarker) {
+    if (truncated) uniqueNotes.unshift('the file ends inside a frame');
+    return {
+      status: 'unknown',
+      reasons: ['written before API 0.8 (the schema has no record.end row): the file alone cannot say whether it is whole'],
+      endMarker, endReason: -1, endReasonName: '', lastTick, notes: uniqueNotes,
+    };
+  }
+
+  const reasons: string[] = [];
+  const before = frames.length - 1;
+  const last = frames.length ? frames[frames.length - 1] : null;
+  const count = last?.decoded && last.name === END_ROW ? last.value?.frames : undefined;
+  if (truncated) reasons.push('the file ends inside a frame');
+  if (!last || last.name !== END_ROW) {
+    const at = frames.findIndex((f) => f.name === END_ROW);
+    reasons.push(at >= 0
+      ? `${before - at} frame(s) follow record.end (frame ${at}); it must be the last frame`
+      : 'no record.end frame: the record was still being written, or the server died while writing it');
+  } else if (!last.decoded) {
+    reasons.push('the last frame is a record.end that does not decode');
+  } else if (count !== before) {
+    reasons.push(`record.end counts ${typeof count === 'number' ? count : 'no'} frames before it, the file has ${before}`);
+  }
+  const whole = reasons.length === 0;
+  const endReason = whole ? num(last!.value!.reason) ?? -1 : -1;
+  return {
+    status: whole ? 'complete' : 'partial',
+    reasons, endMarker,
+    endReason,
+    endReasonName: whole && endReason >= 0 ? enumName(schema, 'record.end_reason', endReason) : '',
+    lastTick, notes: uniqueNotes,
+  };
+}
+
+/** The C++ reader's one-line state (RFile::State), word for word:
+ *  "complete, N frames, last tick T" / "partial, N frames, last tick T|none
+ *  [(the last frame is cut)]" / "unknown (written before record.end, 0.8), N frames". */
+export function mapiRecordState(rec: Pick<MapiRecord, 'frames' | 'truncated' | 'completeness'>): string {
+  const c = rec.completeness;
+  const n = rec.frames.length;
+  if (c.status === 'complete') return `complete, ${n} frames, last tick ${c.lastTick}`;
+  if (c.status === 'partial') return `partial, ${n} frames, last tick ${c.lastTick < 0 ? 'none' : c.lastTick}${rec.truncated ? ' (the last frame is cut)' : ''}`;
+  return `unknown (written before record.end, 0.8), ${n} frames`;
 }
 
 // ---------------------------------------------------------------------------

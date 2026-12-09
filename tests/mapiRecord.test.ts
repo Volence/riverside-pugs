@@ -2,9 +2,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_MAX_BYTES, MapiRecordError, framesNamed, normalizeMapiRecord, parseMapiSchema, readMapiRecord, tryReadMapiRecord,
+  DEFAULT_MAX_BYTES, MapiRecordError, framesNamed, identitiesAt, mapiRecordState, normalizeMapiRecord, parseMapiSchema, playerIdentities,
+  readMapiRecord, roundStarts, tryReadMapiRecord,
 } from '../src/mapiRecord.js';
-import { RecBytes, TEST_SCHEMA, buildRecord, fileHead, frame, roundStart } from './helpers/mapiRecordBuild.js';
+import {
+  RecBytes, TEST_SCHEMA, buildRecord, countFrames, endFrame, fileHead, frame, matchIdentity, playerIdentity, roundEnd, roundStart,
+} from './helpers/mapiRecordBuild.js';
+
+const REC1 = join(import.meta.dirname, 'fixtures/mapiRecord/rec1');
+const rec1 = (name: string) => readFileSync(join(REC1, name));
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/mapiRecord/l4d_vs_hospital02_subway-1796441046.mapirec');
 const real = () => readFileSync(FIXTURE);
@@ -40,10 +46,17 @@ describe('readMapiRecord: a real server record', () => {
     expect(typeof dmg.raw).toBe('number');
   });
 
-  it('calls a file whose second half never ended partial, not complete', () => {
-    // The scripted run stopped during round 2: record.round_start at tick 2803, no round_end after it.
+  it('calls a file from before API 0.8 unknown, and keeps the open round as a note', () => {
+    // An API 0.6 file: no record.end row. The scripted run stopped during round 2 (record.round_start at tick 2803,
+    // no round_end after it), which the file alone cannot tell from a whole map.
     const rec = readMapiRecord(real());
-    expect(rec.completeness).toEqual({ status: 'partial', reasons: ['round started at tick 2803 has no record.round_end'], endMarker: false });
+    expect(rec.completeness).toEqual({
+      status: 'unknown',
+      reasons: ['written before API 0.8 (the schema has no record.end row): the file alone cannot say whether it is whole'],
+      endMarker: false, endReason: -1, endReasonName: '', lastTick: 4599,
+      notes: ['round started at tick 2803 has no record.round_end'],
+    });
+    expect(mapiRecordState(rec)).toBe('unknown (written before record.end, 0.8), 1446 frames');
   });
 
   it('re-decodes identically and never touches its input', () => {
@@ -65,7 +78,7 @@ describe('readMapiRecord: the synthetic file', () => {
     const wide = frame(0x0e01, new RecBytes().u32(5).u32(6).u64(0xffff_ffff_ffff_fff0n).i64(-5n).bytes());
     const dmg = frame(0x0d09, new RecBytes().u32(7).u32(8).u32(0xffffffff).i32(-12).f32(1.5).f32(1).f32(2).f32(3).f32(0).f32(90).f32(-0.5).bytes());
     const rec = readMapiRecord(buildRecord({ extra: [wide, dmg] }));
-    expect(rec.completeness).toEqual({ status: 'complete', reasons: [], endMarker: false });
+    expect(rec.completeness).toEqual({ status: 'complete', reasons: [], endMarker: true, endReason: 1, endReasonName: 'map_end', lastTick: 9999, notes: [] });
     const w = framesNamed(rec, 'record.wide')[0].value!;
     expect(w.big).toBe(0xffff_ffff_ffff_fff0n);
     expect(w.neg).toBe(-5n);
@@ -83,7 +96,8 @@ describe('readMapiRecord: the synthetic file', () => {
     const unknown = rec.frames.find((f) => f.id === 0x9999)!;
     expect(unknown).toMatchObject({ name: '', decoded: false, value: null, rawHex: '01020304', length: 4 });
     expect(rec.undecoded).toBe(0); // unknown ids are not "undecoded": only known rows that failed
-    expect(rec.frames[rec.frames.length - 1].name).toBe('record.round_start');
+    expect(rec.frames[rec.frames.length - 2].name).toBe('record.round_start');
+    expect(rec.completeness.status).toBe('complete'); // an id the schema does not know still counts as a frame
   });
 
   it('an older writer\'s frame without trailing fields decodes with those fields absent', () => {
@@ -147,14 +161,16 @@ describe('readMapiRecord: fails closed', () => {
       expect(rec.truncated).toBe(true);
       expect(rec.truncatedAt).toBe(f.offset - 6);
       expect(rec.warning).toBe(`truncated at byte ${f.offset - 6} of ${cut}`);
-      expect(rec.completeness.status).toBe('truncated');
+      expect(rec.completeness.status).toBe('unknown'); // a pre-0.8 file: the cut is a note, the status stays unknown
+      expect(rec.completeness.notes[0]).toBe('the file ends inside a frame');
       expect(rec.frames).toHaveLength(700);
       expect(normalizeMapiRecord(rec).frames).toEqual(normalizeMapiRecord(whole).frames.slice(0, 700));
     }
-    // A cut exactly on a frame boundary is not detectable as truncation: no end marker exists.
+    // A pre-0.8 file cut exactly on a frame boundary is not detectable as a cut: it has no end row.
     const atBoundary = readMapiRecord(bytes.subarray(0, f.offset - 6));
     expect(atBoundary.truncated).toBe(false);
     expect(atBoundary.completeness.endMarker).toBe(false);
+    expect(atBoundary.completeness.status).toBe('unknown');
   });
 
   it('a frame length that runs past the end reads as a cut, not a frame', () => {
@@ -181,7 +197,7 @@ describe('readMapiRecord: fails closed', () => {
     // One byte after tick, so the frame does not end before `node` (that would be an older writer's frame).
     const deep = frame(0x0e03, new RecBytes().u32(1).u8(0).bytes());
     const rec = readMapiRecord(buildRecord({ extra: [deep] }));
-    expect(rec.frames[rec.frames.length - 1]).toMatchObject({ name: 'record.deep', decoded: false });
+    expect(rec.frames[rec.frames.length - 2]).toMatchObject({ name: 'record.deep', decoded: false });
     expect(rec.undecoded).toBe(1);
   });
 
@@ -190,7 +206,10 @@ describe('readMapiRecord: fails closed', () => {
     const bomb = frame(0x0e02, new RecBytes().u32(1).u16(0xffff).bytes());
     const rec = readMapiRecord(buildRecord({ extra: [bomb, bomb] }));
     expect(rec.valueBudgetHit).toBe(true);
-    expect(rec.undecoded).toBe(2);
+    // The budget is shared by the file: once spent, the closing record.end does not decode either, so the file
+    // cannot read complete.
+    expect(rec.undecoded).toBe(3);
+    expect(rec.completeness).toMatchObject({ status: 'partial', reasons: ['the last frame is a record.end that does not decode'] });
   });
 
   it('random corruption never throws anything but MapiRecordError', () => {
@@ -209,6 +228,175 @@ describe('readMapiRecord: fails closed', () => {
       } else refused++;
     }
     expect(read + refused).toBe(300);
+  });
+});
+
+describe('completeness: the API 0.8 record.end rule (FOR-PUG.md section 6)', () => {
+  const status = (b: Uint8Array) => readMapiRecord(b).completeness;
+
+  it('complete: the schema lists record.end, the last frame is a whole record.end, its count is right', () => {
+    for (const [reason, name] of [[1, 'map_end'], [2, 'shutdown'], [3, 'record_stop']] as const) {
+      const c = status(buildRecord({ end: reason }));
+      expect(c).toMatchObject({ status: 'complete', reasons: [], endMarker: true, endReason: reason, endReasonName: name });
+    }
+    // The smallest whole file: schema, header, record.end counting those two.
+    const whole = buildRecord({ halves: 0 });
+    expect(readMapiRecord(whole).frames.map((f) => f.name)).toEqual(['record.schema', 'record.header', 'record.end']);
+    expect(status(whole).status).toBe('complete');
+  });
+
+  it('a round left open or frames dropped at the size limit do not decide it: they are notes', () => {
+    const overflow = frame(0x0c18, new RecBytes().u32(950).u32(9).u32(4096).u32(12).u32(999).u8(1).bytes());
+    const c = status(buildRecord({ halves: 1, extra: [roundStart(5000, 1), overflow] })); // half 2 started, never ended
+    expect(c.status).toBe('complete');
+    expect(c.notes).toEqual(['the size limit dropped 12 frames (record.overflow)', 'round started at tick 5000 has no record.round_end']);
+  });
+
+  it('partial: cut between frames (no record.end frame)', () => {
+    const c = status(buildRecord({ end: false }));
+    expect(c).toMatchObject({ status: 'partial', endReason: -1, endReasonName: '', lastTick: 1900 });
+    expect(c.reasons).toEqual(['no record.end frame: the record was still being written, or the server died while writing it']);
+    // Every boundary of a whole file but its end reads partial; no prefix is ever complete.
+    const whole = buildRecord();
+    const rec = readMapiRecord(whole);
+    for (const f of rec.frames.slice(2)) expect(status(whole.subarray(0, f.offset - 6)).status, `cut before frame ${f.index}`).toBe('partial');
+  });
+
+  it('partial: cut inside a frame, the end frame included', () => {
+    const whole = buildRecord();
+    for (const drop of [1, 5, 12, 18, 20, 40]) {
+      const rec = readMapiRecord(whole.subarray(0, whole.length - drop));
+      expect(rec.truncated, `drop ${drop}`).toBe(true);
+      expect(rec.completeness.status, `drop ${drop}`).toBe('partial');
+      expect(rec.completeness.reasons[0]).toBe('the file ends inside a frame');
+      expect(mapiRecordState(rec)).toMatch(/^partial, \d+ frames, last tick \d+ \(the last frame is cut\)$/);
+    }
+  });
+
+  it('partial: anything after record.end, a whole frame or loose bytes', () => {
+    const whole = buildRecord();
+    const frameAfter = status(Buffer.concat([whole, roundEnd(10000)]));
+    expect(frameAfter).toMatchObject({ status: 'partial', reasons: ['1 frame(s) follow record.end (frame 6); it must be the last frame'] });
+    const unknownAfter = status(Buffer.concat([whole, frame(0x9999, Buffer.from([1]))]));
+    expect(unknownAfter.status).toBe('partial');
+    // The rule looks only at the last frame: a second record.end that counts the 7 frames before it reads complete,
+    // in the C++ and Python readers too (the parity test holds this case).
+    expect(status(Buffer.concat([whole, endFrame(10001, 7)])).status).toBe('complete');
+    const bytesAfter = readMapiRecord(Buffer.concat([whole, Buffer.from([1, 2, 3])]));
+    expect(bytesAfter.truncated).toBe(true);
+    expect(bytesAfter.completeness).toMatchObject({ status: 'partial', reasons: ['the file ends inside a frame'] });
+  });
+
+  it('partial: a wrong count, or an end frame without one', () => {
+    const body = buildRecord({ end: false });
+    const n = countFrames(body.subarray(12));
+    expect(n).toBe(6);
+    for (const wrong of [0, n - 1, n + 1, 0xffffffff]) {
+      const c = status(Buffer.concat([body, endFrame(9999, wrong)]));
+      expect(c, `count ${wrong}`).toMatchObject({ status: 'partial', endReason: -1, reasons: [`record.end counts ${wrong} frames before it, the file has ${n}`] });
+    }
+    const short = frame(0x0c27, new RecBytes().u32(9999).u32(1).u8(1).bytes()); // an end frame cut short of its count
+    expect(status(Buffer.concat([body, short]))).toMatchObject({ status: 'partial', reasons: [`record.end counts no frames before it, the file has ${n}`] });
+    const noDecode = frame(0x0c27, Buffer.from([1, 2])); // a record.end too short for its first field
+    expect(status(Buffer.concat([body, noDecode])).reasons).toEqual(['the last frame is a record.end that does not decode']);
+  });
+
+  it('unknown: a file whose schema does not list record.end, whatever else it holds', () => {
+    const old = readMapiRecord(buildRecord({ api: '0.7' }));
+    expect(old.header?.apiVersion).toBe('0.7');
+    expect(old.completeness).toMatchObject({ status: 'unknown', endMarker: false, endReason: -1, lastTick: 1900, notes: [] });
+    expect(mapiRecordState(old)).toBe('unknown (written before record.end, 0.8), 6 frames');
+    // A frame with record.end's id in such a file is an unknown id: it proves nothing.
+    const fake = readMapiRecord(Buffer.concat([buildRecord({ api: '0.7' }), endFrame(9999, 6)]));
+    expect(fake.completeness.status).toBe('unknown');
+    expect(fake.frames[fake.frames.length - 1]).toMatchObject({ name: '', decoded: false });
+  });
+});
+
+describe('the rec1 fixtures (l4d-source tests/fixtures/rec1, API 0.8 and one 0.7 file)', () => {
+  it('reads each file as the C++ reader judges it (expect.txt, word for word)', () => {
+    const want = rec1('expect.txt').toString('utf8').trim().split('\n');
+    expect(want).toHaveLength(5);
+    for (const line of want) {
+      const name = line.slice(0, line.indexOf(': '));
+      const rec = readMapiRecord(rec1(name));
+      expect(`${name}: ${mapiRecordState(rec)}, end reason ${rec.completeness.endReason}, undecoded ${rec.undecoded}`).toBe(line);
+    }
+  });
+
+  it('gives the reason for each partial file', () => {
+    expect(readMapiRecord(rec1('complete-vh.mapirec')).completeness).toEqual({
+      status: 'complete', reasons: [], endMarker: true, endReason: 1, endReasonName: 'map_end', lastTick: 3931,
+      notes: ['round started at tick 30 has no record.round_end'], // the map changed mid-round: still a whole file
+    });
+    const none = ['no record.end frame: the record was still being written, or the server died while writing it'];
+    expect(readMapiRecord(rec1('cut-between.mapirec')).completeness.reasons).toEqual(none);
+    expect(readMapiRecord(rec1('cut-midframe.mapirec')).completeness.reasons).toEqual(['the file ends inside a frame', ...none]);
+    const crash = readMapiRecord(rec1('crash-vb.mapirec.part'));
+    expect(crash.truncated).toBe(false); // the kill landed between two writes
+    expect(crash.completeness.reasons).toEqual(none);
+  });
+
+  it('decodes the 0.8 header identity: build commit, match id, attempt, map ordinal', () => {
+    const h = readMapiRecord(rec1('complete-vh.mapirec')).header!;
+    expect(h).toMatchObject({
+      apiVersion: '0.8', buildId: 'l4dsrc server.so standalone a9a46fc2dea1de7fcc705d302e6e0769a4675676',
+      map: 'l4d_vs_hospital01_apartment', matchId: 'rec1-b77', attempt: 1, mapOrdinal: 1,
+    });
+    const old = readMapiRecord(rec1('old-0.7-729671081.mapirec')).header!;
+    expect(old.apiVersion).toBe('0.7');
+    expect(old.matchId).toBe('');
+    expect('attempt' in old).toBe(false); // absent, never a made-up default
+    expect('mapOrdinal' in old).toBe(false);
+  });
+
+  it('decodes record.player_identity: handles to people, SteamID64 past the safe integer range', () => {
+    const rec = readMapiRecord(rec1('complete-vh.mapirec'));
+    const ids = playerIdentities(rec);
+    expect(ids).toHaveLength(24);
+    expect(ids[0]).toEqual({ index: 6, tick: 30, seq: 3, player: 12935169, steamId64: '0', bot: true, team: 0, character: 255, cause: 2, causeName: 'connect', name: '' });
+    const mal = ids.filter((i) => !i.bot);
+    expect(new Set(mal.map((i) => i.steamId64))).toEqual(new Set(['76561197960265728']));
+    expect(mal.map((i) => [i.tick, i.team, i.causeName])).toEqual([
+      [189, 0, 'connect'], [225, 1, 'team_change'], [225, 2, 'team_change'], [303, 3, 'team_change'], [2823, 1, 'team_change'], [2823, 2, 'team_change'],
+    ]);
+    // The raw value is a bigint; the normal form prints it as a decimal string, as the Python reader's JSON does.
+    expect(framesNamed(rec, 'record.player_identity')[16].value!.steamid64).toBe(76561197960265728n);
+    // In force at a tick: the latest frame per handle at or before it.
+    expect(identitiesAt(rec, 300).get(115793925)).toMatchObject({ team: 2, character: 0, name: 'Mal' });
+    expect(identitiesAt(rec, 303).get(115793925)).toMatchObject({ team: 3, character: 255 });
+    expect(identitiesAt(rec, 29).size).toBe(0);
+    expect(playerIdentities(readMapiRecord(rec1('old-0.7-729671081.mapirec')))).toEqual([]);
+  });
+
+  it('decodes record.match_identity and record.round_start.survivor_slot', () => {
+    const rec = readMapiRecord(rec1('complete-vh.mapirec'));
+    expect(framesNamed(rec, 'record.match_identity').map((f) => f.value)).toEqual([{ tick: 232, seq: 38, match_id: 'rec1-b77', attempt: 1, map_ordinal: 1 }]);
+    expect(roundStarts(rec)).toEqual([{ index: 3, tick: 30, half: 0, round: 1, survivorSlot: 0 }]);
+    const old = roundStarts(readMapiRecord(rec1('old-0.7-729671081.mapirec')));
+    expect(old.length).toBeGreaterThan(0);
+    expect(old.every((r) => !('survivorSlot' in r))).toBe(true);
+    expect(framesNamed(rec, 'record.end')[0].value).toEqual({ tick: 3931, seq: 82, reason: 1, frames: 139 });
+  });
+
+  it('the synthetic 0.8 rows decode through the same schema-driven path', () => {
+    const rec = readMapiRecord(buildRecord({
+      header: { matchId: 'b-42', attempt: 3, mapOrdinal: 2 },
+      extra: [
+        playerIdentity(40, { player: 7, steamId64: 76561198000000001n, team: 2, character: 1, cause: 1, name: 'a' }),
+        playerIdentity(50, { player: 8, bot: true, team: 3, cause: 5 }),
+        playerIdentity(60, { player: 7, steamId64: 0xffff_ffff_ffff_ffffn, team: 0, cause: 9 }),
+        matchIdentity(70, 'b-43', 1, 0),
+        roundStart(5000, 1, -1),
+      ],
+    }));
+    expect(rec.undecoded).toBe(0);
+    expect(rec.header).toMatchObject({ matchId: 'b-42', attempt: 3, mapOrdinal: 2 });
+    expect(playerIdentities(rec).map((i) => [i.player, i.steamId64, i.bot, i.causeName])).toEqual([
+      [7, '76561198000000001', false, 'record_start'], [8, '0', true, 'seen'], [7, '18446744073709551615', false, '?'],
+    ]);
+    expect(roundStarts(rec).map((r) => r.survivorSlot)).toEqual([0, 1, -1]);
+    expect(rec.completeness.status).toBe('complete');
   });
 });
 
