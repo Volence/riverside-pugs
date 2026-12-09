@@ -30,6 +30,17 @@ describe('queueActivity', () => {
     expect(a.pops.every((row) => row.length === 24)).toBe(true);
   });
 
+  it('an unranked pop is not a ranked queue pop', () => {
+    pop('2026-09-29 21:15:00');
+    const before = queueActivity(db, NOW).totalPops;
+    expect(before).toBe(1);
+    db.prepare("INSERT INTO matches (season_id, state, campaign, origin, kind, created_at) VALUES (1, 'completed', 'no_mercy', 'queue', 'unranked', ?)")
+      .run('2026-09-29 21:20:00');
+    const a = queueActivity(db, NOW);
+    expect(a.totalPops).toBe(before);
+    expect(a.pops[2][21]).toBe(1);
+  });
+
   it('reports no wait until there are enough samples', () => {
     for (let i = 0; i < MIN_WAIT_SAMPLES - 1; i++) {
       recordQueueStint(db, { steamid: `p${i}`, joinedAt: NOW - DAY, endedAt: NOW - DAY + 4 * MIN, outcome: 'popped', requeued: false });

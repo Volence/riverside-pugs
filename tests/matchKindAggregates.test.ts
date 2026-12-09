@@ -182,6 +182,16 @@ describe('rank badges leave banned players out', () => {
   });
 });
 
+describe('Unranked games', () => {
+  it('changes nothing ranked-facing', () => {
+    const before = snapshot();
+    const id = seedMatchWithMap(db, { endedAt: '2026-09-21 21:00:00', kind: 'unranked', visibility: 'public', lines: lines(2000) });
+    db.prepare("UPDATE matches SET origin = 'queue' WHERE id = ?").run(id);
+    seedEndorsement(db, id, ids[2], ids[0], 'caller');
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 describe('Saferoom Night games', () => {
   /** A completed Saferoom game as adoption stores it: a public scrim with no
    *  booking, tied to its night and game. */

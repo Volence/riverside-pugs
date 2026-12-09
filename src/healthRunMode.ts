@@ -63,10 +63,13 @@ export interface RuleInputs {
   hr_pick: number | null;
 }
 
-/** Only a queue PUG can be health-run. Scrims, tournament games, bookings
- *  and matches started in game are always stock in this build. */
-export const healthRunEligible = (m: Pick<RuleInputs, 'origin' | 'kind' | 'booking_id'>): boolean =>
-  m.origin === 'queue' && (m.kind ?? 'pug') === 'pug' && m.booking_id === null;
+/** Only a queue game, ranked PUG or Unranked, can be health-run (a row with
+ *  no kind counts as a PUG). Scrims, tournament games, bookings and matches
+ *  started in game are always stock in this build. */
+export const healthRunEligible = (m: Pick<RuleInputs, 'origin' | 'kind' | 'booking_id'>): boolean => {
+  const kind = m.kind ?? 'pug';
+  return m.origin === 'queue' && (kind === 'pug' || kind === 'unranked') && m.booking_id === null;
+};
 
 /** The decision table: health-run when the setting is all_pugs, or the
  *  setting is selected and staff picked the match; stock otherwise (and

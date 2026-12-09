@@ -81,8 +81,8 @@ export function completedUnranked(alias?: string): string {
   return `${p}state = '${COMPLETED_STATE}' AND (${p}kind = 'unranked' OR (${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL))`;
 }
 
-/** A match the ranked queue made. A raw origin = 'queue' filter also takes
- *  Unranked games, so ranked readers use this. */
+/** A match the ranked queue made. A filter on the queue origin alone also
+ *  takes Unranked games, so ranked readers use this. */
 export function rankedQueueMatch(alias?: string): string {
   const p = alias ? `${alias}.` : '';
   return `${p}origin = 'queue' AND ${p}kind = 'pug'`;
