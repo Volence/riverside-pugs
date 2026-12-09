@@ -1,6 +1,7 @@
 # Mod API match record: TypeScript reader and shadow ingest
 
-Status: reader and comparison built and tested; upload endpoint stubbed, OFF, not wired into `src/server.ts`.
+Status: reader and comparison built and tested; upload endpoint built, wired into `src/server.ts` behind a flag
+that is OFF by default, with a durable store in a file of its own and a read-only PUG lookup. Not enabled anywhere.
 Plan: `analysis/mod-api-roundtable-2026-12-05/MOD-API-PLAYBOOK.md`, owner decision 4 and "TypeScript reader and
 shadow ingest". Rule that governs all of it: **the signed PUG feed and the sm_pug_dump stay the authority.** Nothing
 here writes to `matches`, `match_rounds`, ratings or any live table, and nothing a report says is read by a result.
@@ -12,6 +13,8 @@ here writes to `matches`, `match_rounds`, ratings or any live table, and nothing
 | `src/mapiRecord.ts` | Schema-driven `MAPIREC1` reader. Pure, no native code. |
 | `src/mapiShadowCompare.ts` | Compares one decoded record with PUG's dump, booking and balance inventory. Pure. |
 | `src/mapiShadowIngest.ts` | The upload route (`mapiShadowRoutes`), disabled by default. |
+| `src/mapiShadowStore.ts` | `SqliteShadowStore`: the durable store, one table in a SQLite file of its own. |
+| `src/mapiShadowPugContext.ts` | `makePugShadowContext`: the read-only lookup of what PUG knows for a slot. |
 | `tests/mapiRecord*.test.ts`, `tests/mapiShadow*.test.ts` | Unit, negative and parity tests. |
 | `tests/fixtures/mapiRecord/` | A real wave 3b record (API 0.6), mapi-tools' decoding of it (gzip JSON), and the Python and C++ normalisers the parity test runs. |
 | `tests/fixtures/mapiRecord/rec1/` | l4d-source's `tests/fixtures/rec1` copied byte for byte: a closed API 0.8 record, the same cut between frames and inside a frame, a crash `.part`, a 0.7 file, and `expect.txt` (the C++ reader's judgement of each). |
@@ -92,19 +95,49 @@ missing data),
 `disagree` for a complete file with a mismatch, else `agree`. A disagreement is a finding about the record. It never
 changes PUG.
 
-## Upload endpoint contract (stub)
+## Switching it on (off by default)
 
-Not registered anywhere. To try it in a dev server, register it explicitly:
+`src/server.ts` registers the route only when both hold:
 
-```ts
-await app.register(mapiShadowRoutes, {
-  enabled: process.env.MAPI_SHADOW_INGEST === '1',
-  token: process.env.MAPI_SHADOW_TOKEN ?? null,
-  pugContext: (k) => /* read-only lookup: booking map, dump, inventory for k */ null,
-});
-```
+| Variable | Value |
+| --- | --- |
+| `MAPI_SHADOW_INGEST` | exactly `1` (anything else, `true` and ` 1` included, is off) |
+| `MAPI_SHADOW_TOKEN` | not empty after trimming |
+| `MAPI_SHADOW_DB` | optional: the store's file. Default `mapi-shadow.db` beside the PUG database. |
 
-With `enabled` false or no token the route does not exist (404 like any unknown path).
+With either missing nothing runs: no route (the path answers exactly what any unknown `/api` path answers), no store
+file, no lookup. `tests/mapiShadowServer.test.ts` compares the off answer with a path that never existed, for nine
+off settings, and checks no file is made. Switching the flag off again removes the route and keeps the file.
+
+## Where uploads are kept: `SqliteShadowStore`
+
+One table, `mapi_shadow_records`, in a SQLite file of its own: slot key (match, attempt, map ordinal, half), sha256,
+size, final, received_at, verdict, the report as JSON and the bytes. One row per slot; a superseding upload replaces
+its row.
+
+The store never receives the PUG database handle, so no statement of it can reach `matches`, `match_rounds`,
+ratings or any live table, and nothing in the PUG database refers to the file. Deleting the file deletes every
+shadow upload and changes nothing else. It is created only when the ingest is on.
+
+## What PUG knows for a slot: `makePugShadowContext`
+
+The route's `pugContext`. Read-only, and checked: each of its six statements is prepared once at server start and
+refused unless SQLite reports it read-only (`Statement.readonly`), so an edit that turns one into a write stops the
+server before an upload is served. The tests also run every lookup with `PRAGMA query_only` on and compare the whole
+database (row counts, `total_changes()`, `data_version`, `schema_version`) before and after.
+
+| Field | Source, in order |
+| --- | --- |
+| `expectedMap` | `match_maps` (written at completion from the dump); `match_live_maps` (the feed's finished maps); the campaign's planned map list (the booking); `match_live.current_map` when the ordinal is the map in play. None: the lookup is null and the upload is a 404. |
+| `dump` | A completed match only: the dump as PUG persisted it (`matches` winner and totals, `match_maps` scores, `match_players` roster and the five counters). The raw dump text is not kept, so skill rows are not rebuilt. |
+| `inventory` | `match_rounds.sighted_patch_id` (else `patch_id`) to `balance_patches.inputs_json`. Unreadable JSON or no patch: none. |
+
+Not known to PUG today and left out: the build a box should run (`expectedBuild`) and the match config it should
+have loaded (`expectedMatchConfig`). PUG has no attempt counter; the uploader's attempt only names the slot.
+
+## Upload endpoint contract
+
+With the flag off or no token the route does not exist (404 like any unknown path).
 
 `POST /api/mapi/shadow-record`, body = the record bytes, `content-type: application/octet-stream`, at most 16 MB.
 
@@ -134,9 +167,16 @@ One slot per (match, attempt, map, half).
 
 Answer body on 200: `{ ok, slot: "match:attempt:map:half", duplicate, superseded, final, verdict }`.
 
-The store is an interface (`ShadowStore`); the stub keeps uploads in memory. A durable store would be a table of its
-own (slot key, sha256, size, final, received_at, report JSON, the bytes or an R2 key), never a column on an existing
-match table.
+The store is an interface (`ShadowStore`): `SqliteShadowStore` in the server, `MemoryShadowStore` for tests of the
+route alone.
 
-Open before it goes live: the playbook also wants the record signed with the same HMAC as the log lines; the token
-here is a transport secret, not a signature over the bytes.
+Open before it goes live:
+
+- The playbook also wants the record signed with the same HMAC as the log lines; the token here is a transport
+  secret, not a signature over the bytes.
+- Nothing uploads yet. The box side (who posts the `.mapirec` and `.part` files, and when) is not built.
+- pug-match does not name the match to the game yet (`mapi_match_id`, FOR-PUG.md section 2), so every real record's
+  header match id is empty and the compare lists it under `missingInRecord`.
+- Retention: the store keeps every slot for ever. At 16 MB a slot at most, a pruning rule is needed before it runs
+  for long on the live site.
+- No page reads the store. `SqliteShadowStore.list()` is there for an operator listing; no route serves it.

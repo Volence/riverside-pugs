@@ -213,11 +213,14 @@ import { scrimRoutes } from './routes/scrims.js';
 import { settingNumber } from './settings.js';
 import type { InstallTarget } from './campaignInstall.js';
 import { notifyDiscord } from './discord.js';
-import { setMissionsDirs } from './campaignRegistry.js';
+import { campaignRegistry, setMissionsDirs } from './campaignRegistry.js';
 import { a2sInfo } from './a2s.js';
 import { ServerLostWatch } from './serverLost.js';
 import { EndWatch } from './endWatch.js';
 import { opsReportRoutes } from './opsReport.js';
+import { mapiShadowRoutes } from './mapiShadowIngest.js';
+import { SqliteShadowStore } from './mapiShadowStore.js';
+import { makePugShadowContext } from './mapiShadowPugContext.js';
 
 export interface ServerDeps {
   config: Config;
@@ -2515,6 +2518,25 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // News and patch notes (src/news.ts). The poster is read per request: the
   // bot logs in some seconds after this runs.
   await app.register(newsRoutes, { db: deps.db, poster: () => newsPoster });
+  // Mod API match record shadow ingest (docs/mapi-shadow-ingest.md). OFF unless
+  // MAPI_SHADOW_INGEST is exactly '1' AND MAPI_SHADOW_TOKEN is not empty;
+  // otherwise nothing below runs: no route (the path is a 404 like any other
+  // unknown one), no store file, no lookup. The signed PUG feed and the
+  // sm_pug_dump stay the authority: uploads go to the shadow store's own
+  // SQLite file and PUG is read through a lookup whose statements are checked
+  // read-only, so nothing here can write matches, match_rounds, ratings or
+  // any live table.
+  const shadowToken = (process.env.MAPI_SHADOW_TOKEN ?? '').trim();
+  if (process.env.MAPI_SHADOW_INGEST === '1' && shadowToken) {
+    const shadowStore = new SqliteShadowStore(process.env.MAPI_SHADOW_DB?.trim() || join(dirname(deps.config.dbPath), 'mapi-shadow.db'));
+    app.addHook('onClose', async () => { shadowStore.close(); });
+    await app.register(mapiShadowRoutes, {
+      enabled: true,
+      token: shadowToken,
+      store: shadowStore,
+      pugContext: makePugShadowContext(deps.db, { plannedMaps: (campaign) => campaignRegistry(deps.db).get(campaign)?.maps }),
+    });
+  }
   await app.register(balancePublicRoutes, { db: deps.db, knobsPath: deps.balanceKnobsPath });
   // The balance suggestion reads the whole watch list (knobs.json plus the
   // catalogue), so a change to a catalogue-only value is never suggested as

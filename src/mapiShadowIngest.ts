@@ -4,14 +4,17 @@ import { readMapiRecord, MapiRecordError, type MapiRecord } from './mapiRecord.j
 import { compareRecordWithPug, type ShadowContext, type ShadowReport } from './mapiShadowCompare.js';
 
 /**
- * Private shadow upload of Mod API match records. DISABLED BY DEFAULT and not
- * registered by src/server.ts: nothing calls mapiShadowRoutes yet. Contract:
- * docs/mapi-shadow-ingest.md.
+ * Private shadow upload of Mod API match records. DISABLED BY DEFAULT:
+ * src/server.ts registers it only when MAPI_SHADOW_INGEST is exactly '1' and
+ * MAPI_SHADOW_TOKEN is not empty. Contract: docs/mapi-shadow-ingest.md.
  *
  * Owner decision 4 (MOD-API-PLAYBOOK.md): the PUG dump stays the authority.
- * This route writes only to its own ShadowStore (in memory by default) and
- * reads PUG only through the injected `pugContext` lookup. It has no database
- * handle, and nothing it stores is read by a score, a ranking or a result.
+ * This route writes only to its own ShadowStore (in memory by default; the
+ * server gives it src/mapiShadowStore.ts, a SQLite file of its own) and reads
+ * PUG only through the injected `pugContext` lookup (the server gives it
+ * src/mapiShadowPugContext.ts, whose statements are checked read-only). It
+ * has no database handle, and nothing it stores is read by a score, a
+ * ranking or a result.
  *
  * Identity: one upload slot per (match, attempt, map ordinal, half). The
  * uploader states them in headers; the record's own header must not
@@ -63,8 +66,9 @@ export interface ShadowStore {
 
 export const slotId = (k: ShadowSlotKey) => `${k.matchId}:${k.attempt}:${k.mapOrdinal}:${k.half}`;
 
-/** The default store: process memory, gone on restart. A durable store
- *  would be its own table, never a column on matches or match_rounds. */
+/** The default store: process memory, gone on restart. The durable one is
+ *  SqliteShadowStore (src/mapiShadowStore.ts): its own table in its own file,
+ *  never a column on matches or match_rounds. */
 export class MemoryShadowStore implements ShadowStore {
   private slots = new Map<string, ShadowUpload>();
   get(key: ShadowSlotKey) { return this.slots.get(slotId(key)); }
