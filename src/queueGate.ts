@@ -24,3 +24,17 @@ export function makeQueueGate(db: DB, discordEnabled: boolean, membership: Guild
     return membership.isMember(player.discord_id) === false ? 'join_discord' : null;
   };
 }
+
+/**
+ * Whether a player may join the Unranked queue, beyond the rules every queue
+ * shares (bans, timeouts, makeQueueGate): a reason when not, null when they
+ * may. Every Unranked join path goes through it: the site, the Discord
+ * button, requeue after a match or an abort, and the put-back after a failed
+ * pop. Always null today. It is the one place the two planned rules plug in
+ * (spec "Who may join"): "new players only" (fewer than N completed ranked
+ * PUGs, a setting, off now), and a staff "barred from Unranked" flag per
+ * player, with a reason, set from the admin player page.
+ */
+export function unrankedJoinBlock(_db: DB, _steamid: string): string | null {
+  return null;
+}

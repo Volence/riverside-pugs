@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../src/db.js';
-import { completedPug } from '../src/matchKinds.js';
+import { completedPug, completedUnranked } from '../src/matchKinds.js';
+import { queueModeOfKind } from '../src/queueMode.js';
 import { applyMatchRatings, recomputeSeasonRatings } from '../src/rating.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
 
@@ -15,6 +16,28 @@ describe('completedPug', () => {
   it('builds the fragment with and without an alias', () => {
     expect(completedPug('m')).toBe("m.state = 'completed' AND m.kind = 'pug'");
     expect(completedPug()).toBe("state = 'completed' AND kind = 'pug'");
+  });
+});
+
+describe('completedUnranked', () => {
+  it('completedUnranked counts unranked queue games and completed Saferoom games, nothing else', () => {
+    const db = openDb(':memory:');
+    const ins = db.prepare('INSERT INTO matches (season_id, state, campaign, kind, saferoom_night_id) VALUES (1, ?, ?, ?, ?)');
+    const add = (state: string, kind: string, night: number | null) => Number(ins.run(state, 'no_mercy', kind, night).lastInsertRowid);
+    add('completed', 'pug', null);
+    add('completed', 'scrim', null);
+    const saferoom = add('completed', 'scrim', 1);
+    const unranked = add('completed', 'unranked', null);
+    add('aborted', 'unranked', null);
+    const ids = (db.prepare(`SELECT id FROM matches m WHERE ${completedUnranked('m')} ORDER BY id`).all() as { id: number }[]).map((r) => r.id);
+    expect(ids).toEqual([saferoom, unranked]);
+  });
+
+  it('queueModeOfKind maps pug and unranked, nothing else', () => {
+    expect(queueModeOfKind('pug')).toBe('ranked');
+    expect(queueModeOfKind('unranked')).toBe('unranked');
+    expect(queueModeOfKind('scrim')).toBeNull();
+    expect(queueModeOfKind(null)).toBeNull();
   });
 });
 
