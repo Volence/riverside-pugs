@@ -848,7 +848,17 @@ export class Matchmaker {
     this.queues[mode].requeueFront(kept);
     if (also.size === 0) return kept;
     const other: QueueMode = mode === 'ranked' ? 'unranked' : 'ranked';
-    const back = ids.filter((id) => also.has(id) && this.joinBlock(id, other) === null);
+    // Kept out of Unranked by the ranked guard: told the same way as a
+    // player the guard takes out (spec: everyone it keeps out is told why).
+    const rankedCount = this.queues.ranked.count();
+    const guarded: string[] = [];
+    const back = ids.filter((id) => {
+      if (!also.has(id)) return false;
+      const block = this.joinBlock(id, other);
+      if (other === 'unranked' && block === unrankedGuardMessage(rankedCount)) guarded.push(id);
+      return block === null;
+    });
+    this.tellGuarded(guarded, rankedCount);
     const coming = new Set(back);
     const whole = back.filter((id) => {
       const p = this.partner(id);
@@ -879,12 +889,19 @@ export class Matchmaker {
     const rankedCount = this.queues.ranked.count();
     if (rankedCount < rankedGuardAt(this.db)) return;
     const removed = this.queues.unranked.list().filter((id) => this.queues.ranked.has(id));
-    if (removed.length === 0) return;
-    for (const id of removed) {
-      this.queues.unranked.leave(id);
+    for (const id of removed) this.queues.unranked.leave(id);
+    this.tellGuarded(removed, rankedCount);
+  }
+
+  /** The guard's notice for each player it took out of (or kept out of)
+   *  Unranked, and one unrankedGuarded event naming them with where they
+   *  joined Unranked from. Nothing when there is nobody. */
+  private tellGuarded(ids: string[], rankedCount: number): void {
+    if (ids.length === 0) return;
+    for (const id of ids) {
       this.notices.set(id, { notReady: [], youWereReady: true, unrankedGuard: { rankedCount }, ...this.noticeMode('unranked') });
     }
-    this.emit('unrankedGuarded', removed.map((steamid) => ({ steamid, source: this.sources.get(steamid) ?? 'site' })), rankedCount);
+    this.emit('unrankedGuarded', ids.map((steamid) => ({ steamid, source: this.sources.get(steamid) ?? 'site' })), rankedCount);
   }
 
   /** Forget the join source of anyone no longer in Unranked in any way: not

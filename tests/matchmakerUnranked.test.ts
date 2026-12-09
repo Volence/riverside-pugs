@@ -317,6 +317,19 @@ describe('the two queues together', () => {
     expect(mm.join(X, 'unranked')).toEqual({ ok: false, error: unrankedGuardMessage(7) });
   });
 
+  it('a put-back into unranked refused by the guard tells the player the same way', () => {
+    const guarded: unknown[] = [];
+    mm.on({ unrankedGuarded: (r, n) => guarded.push([r, n]) });
+    mm.join(X, 'unranked', 'discord');
+    fill('ranked', IDS.slice(0, 7));                         // ranked 7; X not in ranked yet
+    mm.join(X);                                              // ranked pops with X (in both)
+    expect(guarded).toEqual([]);
+    failWithout(mm.lobbies('ranked')[0].id, IDS[6]);        // 7 back in ranked, over the guard of 6
+    expect(mm.isQueued(X, 'unranked')).toBe(false);
+    expect(guarded).toEqual([[[{ steamid: X, source: 'discord' }], 7]]);
+    expect(mm.stateFor(X).lobbyNotice).toMatchObject({ unrankedGuard: { rankedCount: 7 }, mode: 'unranked' });
+  });
+
   it('a put-back keeps where the player joined unranked from, for a later guard', () => {
     guardOff();
     const guarded: unknown[] = [];
