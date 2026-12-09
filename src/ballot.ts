@@ -379,15 +379,18 @@ export function hasBallot(db: DB, lobbyId: string): boolean {
 }
 
 /** Record a ballot's tally and move the bumps on. Nothing for a lobby with no
- *  ballot (the 'all' mode, or one drawn before the switch). */
+ *  ballot (the 'all' mode, or one drawn before the switch). `bumps: false`
+ *  records the tally but leaves ballot_bumps alone: an Unranked pop's vote is
+ *  kept for review but never steers the ranked ballot. */
 export function finishBallot(
   db: DB, lobbyId: string, votes: Readonly<Record<string, number>>, winner: string, matchId: number,
+  opts: { bumps?: boolean } = {},
 ): void {
   db.transaction(() => {
     const done = db.prepare(
       'UPDATE ballots SET votes_json = ?, winner = ?, match_id = ? WHERE lobby_id = ? AND winner IS NULL',
     ).run(JSON.stringify(votes), winner, matchId, lobbyId);
-    if (done.changes === 0) return;
+    if (done.changes === 0 || opts.bumps === false) return;
     const next = nextBumps(loadBumps(db), votes, winner);
     db.prepare('DELETE FROM ballot_bumps').run();
     const ins = db.prepare('INSERT INTO ballot_bumps (slug, bump) VALUES (?, ?)');

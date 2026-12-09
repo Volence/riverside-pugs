@@ -336,6 +336,18 @@ describe('SideGames', () => {
     expect(sg.view(ids(1)[0])!.phase).toBe('popped');
   });
 
+  it('an Unranked pop, failure or match is not the side game\'s (side games are ranked only)', async () => {
+    await openWith(5);
+    rconLog = [];
+    q.listener.lobbyStarted!('lob_u', ids(8), 'unranked');
+    q.listener.lobbyFailed!('lob_u', ids(6), ids(8).slice(6), 'unranked');
+    q.listener.lobbyCompleted!('lob_u', 9, 'unranked');
+    await sg.settled();
+    expect(rconLog).toEqual([]);
+    expect(sg.view(ids(1)[0])!.phase).toBe('running');
+    expect(timers.some((t) => t.ms === HANDOVER_GRACE_MS)).toBe(false);
+  });
+
   it('sends the vote menu once per lobby when it reaches map_vote', async () => {
     await openWith(4);
     q.listener.lobbyStarted!('lob_1', ids(8));

@@ -25,6 +25,7 @@ import { sizeFor, choosePlaying, onLeave, type SideCandidate, type SideSize } fr
 import { bookingLimits, bookingsDue } from './bookings/rules.js';
 import type { LobbySnapshot } from './lobby.js';
 import type { MatchmakerListener } from './matchmaker.js';
+import type { QueueMode } from './queueMode.js';
 import type { SideLogEvent } from './logParse.js';
 
 export const RECONNECT_GRACE_MS = 90_000;
@@ -155,11 +156,14 @@ export class SideGames {
     this.rng = deps.rng ?? Math.random;
     // One listener for the life of the manager. The vote menu rides on the
     // same event: the lobby moving to map_vote is a state change.
+    // Side games are ranked only: an Unranked pop, failure or match is never
+    // the side game's (its players are not side-game candidates).
+    const ranked = (mode: QueueMode | undefined) => (mode ?? 'ranked') === 'ranked';
     deps.queue.on({
       stateChanged: () => { this.sync(); this.maybeSendVote(); },
-      lobbyStarted: (id, players) => this.onPop(id, players),
-      lobbyFailed: (id) => this.onLobbyFailed(id),
-      lobbyCompleted: (id, matchId) => this.onLobbyCompleted(id, matchId),
+      lobbyStarted: (id, players, mode) => { if (ranked(mode)) this.onPop(id, players); },
+      lobbyFailed: (id, _ready, _notReady, mode) => { if (ranked(mode)) this.onLobbyFailed(id); },
+      lobbyCompleted: (id, matchId, mode) => { if (ranked(mode)) this.onLobbyCompleted(id, matchId); },
     });
   }
 
