@@ -276,7 +276,7 @@ describe('watching a ready game', () => {
     const v = runner.view()!;
     expect(v.games[0]!.unassigned.map((p) => p.steamid).sort()).toEqual([P[0], P[1]]);
     expect(v.games[0]!.state).toBe('lobby');
-    expect(v.games[0]!.connect).toBe(`steam://connect/10.0.0.1:27015/${v.password}`);
+    expect(v.games[0]!.connect).toBe(`password ${v.password}; connect 10.0.0.1:27015`);
   });
 
   it('frees a game after saferoom_empty_minutes with nobody on, and closes the night', async () => {

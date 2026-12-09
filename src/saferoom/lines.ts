@@ -76,7 +76,9 @@ export function logLines(server: ServerRow, logAddress: string | undefined, with
   return logAddressLines(server, logAddress, withSecret);
 }
 
-/** The join link shown in the panel and Discord. */
-export function connectLink(server: ServerRow, password: string): string {
-  return `steam://connect/${server.host}:${server.port}/${checkPassword(password)}`;
+/** The console line shown in the panel, for staff to paste in Discord. Password
+ *  FIRST: Source needs it set before the connect attempt (see ConnectPanel.tsx);
+ *  a steam:// link leaves L4D1 at a pre-filled password prompt instead. */
+export function connectLine(server: ServerRow, password: string): string {
+  return `password ${checkPassword(password)}; connect ${server.host}:${server.port}`;
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ServerRow } from '../src/serverPool.js';
 import type { GameRow, NightRow } from '../src/saferoom/store.js';
-import { connectLink, logLines, placementLines, setupLines } from '../src/saferoom/lines.js';
+import { connectLine, logLines, placementLines, setupLines } from '../src/saferoom/lines.js';
 
 const night = (password = 'abc123xy'): NightRow => ({
   id: 1, started_by: '76561199000000001', started_at: '2026-12-07T20:00:00.000Z', ended_at: null, end_reason: null,
@@ -109,11 +109,11 @@ describe('logLines', () => {
   });
 });
 
-describe('connectLink', () => {
-  it('is steam://connect/<ip>:<port>/<password>', () => {
-    expect(connectLink(server(), 'abc123xy')).toBe('steam://connect/203.0.113.9:27016/abc123xy');
+describe('connectLine', () => {
+  it('is the console line, password before connect', () => {
+    expect(connectLine(server(), 'abc123xy')).toBe('password abc123xy; connect 203.0.113.9:27016');
   });
   it('refuses a password outside [a-z0-9]', () => {
-    expect(() => connectLink(server(), 'a/b')).toThrow(/password/);
+    expect(() => connectLine(server(), 'a/b')).toThrow(/password/);
   });
 });

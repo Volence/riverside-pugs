@@ -20,7 +20,7 @@ const CAMPAIGNS = [{ slug: 'dead_air', name: 'Dead Air' }, { slug: 'no_mercy', n
 
 const game = (over: Partial<SaferoomGameView> = {}): SaferoomGameView => ({
   id: 11, number: 1, server: { id: 5, name: 'Riverside #5' }, state: 'lobby', campaign: 'dead_air', map: 'l4d_airport01_greenhouse',
-  connect: 'steam://connect/1.2.3.4:27015/sr-4821', matchId: null, onTeams: { a: 3, b: 4 },
+  connect: 'password sr-4821; connect 1.2.3.4:27015', matchId: null, onTeams: { a: 3, b: 4 },
   a: [{ steamid: '1', name: 'alice', here: true }, { steamid: '2', name: 'bob', here: false }],
   b: [{ steamid: '3', name: 'carol', here: true }],
   unassigned: [{ steamid: '9', name: 'Gunnoodle', here: true }],
@@ -122,7 +122,7 @@ describe('SaferoomPanel', () => {
     mockAdmin.saferoom.mockResolvedValue(on([game({ server: null, state: 'waiting', connect: null })]));
     render(<SaferoomPanel nudge={0} />);
     expect(await screen.findByText('waiting for a server')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Copy connect link' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy connect command' })).toBeNull();
   });
 
   it('Close night asks in the panel first, and No backs out', async () => {
@@ -171,13 +171,13 @@ describe('SaferoomPanel', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('The night already has the most games allowed.');
   });
 
-  it('copies the connect link', async () => {
+  it('copies the connect command', async () => {
     mockAdmin.saferoom.mockResolvedValue(on());
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     render(<SaferoomPanel nudge={0} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Copy connect link' }));
-    expect(writeText).toHaveBeenCalledWith('steam://connect/1.2.3.4:27015/sr-4821');
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy connect command' }));
+    expect(writeText).toHaveBeenCalledWith('password sr-4821; connect 1.2.3.4:27015');
   });
 
   it('Add game is disabled at maxGames (ended games do not count)', async () => {
@@ -194,14 +194,14 @@ describe('SaferoomPanel', () => {
     expect((await screen.findByRole('button', { name: '+ Add game' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('shows the connect link as selectable text next to Copy, so a failed clipboard still leaves it usable', async () => {
+  it('shows the connect command as selectable text next to Copy, so a failed clipboard still leaves it usable', async () => {
     mockAdmin.saferoom.mockResolvedValue(on());
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) }, configurable: true });
     render(<SaferoomPanel nudge={0} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Copy connect link' }));
-    const link = screen.getByText('steam://connect/1.2.3.4:27015/sr-4821');
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy connect command' }));
+    const link = screen.getByText('password sr-4821; connect 1.2.3.4:27015');
     expect(link.tagName).toBe('CODE');
-    await waitFor(() => expect(screen.getByText('Copy failed: select the link')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Copy failed: select the command')).toBeTruthy());
   });
 
   it('a current campaign missing from campaigns is still an option, and selected', async () => {
