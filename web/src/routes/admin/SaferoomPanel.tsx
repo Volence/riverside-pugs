@@ -20,6 +20,7 @@ export function stateText(g: SaferoomGameView): string {
     case 'lobby': return `lobby (A ${g.onTeams.a}/${SIDE_SIZE} · B ${g.onTeams.b}/${SIDE_SIZE})`;
     case 'live': return g.map ? `live (${mapName(g.map)})` : 'live';
     case 'between': return 'between games (pick the next campaign)';
+    case 'ending': return 'ending (kicking players and restarting the server, about half a minute)';
     case 'ended': return 'ended';
     default: return g.state;
   }

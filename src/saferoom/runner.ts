@@ -102,7 +102,7 @@ export interface SaferoomDeps {
 
 export interface Person { steamid: string; name: string; here: boolean }
 
-export type GameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ended';
+export type GameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ending' | 'ended';
 
 export interface SaferoomGameView {
   id: number;
@@ -698,6 +698,8 @@ export class SaferoomRunner {
     const b = rows.filter((r) => r.side === 'b').map(person);
     let state: GameState;
     if (g.ended_at) state = 'ended';
+    // Goodbye, kick and restart take about half a minute: say so, not 'lobby'.
+    else if (g.ending_at) state = 'ending';
     else if (g.server_id === null) state = 'waiting';
     else if (g.ready_at === null) state = 'setting_up';
     else if (last?.state === 'live') state = 'live';

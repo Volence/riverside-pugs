@@ -3400,7 +3400,7 @@ export interface AdminBookingRow {
 export interface AdminBookingPriority { scrimMax: number; pugReserve: number; regions: { region: string; scrimsHolding: number }[] }
 
 /** src/saferoom/runner.ts SaferoomView, as GET /api/admin/saferoom serves it. */
-export type SaferoomGameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ended';
+export type SaferoomGameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ending' | 'ended';
 export interface SaferoomPerson { steamid: string; name: string; here: boolean }
 export interface SaferoomGameView {
   id: number;

@@ -345,6 +345,13 @@ describe('watching a ready game', () => {
     expect(events.some((e) => e.kind === 'problem' && e.text.includes('stopped answering'))).toBe(true);
   });
 
+  it("a game being ended reads 'ending' until the teardown finishes, not 'lobby'", async () => {
+    const gameId = await readyNight();
+    expect(runner.view()!.games[0]!.state).toBe('lobby');
+    db.prepare("UPDATE saferoom_games SET ending_at = '2026-12-09T00:00:00.000Z', end_reason = 'staff' WHERE id = ?").run(gameId);
+    expect(runner.view()!.games[0]!.state).toBe('ending');
+  });
+
   it('first_side alternates once per completed match, never twice for the same one', async () => {
     const gameId = await readyNight();
     box.a!.humans = [P[0]!];
