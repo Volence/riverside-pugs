@@ -96,6 +96,12 @@ describe('SaferoomPanel', () => {
     await waitFor(() => expect(mockAdmin.saferoomSide).toHaveBeenCalledWith({ steamid: '9', side: 'b', gameId: 12 }));
   });
 
+  it('an ending game says it is being torn down', async () => {
+    mockAdmin.saferoom.mockResolvedValue(on([game({ state: 'ending' })]));
+    render(<SaferoomPanel nudge={0} />);
+    expect(await screen.findByText('ending (kicking players and restarting the server, about half a minute)')).toBeTruthy();
+  });
+
   it('Load posts the chosen campaign; the select starts on the current one', async () => {
     mockAdmin.saferoom.mockResolvedValue(on([game({ state: 'between' })]));
     render(<SaferoomPanel nudge={0} />);
