@@ -45,6 +45,18 @@ describe('queueBarStatus', () => {
     expect(s).toMatchObject({ kind: 'queue', text: 'In queue 5/8', urgent: false });
   });
 
+  it('says when the viewer is in the unranked queue', () => {
+    const unranked = (joined: boolean) => ({ count: 3, joined, players: [], duos: [] as [string, string][], guardAt: 6 });
+    expect(queueBarStatus(snap({ unrankedQueue: unranked(true) })))
+      .toMatchObject({ kind: 'queue', text: 'In unranked queue 3/8', urgent: false });
+    expect(queueBarStatus(snap({ queue: { count: 5, joined: true, players: [] }, unrankedQueue: unranked(true) })))
+      .toMatchObject({ kind: 'queue', text: 'In queue 5/8 · unranked 3/8', urgent: false });
+    // An Unranked queue the viewer has not joined changes nothing.
+    expect(queueBarStatus(snap({ queue: { count: 5, joined: true, players: [] }, unrankedQueue: unranked(false) })))
+      .toMatchObject({ text: 'In queue 5/8' });
+    expect(queueBarStatus(snap({ unrankedQueue: unranked(false) }))).toBeNull();
+  });
+
   it('treats a ready check as urgent', () => {
     // The whole reason this component exists: a ready check is on a timer and
     // missing it dissolves the lobby for everyone.

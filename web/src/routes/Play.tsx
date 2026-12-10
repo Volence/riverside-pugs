@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
-  api, ApiError, type LiveMatch, type Me, type LobbySnapshot, type NamedPlayer, type PublicQueue, type ReadyBlock, type StateSnapshot, type QueueTimeout, type AbortNotice,
+  api, ApiError, type LiveMatch, type Me, type LobbySnapshot, type NamedPlayer, type PublicQueue, type ReadyBlock, type StateSnapshot, type QueueTimeout, type AbortNotice, type QueueMode,
 } from '../api';
 import { campaignName, campaignVoteName, fmtClock, mapName, timeoutCause, winnerLabel } from '../format';
 import { Countdown, useSecondsLeft } from '../components/Countdown';
@@ -26,6 +26,20 @@ import { HealthRunNotice } from '../components/HealthRunNotice';
  *  when a side game actually opens. This just controls when the checkbox
  *  shows up. */
 const SIDE_GAME_MIN = 4;
+
+/** An Unranked pop or match says so before anything else on its panel, so
+ *  nobody mistakes a practice game for a rated one. Ranked reads as before. */
+function unrankedLabel(unranked: boolean | undefined, text: string): string {
+  return unranked ? `Unranked · ${text}` : text;
+}
+
+/** The Unranked queue panel's line under its eyebrow. */
+const UNRANKED_SUBLINE = 'Practice 4v4: never changes your rating.';
+
+/** Why the ranked guard took the viewer out of Unranked. */
+export function unrankedGuardText(rankedCount: number): string {
+  return `Ranked is at ${rankedCount}/${QUEUE_SIZE} and about to pop, so you were taken out of the unranked queue. Join it again if ranked falls back.`;
+}
 
 export function Play(
   { session, state, refresh }: { session: Session; state: StateSnapshot | null; refresh: () => void },
@@ -315,9 +329,9 @@ function LiveBody(
               (the server only sets waitingForServer while configuring), so
               checking waitingForServer first is defensive rather than
               required: either order produces the same result today. */}
-          {match.waitingForServer ? 'Waiting for a server'
+          {unrankedLabel(match.unranked, match.waitingForServer ? 'Waiting for a server'
             : match.state === 'live' ? 'Match in progress'
-            : 'Setting up server'}
+            : 'Setting up server')}
         </p>
         <h2>{campaignName(match.campaign)}</h2>
         {match.healthRun && <HealthRunNotice />}
@@ -360,6 +374,17 @@ function LiveBody(
         sideGamesEnabled={state.sideGamesEnabled ?? false} sideOptIn={queue.sideOptIn} sideGame={state.sideGame ?? null}
         duos={queue.duos ?? []} canInvite={!!state.duo && !state.duo.partner}
       />
+      {/* Below ranked, and only while its switch is on (the server sends
+          null then). Its own join and leave; the same timeout and Discord
+          block as ranked, which both queues share. */}
+      {state.unrankedQueue && (
+        <QueuePanel
+          mode="unranked"
+          count={state.unrankedQueue.count} joined={state.unrankedQueue.joined} players={state.unrankedQueue.players}
+          refresh={refresh} timeout={state.timeout ?? null} queueBlock={state.queueBlock ?? null} me={sessionMe}
+          duos={state.unrankedQueue.duos ?? []}
+        />
+      )}
     </>
   );
 }
@@ -401,11 +426,18 @@ export function LobbyNotice(
         <div>
           {/* A duo partner left out after an aborted match carries no ready
               check at all (notReady empty, not cancelled). */}
-          <h3>{notice.duoNoRequeue ? 'Not requeued'
+          <h3>{notice.unrankedGuard ? 'Out of the unranked queue'
+            : notice.duoNoRequeue ? 'Not requeued'
             : notice.removed || notice.cancelled ? 'Pop cancelled'
             : notice.duoMissed && notice.notReady.length === 0 ? 'Out of the queue'
+            : notice.mode === 'unranked' ? 'Unranked ready check failed'
             : 'Ready check failed'}</h3>
-          <p>
+          {/* The ranked guard's notice is its own message, not a failed ready
+              check. The matchmaker keeps one notice per player, so today it
+              replaces any ready check failure; should one ever carry both,
+              the failure is still said below it. */}
+          {notice.unrankedGuard && <p>{unrankedGuardText(notice.unrankedGuard.rankedCount)}</p>}
+          {(!notice.unrankedGuard || notice.notReady.length > 0) && <p>
             {notice.duoNoRequeue ? (
               <>Your duo partner did not choose to queue again, so neither of you was requeued.
                 Join again when you are both ready.</>
@@ -427,7 +459,7 @@ export function LobbyNotice(
               <>You did not ready up in time, so the pop was cancelled for everyone.
                 That is a queue timeout; it gets longer each time within the penalty window.</>
             )}
-          </p>
+          </p>}
         </div>
         <button type="button" class="btn btn--ghost" onClick={dismiss} disabled={going}>
           Dismiss
@@ -557,11 +589,14 @@ function MapsNotice() {
 
 export function QueuePanel(
   {
-    count, joined, players, refresh, timeout = null, queueBlock = null, me = null, sideGamesEnabled = false, sideOptIn, sideGame = null,
-    duos = [], canInvite = false,
+    count, joined, players, refresh, timeout = null, queueBlock = null, me = null, sideGamesEnabled: sideGamesOn = false, sideOptIn,
+    sideGame = null, duos = [], canInvite: invite = false, mode = 'ranked',
   }:
     {
       count: number; joined: boolean; players: NamedPlayer[]; refresh: () => void;
+      /** Which queue this panel is. Unranked has its own eyebrow, sub-line and
+       *  buttons, and no side games or duo invites; ranked reads as it always has. */
+      mode?: QueueMode;
       /** A queue timeout being served; the join button is disabled until it ends. */
       timeout?: QueueTimeout | null;
       /** A Discord step still missing; replaces the join button with the checklist. */
@@ -582,6 +617,10 @@ export function QueuePanel(
     },
 ) {
   const [error, setError] = useState('');
+  const unranked = mode === 'unranked';
+  // Side games and duo invites belong to the ranked queue only.
+  const sideGamesEnabled = sideGamesOn && !unranked;
+  const canInvite = invite && !unranked;
 
   const act = async (fn: () => Promise<unknown>) => {
     setError('');
@@ -597,8 +636,9 @@ export function QueuePanel(
     <Panel class="queue-panel">
       {/* Wrong Way's easter egg: a road sign that flickers in the corner of an
        *  empty queue now and then. Hidden outside that look (app.css). */}
-      {count === 0 && <span class="ww-sign" aria-hidden="true">Wrong way</span>}
-      <p class="eyebrow">Queue</p>
+      {count === 0 && !unranked && <span class="ww-sign" aria-hidden="true">Wrong way</span>}
+      <p class="eyebrow">{unranked ? 'Unranked' : 'Queue'}</p>
+      {unranked && <p class="muted">{UNRANKED_SUBLINE}</p>}
       <div class="queue-count">
         <span class="hero">{count}</span>
         <span class="queue-count__of">/ {QUEUE_SIZE}</span>
@@ -608,7 +648,9 @@ export function QueuePanel(
         onInvite={canInvite ? (id) => act(() => api.duoInvite(id)) : undefined}
       />
       {joined ? (
-        <button class="btn btn--block btn--ghost" onClick={() => act(api.leaveQueue)}>Leave queue</button>
+        unranked
+          ? <button class="btn btn--block btn--ghost" onClick={() => act(() => api.leaveQueue('unranked'))}>Leave unranked</button>
+          : <button class="btn btn--block btn--ghost" onClick={() => act(api.leaveQueue)}>Leave queue</button>
       ) : queueBlock ? (
         <div class="queue-block">
           <p class="queue-timeout">
@@ -621,14 +663,17 @@ export function QueuePanel(
         </div>
       ) : timeout && Date.parse(timeout.until) > Date.now() ? (
         <>
-          <button class="btn btn--block" disabled>Join queue</button>
+          <button class="btn btn--block" disabled>{unranked ? 'Join unranked' : 'Join queue'}</button>
           <TimeoutNotice until={Date.parse(timeout.until)} kind={timeout.kind} onDone={refresh} />
         </>
       ) : (
         <>
-          {me && me.mapsPlayed === false && <MapsNotice />}
-          {me && me.mapsPlayed !== false && <MirrorNotice />}
-          <button class="btn btn--block" onClick={() => act(api.joinQueue)}>Join queue</button>
+          {/* Said once, on the ranked panel above. */}
+          {!unranked && me && me.mapsPlayed === false && <MapsNotice />}
+          {!unranked && me && me.mapsPlayed !== false && <MirrorNotice />}
+          {unranked
+            ? <button class="btn btn--block" onClick={() => act(() => api.joinQueue('unranked'))}>Join unranked</button>
+            : <button class="btn btn--block" onClick={() => act(api.joinQueue)}>Join queue</button>}
         </>
       )}
       {sideGamesEnabled && joined && (count >= SIDE_GAME_MIN || sideOptIn) && (
@@ -739,7 +784,7 @@ function ReadyCheck(
 
   return (
     <Panel class="urgent-panel">
-      <p class="eyebrow">Match found, ready up</p>
+      <p class="eyebrow">{unrankedLabel(lobby.mode === 'unranked', 'Match found, ready up')}</p>
       <Countdown deadline={lobby.deadline} left={left} />
       {lobby.healthRun && <HealthRunNotice />}
       <ul class="roster roster--ready">
@@ -781,7 +826,7 @@ export function MapVote({ lobby, refresh }: { lobby: LobbySnapshot; refresh: () 
 
   return (
     <Panel>
-      <p class="eyebrow">Vote for a campaign</p>
+      <p class="eyebrow">{unrankedLabel(lobby.mode === 'unranked', 'Vote for a campaign')}</p>
       <Countdown deadline={lobby.deadline} left={left} />
       {lobby.healthRun && <HealthRunNotice />}
       <CampaignTiles

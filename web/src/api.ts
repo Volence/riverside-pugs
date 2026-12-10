@@ -83,6 +83,8 @@ export interface LobbySnapshot {
   downloads?: string[];
   /** This pop will be scored with health-run scoring; absent from an older server. */
   healthRun?: boolean;
+  /** Which queue this pop came from; absent from an older server (ranked). */
+  mode?: QueueMode;
 }
 
 /** A queue timeout being served. `offenses` counts the ladder named by
@@ -113,7 +115,14 @@ export interface PublicQueue {
   sideGamesEnabled?: boolean;
   /** Queued duos as steamid pairs. Optional: an older server sends none. */
   duos?: [string, string][];
+  /** The Unranked queue in the same public shape; null while its switch is
+   *  off. Optional: an older server sends none. */
+  unranked?: { count: number; players: NamedPlayer[]; phase: LobbyPhase | null; duos: [string, string][] } | null;
 }
+
+/** The two queues: ranked makes PUGs, Unranked makes practice matches that
+ *  never touch rating. */
+export type QueueMode = 'ranked' | 'unranked';
 
 export interface StateSnapshot {
   queue: {
@@ -121,6 +130,12 @@ export interface StateSnapshot {
     /** Queued duos as steamid pairs. Optional: an older server sends none. */
     duos?: [string, string][];
   };
+  /** The Unranked queue; null while its switch is off (and absent from an
+   *  older server), when the page shows no Unranked panel. `guardAt` is the
+   *  ranked queue size at which Unranked gives way. */
+  unrankedQueue?: {
+    count: number; joined: boolean; players: NamedPlayer[]; duos: [string, string][]; guardAt: number;
+  } | null;
   lobby: LobbySnapshot | null;
   match: {
     id: number;
@@ -142,6 +157,8 @@ export interface StateSnapshot {
     /** Scored with health-run scoring: the page says so before they play.
      *  Optional: an older server sends none. */
     healthRun?: boolean;
+    /** An Unranked match: no rating. Optional: an older server sends none. */
+    unranked?: boolean;
   } | null;
   /** A queue timeout the viewer is serving (missed ready checks, no-shows). */
   timeout?: QueueTimeout | null;
@@ -158,9 +175,12 @@ export interface StateSnapshot {
    *  queue, which took the viewer out too. Optional: an older server sends none. */
   /** `duoNoRequeue` is the viewer's duo partner when the viewer asked to queue
    *  again after a match and the partner did not, so neither went back. */
+  /** `mode` is 'unranked' when the notice is about the Unranked queue or an
+   *  Unranked pop, absent for ranked. `unrankedGuard` is set when the ranked
+   *  guard took the viewer out of Unranked, ranked being at `rankedCount`. */
   lobbyNotice?: {
     notReady: NamedPlayer[]; youWereReady: boolean; removed?: NamedPlayer; cancelled?: true; duoMissed?: NamedPlayer;
-    duoNoRequeue?: NamedPlayer;
+    duoNoRequeue?: NamedPlayer; mode?: 'unranked'; unrankedGuard?: { rankedCount: number };
   } | null;
   /** The viewer's duo and invites; null while the duo queue is off.
    *  Optional: an older server sends none. */
@@ -1507,10 +1527,15 @@ export interface AdminOverview {
   }[];
   voided: { id: number; campaign: string; voidedAt: string; voidReason: string }[];
   queue: NamedPlayer[];
+  /** The Unranked queue (empty while its switch is off). Optional only for a
+   *  browser holding new JS against an older server. */
+  unrankedQueue?: NamedPlayer[];
   /** Pops in progress (ready check or campaign vote), for Cancel pop.
    *  Optional only for a browser holding new JS against an older server. */
   lobbies?: {
     id: string; phase: 'ready_check' | 'map_vote'; deadline: number; players: (NamedPlayer & { ready: boolean })[];
+    /** The queue it popped from; absent from an older server (ranked). */
+    mode?: QueueMode;
     /** Health-run lobby pick (src/healthRunPicks.ts lobbyPickView); absent from an older server. */
     healthRun?: LobbyHealthRun;
   }[];
@@ -3653,7 +3678,7 @@ export const adminApi = {
   serverIdlePasswordRead: (id: number) => post<{ ok: true }>(`/api/admin/servers/${id}/idle-password/read`),
   serverSourcetv: (id: number, enabled: boolean, port: string, password: string) =>
     post(`/api/admin/servers/${id}/sourcetv`, { enabled, port, password }),
-  queueRemove: (steamid: string) => post('/api/admin/queue/remove', { steamid }),
+  queueRemove: (steamid: string, mode?: QueueMode) => post('/api/admin/queue/remove', mode ? { steamid, mode } : { steamid }),
   /** Cancel a pop at any phase; `exclude` are players not to put back in the queue. */
   cancelPop: (lobbyId: string, exclude: string[]) => post('/api/admin/queue/cancel-pop', { lobbyId, exclude }),
   setLobbyHealthRun: (lobbyId: string, picked: boolean) => post<{ ok: true; picked: boolean }>(`/api/admin/lobbies/${encodeURIComponent(lobbyId)}/health-run`, { picked }),
@@ -4193,8 +4218,9 @@ export const api = {
     get<{ community: WrappedCommunity; me: WrappedPlayer | null; loggedIn: boolean }>(`/api/wrapped/${season}`, signal),
   wrappedPlayer: (season: number, steamid: string, signal?: AbortSignal) =>
     get<{ community: WrappedCommunity; player: WrappedPlayer }>(`/api/wrapped/${season}/${encodeURIComponent(steamid)}`, signal),
-  joinQueue: () => post('/api/queue/join'),
-  leaveQueue: () => post('/api/queue/leave'),
+  /** No mode (ranked) sends no body, as it always has. */
+  joinQueue: (mode?: QueueMode) => post('/api/queue/join', mode ? { mode } : undefined),
+  leaveQueue: (mode?: QueueMode) => post('/api/queue/leave', mode ? { mode } : undefined),
   setRequeue: (matchId: number, on: boolean) => post('/api/queue/requeue', { matchId, on }),
   duoInvite: (steamid: string) => post<{ ok: true; inviteId: number }>('/api/duo/invite', { steamid }),
   duoAccept: (id: number) => post(`/api/duo/invites/${id}/accept`),

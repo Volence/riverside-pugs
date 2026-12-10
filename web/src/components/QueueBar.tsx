@@ -71,9 +71,19 @@ export function queueBarStatus(state: StateSnapshot | null): QueueBarStatus | nu
   // Only when the viewer is actually in it. This is a personal status line,
   // not a site-wide ticker: showing a queue someone has not joined would make
   // every page nag about a game they are not playing.
+  // The Unranked queue counts the same way, said after ranked when the
+  // viewer is in both. A ranked-only viewer reads exactly what they always did.
+  const unranked = state.unrankedQueue?.joined ? state.unrankedQueue : null;
   if (queue.joined) {
     return {
-      kind: 'queue', text: `In queue ${queue.count}/${QUEUE_SIZE}`,
+      kind: 'queue',
+      text: `In queue ${queue.count}/${QUEUE_SIZE}${unranked ? ` · unranked ${unranked.count}/${QUEUE_SIZE}` : ''}`,
+      urgent: false, deadline: null, title: null,
+    };
+  }
+  if (unranked) {
+    return {
+      kind: 'queue', text: `In unranked queue ${unranked.count}/${QUEUE_SIZE}`,
       urgent: false, deadline: null, title: null,
     };
   }

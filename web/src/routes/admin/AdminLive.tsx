@@ -127,6 +127,10 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
               passwords={isAdmin ? passwordMap : null} onPasswordsChanged={passwords.reload} />
             <AdminQueuePanel queue={overview.data.queue} lobbies={overview.data.lobbies} busy={panels.busy} run={panels.run} />
           </div>
+          {/* The Unranked queue's own list; absent from an older server. */}
+          {overview.data.unrankedQueue && (
+            <AdminQueuePanel mode="unranked" queue={overview.data.unrankedQueue} busy={panels.busy} run={panels.run} />
+          )}
           <RecentResultsPanel data={overview.data} busy={panels.busy} run={panels.run} isAdmin={isAdmin} />
         </>
       )}
