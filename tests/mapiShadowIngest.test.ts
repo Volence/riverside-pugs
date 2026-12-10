@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes, slotId, type ShadowRouteOptions } from '../src/mapiShadowIngest.js';
+import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes, shadowSignature, shadowSigningString, slotId, type ShadowRouteOptions } from '../src/mapiShadowIngest.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildRecord, countFrames, endFrame, frame, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
+import { buildRecord, countFrames, endFrame, frame, matchIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
 
 const REC1 = join(import.meta.dirname, 'fixtures/mapiRecord/rec1');
 
@@ -187,5 +187,102 @@ describe('mapiShadowRoutes: identity, completeness, idempotency', () => {
     const res = await upload(a, junk);
     expect(res.statusCode).toBe(422);
     expect(res.json()).toMatchObject({ code: 'magic' });
+  });
+});
+
+describe('mapiShadowRoutes: a match id named after the map started (record.match_identity)', () => {
+  it('stores a record whose header is empty and whose match_identity names this match; refuses one naming another', async () => {
+    const { app: a, store } = await make();
+    const ok = await upload(a, buildRecord({ extra: [matchIdentity(14535, '4242', 1, 1)] }));
+    expect(ok.statusCode).toBe(200);
+    expect(store.get({ matchId: 4242, attempt: 1, mapOrdinal: 0, half: 2 })!.report.record).toMatchObject({ matchId: '4242', identitySource: 'match_identity' });
+    const other = await upload(a, buildRecord({ extra: [matchIdentity(14535, '777', 1, 1)] }), { 'x-mapi-half': '1' });
+    expect(other.statusCode).toBe(409);
+    expect(other.json()).toMatchObject({ error: 'the record record.match_identity names another match', record: '777' });
+    const later = await upload(a, buildRecord({ header: { matchId: '4242' }, extra: [matchIdentity(500, '778', 1, 1)] }), { 'x-mapi-half': '1' });
+    expect(later.statusCode).toBe(409);
+    expect(later.json()).toMatchObject({ record: '778' });
+    expect(store.size).toBe(1);
+  });
+});
+
+describe('mapiShadowRoutes: optional HMAC-SHA256 signing', () => {
+  const SECRET = 'shadow-hmac-secret';
+  const KEY = { matchId: 4242, attempt: 1, mapOrdinal: 0, half: 2 as const };
+  const sign = (body: Buffer, o: { key?: typeof KEY | { matchId: number; attempt: number; mapOrdinal: number; half: 1 | 2 }; final?: 'complete' | 'partial'; secret?: string } = {}) =>
+    `sha256=${shadowSignature(o.secret ?? SECRET, o.key ?? KEY, o.final ?? 'complete', sha(body))}`;
+
+  it('pins the signing string and the HMAC (a vector an uploader can check against)', () => {
+    const digest = 'ab'.repeat(32);
+    expect(shadowSigningString(KEY, 'complete', digest.toUpperCase())).toBe(`mapi-shadow-v1\n4242\n1\n0\n2\ncomplete\n${digest}`);
+    const want = createHmac('sha256', SECRET).update(`mapi-shadow-v1\n4242\n1\n0\n2\ncomplete\n${digest}`).digest('hex');
+    expect(shadowSignature(SECRET, KEY, 'complete', digest)).toBe(want);
+    expect(shadowSignature(`  ${SECRET}\n`, KEY, 'complete', digest)).toBe(want); // the configured secret is trimmed
+  });
+
+  it('secret unset, empty or blank: token only, no signature needed (unchanged)', async () => {
+    for (const hmacSecret of [undefined, null, '', '   ']) {
+      const { app: a, store } = await make({ hmacSecret });
+      const res = await upload(a, buildRecord());
+      expect(res.statusCode, String(hmacSecret)).toBe(200);
+      expect(store.size).toBe(1);
+      await a.close(); app = null;
+    }
+  });
+
+  it('secret set: a valid signature stores (either hex case), and a duplicate still needs one', async () => {
+    const { app: a, store } = await make({ hmacSecret: SECRET });
+    const body = buildRecord();
+    const ok = await upload(a, body, { 'x-mapi-signature': sign(body) });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ ok: true, duplicate: false });
+    expect((await upload(a, body, { 'x-mapi-signature': `sha256=${sign(body).slice('sha256='.length).toUpperCase()}` })).json()).toMatchObject({ duplicate: true });
+    expect((await upload(a, body)).statusCode).toBe(401);
+    expect(store.size).toBe(1);
+  });
+
+  it('secret set: missing, malformed, wrong-length, wrong-key, tampered-body and replayed-into-another-slot signatures are 401 and store nothing', async () => {
+    const seen: unknown[] = [];
+    const store = new MemoryShadowStore();
+    const { app: a } = await make({ hmacSecret: SECRET, store, pugContext: (k) => { seen.push(k); return k.matchId === 4242 ? { expectedMap: MAP, inventory: null } : null; } });
+    const body = buildRecord();
+    const good = sign(body);
+    const cases: [string, Record<string, string>][] = [
+      ['missing', {}],
+      ['empty', { 'x-mapi-signature': '' }],
+      ['no prefix', { 'x-mapi-signature': good.slice('sha256='.length) }],
+      ['other algorithm', { 'x-mapi-signature': good.replace('sha256=', 'sha1=') }],
+      ['short hex', { 'x-mapi-signature': good.slice(0, -2) }],
+      ['long hex', { 'x-mapi-signature': `${good}00` }],
+      ['odd hex', { 'x-mapi-signature': good.slice(0, -1) }],
+      ['not hex', { 'x-mapi-signature': `sha256=${'zz'.repeat(32)}` }],
+      ['wrong key', { 'x-mapi-signature': sign(body, { secret: 'other-secret' }) }],
+      ['another slot (half)', { 'x-mapi-signature': good, 'x-mapi-half': '1' }],
+      ['another slot (match)', { 'x-mapi-signature': good, 'x-mapi-match': '4243' }],
+      ['another slot (attempt)', { 'x-mapi-signature': good, 'x-mapi-attempt': '2' }],
+      ['another slot (map)', { 'x-mapi-signature': good, 'x-mapi-map': '1' }],
+      ['final flipped', { 'x-mapi-signature': sign(body, { final: 'partial' }) }],
+    ];
+    for (const [what, h] of cases) {
+      const res = await upload(a, body, h);
+      expect(res.statusCode, what).toBe(401);
+      expect(res.json(), what).toMatchObject({ error: 'missing or invalid x-mapi-signature' });
+    }
+    // tampered body: signed for the old bytes, the sha256 header updated to the new ones
+    const tampered = buildRecord({ header: { buildId: 'tampered' } });
+    expect((await upload(a, tampered, { 'x-mapi-signature': good })).statusCode).toBe(401);
+    // tampered body with the old sha256 header kept: the signature verifies, the body check refuses (400)
+    expect((await upload(a, tampered, { 'x-mapi-signature': good, 'x-mapi-sha256': sha(body) })).statusCode).toBe(400);
+    // the wrong token is still a 404, before the signature is looked at
+    expect((await upload(a, body, { 'x-mapi-signature': good, 'x-mapi-shadow-token': 'nope' })).statusCode).toBe(404);
+    expect(store.size).toBe(0);
+    expect(seen).toEqual([]); // nothing reached PUG's lookup
+  });
+
+  it('secret set: bad slot headers are still a 400 (the signature cannot be checked without them)', async () => {
+    const { app: a } = await make({ hmacSecret: SECRET });
+    const body = buildRecord();
+    expect((await upload(a, body, { 'x-mapi-signature': sign(body), 'x-mapi-half': '3' })).statusCode).toBe(400);
+    expect((await upload(a, body, { 'x-mapi-signature': sign(body), 'x-mapi-sha256': 'xyz' })).statusCode).toBe(400);
   });
 });

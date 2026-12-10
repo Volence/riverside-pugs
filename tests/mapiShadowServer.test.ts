@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type DB } from '../src/db.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
-import { SHADOW_ROUTE } from '../src/mapiShadowIngest.js';
+import { SHADOW_ROUTE, shadowSignature } from '../src/mapiShadowIngest.js';
 import { SHADOW_STORE_TABLE } from '../src/mapiShadowStore.js';
 import { stubOrchestrator } from './helpers.js';
 import { buildRecord } from './helpers/mapiRecordBuild.js';
@@ -22,7 +22,7 @@ import { buildRecord } from './helpers/mapiRecordBuild.js';
 
 const TOKEN = 'server-test-token';
 const MAP = 'l4d_vs_hospital01_apartment';
-const ENV = ['MAPI_SHADOW_INGEST', 'MAPI_SHADOW_TOKEN', 'MAPI_SHADOW_DB'] as const;
+const ENV = ['MAPI_SHADOW_INGEST', 'MAPI_SHADOW_TOKEN', 'MAPI_SHADOW_DB', 'MAPI_SHADOW_HMAC_SECRET', 'MAPI_SHADOW_MAX_AGE_DAYS', 'MAPI_SHADOW_MAX_BYTES'] as const;
 
 let dir = '';
 let storeFile = '';
@@ -170,5 +170,50 @@ describe('server wiring of the shadow ingest: on', () => {
     a = await server(db, { MAPI_SHADOW_DB: storeFile }); // flag off
     expect((await upload(a, body)).statusCode).toBe(404);
     expect(existsSync(storeFile)).toBe(true);
+  });
+});
+
+describe('server wiring: signing and retention from the environment', () => {
+  const SECRET = 'server-hmac-secret';
+  const signed = (body: Buffer, half: 1 | 2 = 2) => ({ 'x-mapi-signature': `sha256=${shadowSignature(SECRET, { matchId: 4242, attempt: 1, mapOrdinal: 0, half }, 'complete', sha(body))}` });
+
+  it('MAPI_SHADOW_HMAC_SECRET set: an unsigned or badly signed upload is a 401, a signed one stores', async () => {
+    const db = seeded();
+    const a = await server(db, { MAPI_SHADOW_INGEST: '1', MAPI_SHADOW_TOKEN: TOKEN, MAPI_SHADOW_DB: storeFile, MAPI_SHADOW_HMAC_SECRET: SECRET });
+    const body = buildRecord({ header: { matchId: '4242' } });
+    expect((await upload(a, body)).statusCode).toBe(401);
+    expect((await upload(a, body, signed(body, 1))).statusCode).toBe(401); // signed for half 1, sent as half 2
+    const ok = await upload(a, body, signed(body));
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ ok: true, slot: '4242:1:0:2' });
+  });
+
+  it('MAPI_SHADOW_HMAC_SECRET unset or blank: token only, as before', async () => {
+    const db = seeded();
+    for (const extra of [{}, { MAPI_SHADOW_HMAC_SECRET: '  ' }]) {
+      const a = await server(db, { MAPI_SHADOW_INGEST: '1', MAPI_SHADOW_TOKEN: TOKEN, MAPI_SHADOW_DB: storeFile, ...extra });
+      const body = buildRecord({ header: { matchId: '4242' } });
+      expect((await upload(a, body)).statusCode, JSON.stringify(extra)).toBe(200);
+    }
+  });
+
+  it('MAPI_SHADOW_MAX_BYTES caps the store: the older half goes when the newer one is written', async () => {
+    const db = seeded();
+    const body = buildRecord({ header: { matchId: '4242' } });
+    const a = await server(db, { MAPI_SHADOW_INGEST: '1', MAPI_SHADOW_TOKEN: TOKEN, MAPI_SHADOW_DB: storeFile, MAPI_SHADOW_MAX_BYTES: String(body.length), MAPI_SHADOW_MAX_AGE_DAYS: '0' });
+    expect((await upload(a, body, { 'x-mapi-half': '1' })).statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 5)); // a later received_at
+    expect((await upload(a, body)).statusCode).toBe(200);
+    await a.close(); app = null;
+    const raw = new Database(storeFile, { readonly: true });
+    const halves = (raw.prepare(`SELECT half FROM ${SHADOW_STORE_TABLE}`).all() as { half: number }[]).map((r) => r.half);
+    raw.close();
+    expect(halves).toEqual([2]);
+  });
+
+  it('junk retention values do not stop the server: the defaults apply', async () => {
+    const db = seeded();
+    const a = await server(db, { MAPI_SHADOW_INGEST: '1', MAPI_SHADOW_TOKEN: TOKEN, MAPI_SHADOW_DB: storeFile, MAPI_SHADOW_MAX_BYTES: 'lots', MAPI_SHADOW_MAX_AGE_DAYS: '-1' });
+    expect((await upload(a, buildRecord({ header: { matchId: '4242' } }))).statusCode).toBe(200);
   });
 });

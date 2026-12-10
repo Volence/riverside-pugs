@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Dump } from '../src/dumpParse.js';
 import { readMapiRecord } from '../src/mapiRecord.js';
-import { compareRecordWithPug, halvesSeen, numbersInForce, sameNumberText, type ShadowContext } from '../src/mapiShadowCompare.js';
-import { RecBytes, buildRecord, frame, roundStart } from './helpers/mapiRecordBuild.js';
+import { compareRecordWithPug, halvesSeen, numbersInForce, recordIdentity, sameNumberText, type ShadowContext } from '../src/mapiShadowCompare.js';
+import { RecBytes, buildRecord, frame, matchIdentity, roundStart } from './helpers/mapiRecordBuild.js';
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/mapiRecord/l4d_vs_hospital02_subway-1796441046.mapirec');
 
@@ -111,6 +111,39 @@ describe('compareRecordWithPug', () => {
     const unbooked = compareRecordWithPug(readMapiRecord(buildRecord()), ctx({ inventory: null }));
     expect(unbooked.missingInRecord.find((i) => i.key === 'attempt')?.note).toMatch(/attempt is 0 with no match id/);
     expect(keys([...unbooked.matched, ...unbooked.mismatched, ...unbooked.recordOnly])).not.toContain('identity:map_ordinal');
+  });
+
+  it('a match id named after the map started: the header is empty and record.match_identity names it (Match 1441 map 1)', () => {
+    const BUILD = 'l4dsrc server.so standalone a1b2c3d4e5f6';
+    const late = readMapiRecord(buildRecord({ header: { buildId: BUILD }, extra: [matchIdentity(14535, '4242', 1, 1)] }));
+    expect(late.header?.matchId).toBe('');
+    expect(recordIdentity(late)).toEqual({ matchId: '4242', attempt: 1, mapOrdinal: 1, source: 'match_identity', tick: 14535, others: [] });
+    const r = compareRecordWithPug(late, ctx({ attempt: 1, mapOrdinal: 0, dump: null }));
+    expect(r.verdict).toBe('agree');
+    expect(keys(r.matched)).toEqual(expect.arrayContaining(['identity:match_id', 'identity:attempt', 'identity:map_ordinal']));
+    expect(r.matched.find((i) => i.key === 'match_id')?.note).toBe('record.match_identity at tick 14535');
+    expect(keys(r.missingInRecord)).not.toContain('identity:match_id');
+    expect(r.record).toMatchObject({ matchId: '4242', identitySource: 'match_identity' });
+    // the frame names another match, attempt or ordinal: a disagreement, not a gap
+    const wrong = compareRecordWithPug(readMapiRecord(buildRecord({ header: { buildId: BUILD }, extra: [matchIdentity(14535, '4242', 2, 3)] })), ctx({ attempt: 1, mapOrdinal: 0, dump: null }));
+    expect(wrong.verdict).toBe('disagree');
+    expect(keys(wrong.mismatched)).toEqual(['identity:attempt', 'identity:map_ordinal']);
+    // an empty match_id in the frame names nothing
+    const blank = compareRecordWithPug(readMapiRecord(buildRecord({ header: { buildId: BUILD }, extra: [matchIdentity(10, '', 0, 0)] })), ctx({ attempt: 1, dump: null }));
+    expect(blank.missingInRecord.find((i) => i.key === 'match_id')?.note).toMatch(/no record.match_identity names one/);
+    expect(blank.record).toMatchObject({ matchId: '', identitySource: null });
+  });
+
+  it('the header wins over record.match_identity, and a frame naming another identity is a mismatch', () => {
+    const BUILD = 'l4dsrc server.so standalone a1b2c3d4e5f6';
+    const same = readMapiRecord(buildRecord({ header: { matchId: '4242', attempt: 1, mapOrdinal: 1, buildId: BUILD }, extra: [matchIdentity(500, '4242', 1, 1)] }));
+    expect(recordIdentity(same)).toMatchObject({ source: 'header', tick: null, others: [] });
+    expect(compareRecordWithPug(same, ctx({ attempt: 1, dump: null })).verdict).toBe('agree');
+    const two = readMapiRecord(buildRecord({ header: { matchId: '4242', attempt: 1, mapOrdinal: 1, buildId: BUILD }, extra: [matchIdentity(500, '4243', 1, 1)] }));
+    const r = compareRecordWithPug(two, ctx({ attempt: 1, dump: null }));
+    expect(r.verdict).toBe('disagree');
+    expect(r.mismatched).toEqual([expect.objectContaining({ area: 'identity', key: 'match_identity (tick 500)', record: '4243/1/1', pug: '4242/1/1' })]);
+    expect(recordIdentity(readMapiRecord(buildRecord({ header: { buildId: BUILD } })))).toBeNull();
   });
 
   it('reports the gaps of a pre-0.8 record: no match id, no commit in the build label, no attempt, completeness unknown', () => {

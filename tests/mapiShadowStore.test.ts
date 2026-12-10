@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SHADOW_ROUTE, mapiShadowRoutes, type ShadowSlotKey, type ShadowUpload } from '../src/mapiShadowIngest.js';
-import { SHADOW_STORE_TABLE, SqliteShadowStore } from '../src/mapiShadowStore.js';
+import { DEFAULT_SHADOW_MAX_AGE_DAYS, DEFAULT_SHADOW_MAX_BYTES, SHADOW_STORE_TABLE, SqliteShadowStore, shadowRetentionFromEnv, type ShadowRetention } from '../src/mapiShadowStore.js';
 import { compareRecordWithPug } from '../src/mapiShadowCompare.js';
 import { readMapiRecord } from '../src/mapiRecord.js';
 import { buildRecord } from './helpers/mapiRecordBuild.js';
@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
-const open = (path = file) => { const s = new SqliteShadowStore(path); stores.push(s); return s; };
+const open = (path = file, retention?: ShadowRetention) => { const s = new SqliteShadowStore(path, retention); stores.push(s); return s; };
 
 function uploadOf(bytes: Buffer, final: 'complete' | 'partial' = 'complete', key: ShadowSlotKey = KEY): ShadowUpload {
   const report = compareRecordWithPug(readMapiRecord(bytes), { ...key, expectedMap: MAP });
@@ -197,5 +197,114 @@ describe('mapiShadowRoutes on the durable store: the contract holds across a res
     expect(old.statusCode).toBe(422);
     expect(old.json()).toMatchObject({ status: 'unknown' });
     expect(store.size).toBe(0);
+  });
+});
+
+describe('SqliteShadowStore retention', () => {
+  const BODY = buildRecord({ header: { matchId: '4242' } });
+  const at = (iso: string, key: Partial<ShadowSlotKey> = {}, body: Buffer = BODY): ShadowUpload => ({ ...uploadOf(body, 'complete', { ...KEY, ...key }), receivedAt: iso });
+  const slots = (s: SqliteShadowStore) => s.list().map((r) => `${r.key.matchId}:${r.key.attempt}:${r.key.mapOrdinal}:${r.key.half}`);
+
+  it('defaults: 30 days and 512 MiB', () => {
+    expect(open().retention).toEqual({ maxAgeDays: 30, maxBytes: 512 * 1024 * 1024 });
+    expect(DEFAULT_SHADOW_MAX_AGE_DAYS).toBe(30);
+    expect(DEFAULT_SHADOW_MAX_BYTES).toBe(536_870_912);
+  });
+
+  it('age: a put drops rows older than maxAgeDays before the new row; rows inside the window are untouched', () => {
+    const s = open(file, { maxAgeDays: 30, maxBytes: 0 });
+    s.put(at('2026-10-01T00:00:00.000Z', { matchId: 1 }));
+    s.put(at('2026-10-25T00:00:00.000Z', { matchId: 2 }));
+    expect(slots(s)).toEqual(['1:1:0:2', '2:1:0:2']); // 24 days apart: inside the window
+    s.put(at('2026-11-20T00:00:00.000Z', { matchId: 3 })); // cutoff 2026-10-21: 1 goes
+    expect(slots(s)).toEqual(['2:1:0:2', '3:1:0:2']);
+    const before = s.get({ ...KEY, matchId: 3 })!;
+    s.put(at('2026-12-20T00:00:00.000Z', { matchId: 4 })); // cutoff 2026-11-20T00:00Z: 2 goes, 3 is exactly 30 days old and stays
+    expect(slots(s)).toEqual(['3:1:0:2', '4:1:0:2']);
+    const after = s.get({ ...KEY, matchId: 3 })!;
+    expect(after.receivedAt).toBe(before.receivedAt);
+    expect(Buffer.from(after.bytes).equals(Buffer.from(before.bytes))).toBe(true);
+    expect(after.report).toEqual(before.report);
+  });
+
+  it('prune(nowMs) on demand: counts what went; a second run is a no-op', () => {
+    const s = open(file, { maxAgeDays: 7, maxBytes: 0 });
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 1 }));
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 2 }));
+    s.put(at('2026-12-09T00:00:00.000Z', { matchId: 3 })); // 1 and 2 are 8 days older: gone
+    expect(slots(s)).toEqual(['3:1:0:2']);
+    expect(s.prune(Date.parse('2026-12-10T00:00:00Z'))).toEqual({ expired: 0, evicted: 0 });
+    expect(s.prune(Date.parse('2026-12-17T00:00:00Z'))).toEqual({ expired: 1, evicted: 0 });
+    expect(s.size).toBe(0);
+    expect(s.prune(Date.parse('2026-12-17T00:00:00Z'))).toEqual({ expired: 0, evicted: 0 });
+  });
+
+  it('bytes: the oldest rows go until the total is at most maxBytes; ties by slot; the newest row is kept', () => {
+    const n = BODY.length;
+    const s = open(file, { maxAgeDays: 0, maxBytes: 3 * n });
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 5 }));
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 2 })); // same time as 5: the lower slot goes first
+    s.put(at('2026-12-02T00:00:00.000Z', { matchId: 1 }));
+    expect(s.totalBytes).toBe(3 * n);
+    s.put(at('2026-12-03T00:00:00.000Z', { matchId: 9 }));
+    expect(slots(s)).toEqual(['1:1:0:2', '5:1:0:2', '9:1:0:2']);
+    s.put(at('2026-12-04T00:00:00.000Z', { matchId: 7 }));
+    expect(slots(s)).toEqual(['1:1:0:2', '7:1:0:2', '9:1:0:2']);
+    expect(s.totalBytes).toBe(3 * n);
+  });
+
+  it('bytes: a row bigger than the cap on its own is kept by its own put and goes at the next one', () => {
+    const s = open(file, { maxAgeDays: 0, maxBytes: 10 });
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 1 }));
+    expect(slots(s)).toEqual(['1:1:0:2']);
+    expect(s.prune(Date.parse('2026-12-01T00:00:00Z'), { ...KEY, matchId: 1 })).toEqual({ expired: 0, evicted: 0 });
+    s.put(at('2026-12-02T00:00:00.000Z', { matchId: 2 }));
+    expect(slots(s)).toEqual(['2:1:0:2']);
+    expect(s.prune()).toEqual({ expired: 0, evicted: 1 }); // with nothing kept, an over-cap row goes too
+    expect(s.size).toBe(0);
+  });
+
+  it('a superseding put of a held slot counts its new size once and keeps its own row', () => {
+    const whole = buildRecord();
+    const early = Buffer.from(whole.subarray(0, whole.length - 20));
+    const s = open(file, { maxAgeDays: 0, maxBytes: whole.length + early.length });
+    s.put({ ...uploadOf(early, 'partial'), receivedAt: '2026-12-01T00:00:00.000Z' });
+    s.put(at('2026-12-01T00:00:01.000Z', { matchId: 2 }, early));
+    s.put({ ...uploadOf(whole, 'complete'), receivedAt: '2026-12-01T00:00:02.000Z' }); // KEY grows: total whole + early fits
+    expect(slots(s)).toEqual(['2:1:0:2', '4242:1:0:2']);
+    expect(s.get(KEY)!.size).toBe(whole.length);
+  });
+
+  it('caps of 0 are off: nothing is pruned however old or large', () => {
+    const s = open(file, { maxAgeDays: 0, maxBytes: 0 });
+    s.put(at('2000-01-01T00:00:00.000Z', { matchId: 1 }));
+    s.put(at('2026-12-01T00:00:00.000Z', { matchId: 2 }));
+    expect(s.prune(Date.parse('2099-01-01T00:00:00Z'))).toEqual({ expired: 0, evicted: 0 });
+    expect(s.size).toBe(2);
+  });
+
+  it('within both caps nothing is touched: every row byte for byte as before', () => {
+    const s = open(file, { maxAgeDays: 30, maxBytes: 100 * BODY.length });
+    for (let i = 1; i <= 6; i++) s.put(at(`2026-12-0${i}T00:00:00.000Z`, { matchId: i }));
+    const raw = () => { const d = new Database(file, { readonly: true }); const rows = d.prepare(`SELECT * FROM ${SHADOW_STORE_TABLE} ORDER BY match_id`).all(); d.close(); return rows; };
+    const before = raw();
+    expect(s.prune(Date.parse('2026-12-07T00:00:00Z'))).toEqual({ expired: 0, evicted: 0 });
+    expect(raw()).toEqual(before);
+    expect(before.length).toBe(6);
+  });
+
+  it('refuses a negative or non-finite cap', () => {
+    expect(() => new SqliteShadowStore(':memory:', { maxAgeDays: -1 })).toThrow(/maxAgeDays/);
+    expect(() => new SqliteShadowStore(':memory:', { maxBytes: Number.NaN })).toThrow(/maxBytes/);
+  });
+
+  it('shadowRetentionFromEnv: defaults, explicit values, 0 to disable, junk keeps the default with a warning', () => {
+    expect(shadowRetentionFromEnv({})).toEqual({ retention: { maxAgeDays: 30, maxBytes: 536_870_912 }, warnings: [] });
+    expect(shadowRetentionFromEnv({ MAPI_SHADOW_MAX_AGE_DAYS: ' 7 ', MAPI_SHADOW_MAX_BYTES: '1048576' }).retention).toEqual({ maxAgeDays: 7, maxBytes: 1_048_576 });
+    expect(shadowRetentionFromEnv({ MAPI_SHADOW_MAX_AGE_DAYS: '0', MAPI_SHADOW_MAX_BYTES: '0' }).retention).toEqual({ maxAgeDays: 0, maxBytes: 0 });
+    expect(shadowRetentionFromEnv({ MAPI_SHADOW_MAX_AGE_DAYS: '0.5', MAPI_SHADOW_MAX_BYTES: '' }).retention).toEqual({ maxAgeDays: 0.5, maxBytes: 536_870_912 });
+    const bad = shadowRetentionFromEnv({ MAPI_SHADOW_MAX_AGE_DAYS: '-3', MAPI_SHADOW_MAX_BYTES: '1e9' });
+    expect(bad.retention).toEqual({ maxAgeDays: 30, maxBytes: 536_870_912 });
+    expect(bad.warnings).toHaveLength(2);
   });
 });

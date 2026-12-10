@@ -69,7 +69,10 @@ export interface ShadowReport {
     frames: number;
     schemaDigest: string;
     buildId: string | null;
+    /** The identity the comparison used: the header's match id, else the first record.match_identity's. */
     matchId: string | null;
+    /** Where `matchId` came from; null when the file names no match. */
+    identitySource: 'header' | 'match_identity' | null;
     map: string | null;
     halvesSeen: number[];
   };
@@ -142,6 +145,42 @@ export function halvesSeen(rec: Pick<MapiRecord, 'frames'>): number[] {
   return [...seen].sort((a, b) => a - b);
 }
 
+export interface RecordIdentity {
+  matchId: string;
+  /** Undefined for a header from before API 0.8 (no attempt field). */
+  attempt: number | undefined;
+  /** 1-based; 0: the map was already running when the id was named. Undefined before API 0.8. */
+  mapOrdinal: number | undefined;
+  source: 'header' | 'match_identity';
+  /** The frame's tick for source 'match_identity'; null for the header. */
+  tick: number | null;
+  /** Later record.match_identity frames that name a different identity. */
+  others: { matchId: string; attempt: number; mapOrdinal: number; tick: number | null }[];
+}
+
+/**
+ * The match a record names. The header's match_id when it is set (the id was
+ * named before the map began); otherwise the first decoded
+ * record.match_identity frame with a match_id (API 0.8: the id was named
+ * while the map was already running, e.g. mid ready-up, so the header was
+ * written empty). Null when the file names no match. Later
+ * record.match_identity frames that name anything else are listed in
+ * `others`.
+ */
+export function recordIdentity(rec: Pick<MapiRecord, 'frames' | 'header'>): RecordIdentity | null {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const frames = framesNamed(rec, 'record.match_identity')
+    .filter((f) => typeof f.value?.match_id === 'string' && f.value.match_id !== '')
+    .map((f) => ({ matchId: f.value!.match_id as string, attempt: num(f.value!.attempt), mapOrdinal: num(f.value!.map_ordinal), tick: typeof f.value!.tick === 'number' ? f.value!.tick : null }));
+  const h = rec.header;
+  let base: Omit<RecordIdentity, 'others'>;
+  if (h?.matchId) base = { matchId: h.matchId, attempt: h.attempt, mapOrdinal: h.mapOrdinal, source: 'header', tick: null };
+  else if (frames.length) base = { ...frames[0], source: 'match_identity' };
+  else return null;
+  const others = frames.filter((f) => f.matchId !== base.matchId || (base.attempt !== undefined && f.attempt !== base.attempt) || (f.mapOrdinal !== base.mapOrdinal && !!base.mapOrdinal));
+  return { ...base, others };
+}
+
 export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): ShadowReport {
   const h = rec.header;
   const matched: ShadowItem[] = [];
@@ -160,28 +199,35 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
   if (rec.undecoded > 0) warnings.push(`${rec.undecoded} frame(s) of a known row did not decode`);
   if (rec.valueBudgetHit) warnings.push('the value budget ran out: the file asks for more values than its size justifies');
 
-  // --- identity: match id and attempt
+  // --- identity: match id, attempt and map ordinal. The header's when it was
+  // written with a match id; else the first record.match_identity frame (the
+  // id named after the map started, e.g. mid ready-up), from the frame.
   const wantId = ctx.expectedRecordMatchId ?? String(ctx.matchId);
-  if (!h) {
-    missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'the record has no header' });
-  } else if (!h.matchId) {
-    missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'record.header match_id is empty (no mapi_match_id was set on the server, or the file is from before API 0.8)' });
+  const ident = recordIdentity(rec);
+  const from = ident?.source === 'match_identity' ? `record.match_identity at tick ${ident.tick}` : undefined;
+  if (!ident) {
+    if (!h) missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'the record has no header' });
+    else missingInRecord.push({ area: 'identity', key: 'match_id', pug: wantId, note: 'record.header match_id is empty and no record.match_identity names one (no mapi_match_id was set on the server, or the file is from before API 0.8)' });
   } else {
-    pair({ area: 'identity', key: 'match_id', record: h.matchId, pug: wantId }, h.matchId === wantId);
+    pair({ area: 'identity', key: 'match_id', record: ident.matchId, pug: wantId, note: from }, ident.matchId === wantId);
   }
   if (ctx.attempt !== undefined) {
-    if (h?.attempt === undefined) {
+    if (ident && ident.attempt !== undefined) {
+      pair({ area: 'identity', key: 'attempt', record: String(ident.attempt), pug: String(ctx.attempt), note: from }, ident.attempt === ctx.attempt);
+    } else if (h?.attempt === undefined) {
       missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header has no attempt field (a file from before API 0.8)' });
-    } else if (!h.matchId) {
-      missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header attempt is 0 with no match id' });
     } else {
-      pair({ area: 'identity', key: 'attempt', record: String(h.attempt), pug: String(ctx.attempt) }, h.attempt === ctx.attempt);
+      missingInRecord.push({ area: 'identity', key: 'attempt', pug: String(ctx.attempt), note: 'record.header attempt is 0 with no match id' });
     }
   }
   // The record counts maps from 1 (0: unbooked, or a map already running when the id was named); PUG's ordinal is 0-based.
-  if (h?.mapOrdinal !== undefined && h.matchId) {
-    if (h.mapOrdinal === 0) recordOnly.push({ area: 'identity', key: 'map_ordinal', record: '0', note: 'the map was already running when the match id was named: no ordinal to compare' });
-    else pair({ area: 'identity', key: 'map_ordinal', record: String(h.mapOrdinal), pug: String(ctx.mapOrdinal + 1), note: 'the record counts maps from 1, PUG from 0' }, h.mapOrdinal === ctx.mapOrdinal + 1);
+  if (ident && ident.mapOrdinal !== undefined) {
+    if (ident.mapOrdinal === 0) recordOnly.push({ area: 'identity', key: 'map_ordinal', record: '0', note: 'the map was already running when the match id was named: no ordinal to compare' });
+    else pair({ area: 'identity', key: 'map_ordinal', record: String(ident.mapOrdinal), pug: String(ctx.mapOrdinal + 1), note: from ? `${from}; the record counts maps from 1, PUG from 0` : 'the record counts maps from 1, PUG from 0' }, ident.mapOrdinal === ctx.mapOrdinal + 1);
+  }
+  // Every later naming must agree with the one compared: a file naming two matches is a finding.
+  for (const other of ident?.others ?? []) {
+    mismatched.push({ area: 'identity', key: `match_identity (tick ${other.tick})`, record: `${other.matchId}/${other.attempt}/${other.mapOrdinal}`, pug: `${ident!.matchId}/${ident!.attempt}/${ident!.mapOrdinal}`, note: `the file names another identity than its ${ident!.source === 'header' ? 'header' : 'first record.match_identity'}` });
   }
 
   // --- map: the record's header against PUG's booking and the dump's map list
@@ -293,7 +339,8 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
       frames: rec.frames.length,
       schemaDigest: rec.schemaDigest,
       buildId: build,
-      matchId: h?.matchId ?? null,
+      matchId: ident?.matchId ?? h?.matchId ?? null,
+      identitySource: ident?.source ?? null,
       map: recMap,
       halvesSeen: halves,
     },
