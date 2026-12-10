@@ -49,21 +49,26 @@ export class PendingMatches {
   }
 
   /**
-   * One box freed, so retry one match. Oldest first, and only one: a second
-   * waiting match has no server to go to and would just abort itself.
+   * One box freed, so retry one match, and only one: a second waiting match
+   * has no server to go to and would just abort itself. Ranked wins the box:
+   * the oldest waiting match that is not Unranked goes first, and only when
+   * none is waiting does the oldest Unranked one get it. Among ranked matches
+   * the order stays oldest first.
    */
   drain(): void {
-    while (this.waiting.length > 0) {
-      const matchId = this.waiting.shift()!;
-      const row = this.db.prepare('SELECT state FROM matches WHERE id = ?').get(matchId) as
-        | { state: string }
-        | undefined;
-      // Aborted or already live while it waited: drop it and try the next one.
-      if (!row || row.state !== 'configuring') continue;
-      void this.setup(matchId).catch((err) => {
-        console.error(`[pendingMatches] retry failed for match ${matchId}:`, err);
-      });
-      return;
+    const stmt = this.db.prepare('SELECT state, kind FROM matches WHERE id = ?');
+    const configuring: { id: number; kind: string }[] = [];
+    for (const id of this.waiting) {
+      const row = stmt.get(id) as { state: string; kind: string } | undefined;
+      // Aborted or already live while it waited: drop it.
+      if (row && row.state === 'configuring') configuring.push({ id, kind: row.kind });
     }
+    const pick = configuring.find((m) => m.kind !== 'unranked') ?? configuring[0];
+    this.waiting = configuring.map((m) => m.id).filter((id) => id !== pick?.id);
+    if (!pick) return;
+    const matchId = pick.id;
+    void this.setup(matchId).catch((err) => {
+      console.error(`[pendingMatches] retry failed for match ${matchId}:`, err);
+    });
   }
 }
