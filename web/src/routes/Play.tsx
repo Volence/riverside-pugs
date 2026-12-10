@@ -418,6 +418,13 @@ export function LobbyNotice(
   const [going, setGoing] = useState(false);
   const unranked = notice.mode === 'unranked';
   const missing = notice.notReady.map((p) => p.name).join(', ');
+  /** The notice has a reason of its own (a ready check, a cancel, a
+   *  removal, a duo), not only the guard's or the switch-off's line. */
+  const hasReason = notice.notReady.length > 0 || !!notice.cancelled || !!notice.removed
+    || !!notice.duoMissed || !!notice.duoNoRequeue;
+  /** An Unranked pop that could not go back because the queue was switched
+   *  off: its reason is said without "back at the front". */
+  const notBack = unranked && !!notice.unrankedClosed;
   const dismiss = async () => {
     setGoing(true);
     try {
@@ -434,19 +441,22 @@ export function LobbyNotice(
       <div class="lobby-notice">
         <div>
           {/* A duo partner left out after an aborted match carries no ready
-              check at all (notReady empty, not cancelled). */}
+              check at all (notReady empty, not cancelled). A notice that is
+              only the ranked guard's or only the Unranked switch-off's has
+              no reason of its own and takes its heading from that. */}
           <h3>{notice.unrankedGuard ? 'Out of the Unranked queue'
+            : notice.unrankedClosed && !hasReason ? 'Unranked queue closed'
             : notice.duoNoRequeue ? (unranked ? 'Not requeued for Unranked' : 'Not requeued')
             : notice.removed || notice.cancelled ? (unranked ? 'Unranked pop cancelled' : 'Pop cancelled')
             : notice.duoMissed && notice.notReady.length === 0 ? (unranked ? 'Out of the Unranked queue' : 'Out of the queue')
             : unranked ? 'Unranked ready check failed'
             : 'Ready check failed'}</h3>
           {/* The ranked guard's notice is its own message, not a failed ready
-              check. The matchmaker keeps one notice per player, so today it
-              replaces any ready check failure; should one ever carry both,
-              the failure is still said below it. */}
+              check. The matchmaker adds it to a notice the player already
+              holds (a failed ready check, a staff cancel, a removal), and
+              that notice's reason is still said below it. */}
           {notice.unrankedGuard && <p>{unrankedGuardText(notice.unrankedGuard.rankedCount)}</p>}
-          {(!notice.unrankedGuard || notice.notReady.length > 0) && <p>
+          {(hasReason || (!notice.unrankedGuard && !notice.unrankedClosed)) && <p>
             {notice.duoNoRequeue ? (
               <>Your duo partner did not choose to queue again, so neither of you was requeued.
                 Join again when you are both ready.</>
@@ -457,18 +467,23 @@ export function LobbyNotice(
               <>Your duo partner {notice.duoMissed.name} did not go back in the queue, so you were taken out too.
                 Join again when you are both ready.</>
             ) : notice.cancelled ? (
-              <>Staff cancelled the pop. Nobody was penalised, and you went back to the front of the queue.</>
+              notBack ? <>Staff cancelled the pop. Nobody was penalised.</>
+                : <>Staff cancelled the pop. Nobody was penalised, and you went back to the front of the queue.</>
             ) : notice.removed ? (
               <>The pop was cancelled because {notice.removed.name} was removed from it by an admin.
-                You went back to the front of the queue.</>
+                {notBack ? null : <> You went back to the front of the queue.</>}</>
             ) : notice.youWereReady ? (
-              <>You readied up. The pop was cancelled because {missing || 'someone'} did not,
-                and you went back to the front of the queue.</>
+              notBack ? <>You readied up. The pop was cancelled because {missing || 'someone'} did not.</>
+                : <>You readied up. The pop was cancelled because {missing || 'someone'} did not,
+                  and you went back to the front of the queue.</>
             ) : (
               <>You did not ready up in time, so the pop was cancelled for everyone.
                 That is a queue timeout; it gets longer each time within the penalty window.</>
             )}
           </p>}
+          {notice.unrankedClosed && <p>{unranked && hasReason
+            ? 'The Unranked queue was switched off, so you are no longer in it.'
+            : 'The Unranked queue was switched off, so you were taken out of it.'}</p>}
         </div>
         <button type="button" class="btn btn--ghost" onClick={dismiss} disabled={going}>
           Dismiss

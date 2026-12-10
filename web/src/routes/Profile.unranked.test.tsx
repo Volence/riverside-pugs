@@ -36,7 +36,9 @@ const profile = (u?: unknown) => ({
   ...(u ? { unranked: u } : {}),
 });
 
-const COPY = 'Unranked queue games and Saferoom Nights. Never part of your rating or the leaderboard.';
+/** Names no queue: the section shows for Saferoom games before the Unranked
+ *  queue is ever switched on. */
+const COPY = 'Games that do not change your rating, such as Saferoom Nights.';
 
 beforeEach(() => {
   for (const fn of [...Object.values(mockApi), ...Object.values(mockCommunity)]) fn.mockReset();

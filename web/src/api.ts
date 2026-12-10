@@ -177,10 +177,12 @@ export interface StateSnapshot {
    *  again after a match and the partner did not, so neither went back. */
   /** `mode` is 'unranked' when the notice is about the Unranked queue or an
    *  Unranked pop, absent for ranked. `unrankedGuard` is set when the ranked
-   *  guard took the viewer out of Unranked, ranked being at `rankedCount`. */
+   *  guard took the viewer out of Unranked, ranked being at `rankedCount`.
+   *  `unrankedClosed` is set when the Unranked switch was turned off and
+   *  took the viewer out of that queue, or kept them from going back in. */
   lobbyNotice?: {
     notReady: NamedPlayer[]; youWereReady: boolean; removed?: NamedPlayer; cancelled?: true; duoMissed?: NamedPlayer;
-    duoNoRequeue?: NamedPlayer; mode?: 'unranked'; unrankedGuard?: { rankedCount: number };
+    duoNoRequeue?: NamedPlayer; mode?: 'unranked'; unrankedGuard?: { rankedCount: number }; unrankedClosed?: true;
   } | null;
   /** The viewer's duo and invites; null while the duo queue is off.
    *  Optional: an older server sends none. */

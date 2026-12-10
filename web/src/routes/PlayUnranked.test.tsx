@@ -171,6 +171,56 @@ describe('the Unranked queue on the Play page', () => {
     expect(document.body.textContent).not.toMatch(/front of the queue/i);
   });
 
+  it('a guard notice merged into a staff cancel or a removal keeps that notice\'s text', () => {
+    const body = (notice: Parameters<typeof LobbyNotice>[0]['notice']) => {
+      const { container, unmount } = render(<LobbyNotice notice={notice} refresh={() => {}} />);
+      const t = container.textContent ?? '';
+      unmount();
+      return t;
+    };
+    const guard = { unrankedGuard: { rankedCount: 6 }, mode: 'unranked' as const };
+    const cancelled = body({ notReady: [], youWereReady: true, cancelled: true, ...guard });
+    expect(cancelled).toContain('Staff cancelled the pop. Nobody was penalised, and you went back to the front of the queue.');
+    expect(cancelled).toContain('Ranked is at 6/8 and about to pop');
+    const removed = body({ notReady: [], youWereReady: true, removed: pl(4), ...guard });
+    expect(removed).toContain('The pop was cancelled because player4 was removed from it by an admin.');
+    expect(removed).toContain('Ranked is at 6/8 and about to pop');
+    const duo = body({ notReady: [], youWereReady: true, duoMissed: pl(4), ...guard });
+    expect(duo).toContain('Your duo partner player4 did not go back in the queue');
+    expect(duo).toContain('Ranked is at 6/8 and about to pop');
+  });
+
+  it('the Unranked queue closed notice says so and never says back at the front', () => {
+    const view = (notice: Parameters<typeof LobbyNotice>[0]['notice']) => {
+      const { container, unmount } = render(<LobbyNotice notice={notice} refresh={() => {}} />);
+      const t = { heading: container.querySelector('h3')?.textContent, body: container.textContent ?? '' };
+      unmount();
+      return t;
+    };
+    const closed = { unrankedClosed: true as const };
+    const purged = view({ notReady: [], youWereReady: true, mode: 'unranked', ...closed });
+    expect(purged.heading).toBe('Unranked queue closed');
+    expect(purged.body).toContain('The Unranked queue was switched off, so you were taken out of it.');
+    // An Unranked pop that could not go back: its own reason, without "back at the front".
+    const cancelled = view({ notReady: [], youWereReady: true, cancelled: true, mode: 'unranked', ...closed });
+    expect(cancelled.heading).toBe('Unranked pop cancelled');
+    expect(cancelled.body).toContain('Staff cancelled the pop. Nobody was penalised.');
+    expect(cancelled.body).toContain('The Unranked queue was switched off, so you are no longer in it.');
+    expect(cancelled.body).not.toMatch(/front of the queue/);
+    const failed = view({ notReady: [pl(3)], youWereReady: true, mode: 'unranked', ...closed });
+    expect(failed.heading).toBe('Unranked ready check failed');
+    expect(failed.body).toContain('You readied up. The pop was cancelled because player3 did not.');
+    expect(failed.body).not.toMatch(/front of the queue/);
+    const removed = view({ notReady: [], youWereReady: true, removed: pl(4), mode: 'unranked', ...closed });
+    expect(removed.body).toContain('The pop was cancelled because player4 was removed from it by an admin.');
+    expect(removed.body).not.toMatch(/front of the queue/);
+    // A ranked notice keeps its own queue: back at the front of ranked, out of Unranked.
+    const ranked = view({ notReady: [pl(3)], youWereReady: true, ...closed });
+    expect(ranked.heading).toBe('Ready check failed');
+    expect(ranked.body).toContain('and you went back to the front of the queue.');
+    expect(ranked.body).toContain('The Unranked queue was switched off, so you were taken out of it.');
+  });
+
   it('a notice carrying both a failed ready check and the guard shows both', () => {
     render(<LobbyNotice notice={{ notReady: [pl(3)], youWereReady: true, unrankedGuard: { rankedCount: 7 } }} refresh={() => {}} />);
     const body = document.body.textContent ?? '';

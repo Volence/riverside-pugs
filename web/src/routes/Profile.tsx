@@ -600,7 +600,8 @@ function UnrankedSection({ unranked }: { unranked: UnrankedProfile | undefined }
   return (
     <Panel class="panel--table prof__matches prof__unranked">
       <h3>Unranked</h3>
-      <p class="muted">Unranked queue games and Saferoom Nights. Never part of your rating or the leaderboard.</p>
+      {/* Names no queue: Saferoom games show here before the Unranked queue is switched on. */}
+      <p class="muted">Games that do not change your rating, such as Saferoom Nights.</p>
       <dl class="prof__totals-list">
         <div><dt>Games</dt><dd class="num">{totals.games}</dd></div>
         <div><dt>Won</dt><dd class="num">{totals.wins}</dd></div>
