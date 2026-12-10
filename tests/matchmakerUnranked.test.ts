@@ -472,3 +472,88 @@ describe('the two queues together', () => {
     expect(queued('unranked')).toEqual([C]);
   });
 });
+
+describe('switching the Unranked queue off', () => {
+  const off = () => setSetting(db, 'unranked_queue_enabled', '0');
+  const CLOSED = { notReady: [], youWereReady: true, mode: 'unranked', unrankedClosed: true };
+
+  it('each player taken out of the Unranked queue by the switch-off gets the closed notice', () => {
+    const C = IDS[2];
+    mm.join(C, 'unranked'); mm.join(A, 'unranked');
+    off();
+    mm.join(B);                                              // any change
+    expect(mm.publicQueue('unranked').count).toBe(0);
+    expect(mm.stateFor(C).lobbyNotice).toEqual(CLOSED);
+    expect(mm.stateFor(A).lobbyNotice).toEqual(CLOSED);
+    expect(mm.stateFor(B).lobbyNotice).toBeNull();           // never in Unranked
+  });
+
+  it('while the switch is off the ranked guard says nothing: no guard notice, no guarded event', () => {
+    const guarded: unknown[] = [];
+    mm.on({ unrankedGuarded: (r, n) => guarded.push([r, n]) });
+    mm.join(A, 'unranked', 'discord'); mm.join(A);
+    fill('ranked', IDS.slice(3, 7));                         // ranked 5, under the guard of 6
+    expect(mm.isQueued(A, 'unranked')).toBe(true);
+    off();
+    mm.join(IDS[7]);                                         // ranked 6: the guard would fire
+    expect(mm.isQueued(A, 'unranked')).toBe(false);
+    expect(guarded).toEqual([]);
+    expect(mm.stateFor(A).lobbyNotice?.unrankedGuard).toBeUndefined();
+    expect(mm.stateFor(A).lobbyNotice).toEqual(CLOSED);
+  });
+
+  it('the closed line joins a notice the player already holds and keeps its queue', () => {
+    const X = IDS[15];
+    setSetting(db, 'unranked_ranked_guard', '8');
+    mm.join(X, 'unranked');
+    fill('ranked', IDS.slice(0, 7));
+    mm.join(X);                                              // ranked pops with X (in both)
+    const lob = mm.lobbies('ranked')[0];
+    for (const p of lob.snapshot.players) if (p !== IDS[6]) mm.ready(p);
+    sched.fireAll();                                         // X back at the front of ranked, back in unranked
+    expect(mm.isQueued(X, 'unranked')).toBe(true);
+    off();
+    mm.leave(IDS[0]);                                        // any change (ranked 6, nothing pops)
+    const n = mm.stateFor(X).lobbyNotice;
+    expect(n).toMatchObject({ youWereReady: true, notReady: [{ steamid: IDS[6] }], unrankedClosed: true });
+    expect(n?.mode).toBeUndefined();                         // still the ranked ready check's notice
+  });
+
+  it('a failed ranked pop that took a player out of Unranked tells them it closed when the switch went off meanwhile', () => {
+    const X = IDS[15];
+    setSetting(db, 'unranked_ranked_guard', '8');
+    mm.join(X, 'unranked');
+    fill('ranked', IDS.slice(0, 7));
+    mm.join(X);                                              // ranked pops with X (in both)
+    off();
+    const lob = mm.lobbies('ranked')[0];
+    for (const p of lob.snapshot.players) if (p !== IDS[6]) mm.ready(p);
+    sched.fireAll();
+    expect(queued('ranked')).toEqual([...IDS.slice(0, 6), X]);
+    expect(mm.isQueued(X, 'unranked')).toBe(false);
+    const n = mm.stateFor(X).lobbyNotice;
+    expect(n).toMatchObject({ youWereReady: true, notReady: [{ steamid: IDS[6] }], unrankedClosed: true });
+    expect(n?.mode).toBeUndefined();
+    expect(mm.stateFor(IDS[0]).lobbyNotice?.unrankedClosed).toBeUndefined(); // never in Unranked
+  });
+
+  it('an Unranked pop cancelled while the switch is off puts nobody back and its notice says the queue is closed', () => {
+    fill('unranked', IDS.slice(0, 8));
+    const [lob] = mm.lobbies('unranked');
+    off();
+    expect(mm.cancelLobby(lob.id)).toMatchObject({ ok: true, mode: 'unranked', requeued: [] });
+    expect(mm.publicQueue('unranked').count).toBe(0);
+    expect(mm.stateFor(IDS[0]).lobbyNotice).toEqual({ ...CLOSED, cancelled: true });
+  });
+
+  it('a failed Unranked ready check while the switch is off: the ready are told the queue is closed', () => {
+    fill('unranked', IDS.slice(0, 8));
+    off();
+    for (const p of IDS.slice(0, 7)) mm.ready(p);           // IDS[7] misses it
+    sched.fireAll();
+    expect(mm.publicQueue('unranked').count).toBe(0);
+    expect(mm.stateFor(IDS[0]).lobbyNotice).toMatchObject({ youWereReady: true, mode: 'unranked', unrankedClosed: true });
+    // Not put back, so not told the queue is closed either: their notice is the timeout.
+    expect(mm.stateFor(IDS[7]).lobbyNotice?.unrankedClosed).toBeUndefined();
+  });
+});

@@ -88,26 +88,50 @@ export function currentSeasonId(db: DB): number {
   return row.id;
 }
 
-export function ensureRating(db: DB, steamid: string, seasonId?: number): RatingRow {
-  const season = seasonId ?? currentSeasonId(db);
+/** The player's rating row this season, and whether it is stored: a player
+ *  with none gets the row ensureRating would write, a returning player's
+ *  soft-reset start (season_seeds), else openskill's defaults: mu=25,
+ *  sigma=25/3. Writes nothing. */
+function ratingOrStart(db: DB, steamid: string, season: number): { row: RatingRow; stored: boolean } {
   const existing = db
     .prepare('SELECT * FROM player_ratings WHERE player_id = ? AND season_id = ?')
     .get(steamid, season) as RatingRow | undefined;
-  if (existing) return existing;
-  // A returning player's soft-reset start (season_seeds), else openskill's
-  // defaults: mu=25, sigma=25/3.
+  if (existing) return { row: existing, stored: true };
   const r = (db.prepare('SELECT mu, sigma FROM season_seeds WHERE season_id = ? AND player_id = ?')
     .get(season, steamid) as { mu: number; sigma: number } | undefined) ?? rating();
+  return { row: { player_id: steamid, season_id: season, mu: r.mu, sigma: r.sigma, wins: 0, losses: 0 }, stored: false };
+}
+
+export function ensureRating(db: DB, steamid: string, seasonId?: number): RatingRow {
+  const season = seasonId ?? currentSeasonId(db);
+  const { row, stored } = ratingOrStart(db, steamid, season);
+  if (stored) return row;
   db.prepare(
     'INSERT INTO player_ratings (player_id, season_id, mu, sigma) VALUES (?, ?, ?, ?)',
-  ).run(steamid, season, r.mu, r.sigma);
-  return { player_id: steamid, season_id: season, mu: r.mu, sigma: r.sigma, wins: 0, losses: 0 };
+  ).run(steamid, season, row.mu, row.sigma);
+  return row;
 }
 
 export function getRatings(db: DB, steamids: string[]): Map<string, RatingRow> {
   const out = new Map<string, RatingRow>();
   for (const id of steamids) out.set(id, ensureRating(db, id));
   return out;
+}
+
+/** getRatings without the writes, for a pop that must leave no rating row
+ *  (an Unranked one: a row counts toward this season's rated players, which
+ *  the ranked duo bonus reads). Each player's rating is the one getRatings
+ *  would give; `unstored` holds those with no row yet. */
+export function peekRatings(db: DB, steamids: string[]): { ratings: Map<string, RatingRow>; unstored: Map<string, RatingRow> } {
+  const season = currentSeasonId(db);
+  const ratings = new Map<string, RatingRow>();
+  const unstored = new Map<string, RatingRow>();
+  for (const id of steamids) {
+    const { row, stored } = ratingOrStart(db, id, season);
+    ratings.set(id, row);
+    if (!stored) unstored.set(id, row);
+  }
+  return { ratings, unstored };
 }
 
 /** How recently a Discord account must have left another Steam account for

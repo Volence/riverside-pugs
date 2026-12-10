@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDb, rebuildWithCheck, MATCH_KIND_CHECK, MATCH_KIND_CHECK_V1, type DB } from '../src/db.js';
 import { upsertPlayer } from '../src/players.js';
 import { getSetting, setSetting } from '../src/settings.js';
-import { validateSetting } from '../src/settingsSchema.js';
+import { settingDef, validateSetting } from '../src/settingsSchema.js';
 
 const P = '76561199000000001';
 
@@ -69,5 +69,18 @@ describe('unranked schema', () => {
     expect(validateSetting('discord_unranked_channel_id', 'abc')).toMatchObject({ ok: false });
     expect(validateSetting('discord_unranked_role_id', '123456789012345678')).toEqual({ ok: true, value: '123456789012345678' });
     expect(validateSetting('unranked_ranked_guard', 9)).toMatchObject({ ok: false });
+  });
+
+  it('the Unranked ladder help says the lengths are used in order and a later offense never shortens a running one', () => {
+    const help = (key: string) => settingDef(key)?.help ?? '';
+    expect(help('unranked_penalty_minutes')).toContain('used in order');
+    expect(help('unranked_penalty_minutes')).toContain('A later offense never shortens a timeout already running');
+    expect(help('unranked_noshow_penalty_minutes')).toContain('used in order');
+    expect(help('unranked_noshow_penalty_minutes')).toContain('A later no-show never shortens a timeout already running');
+    expect(help('unranked_abandon_ban_minutes')).toContain('used in order');
+    expect(help('unranked_abandon_ban_minutes')).toContain('A later abandon never shortens a ban already running');
+    for (const key of ['unranked_penalty_minutes', 'unranked_noshow_penalty_minutes', 'unranked_abandon_ban_minutes']) {
+      expect(help(key)).not.toMatch(/\u2014|\u2013/);
+    }
   });
 });

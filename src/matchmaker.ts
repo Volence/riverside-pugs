@@ -8,7 +8,7 @@ import { balanceTeams, type RatedPlayer } from './balance.js';
 import { averageSiDamage, chooseTeams, isHoldout, logBalance, statBalanceConfig, statLines, type StatBalanceDecision, type StatLine } from './statBalance.js';
 import { balanceMu } from './newcomerPrior.js';
 import { duoBonusMu } from './duoBonus.js';
-import { getRatings, getPlayer, currentSeasonId } from './players.js';
+import { getRatings, peekRatings, getPlayer, currentSeasonId } from './players.js';
 import { getSetting, getJsonSetting } from './settings.js';
 import { getServer } from './serverPool.js';
 import { campaignRegistry, downloadMarks } from './campaignRegistry.js';
@@ -112,6 +112,49 @@ interface SavedState {
   };
 }
 
+type SavedUnranked = NonNullable<SavedState['unranked']>;
+
+const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A saved lobby Lobby.restore can take without throwing: an open phase and
+ *  every field the right shape. */
+function isSavedLobby(v: unknown): v is SavedLobby {
+  if (!isRecord(v)) return false;
+  return typeof v.id === 'string' && isStringList(v.players) && isStringList(v.ready) && isStringList(v.mapPool)
+    && (v.phase === 'ready_check' || v.phase === 'map_vote')
+    && typeof v.deadline === 'number' && Number.isFinite(v.deadline)
+    && Array.isArray(v.votes) && v.votes.every((e) => isStringList(e) && e.length === 2)
+    && (v.alsoQueued === undefined || isStringList(v.alsoQueued));
+}
+
+/**
+ * The saved Unranked state as restore() may trust it. Only this build writes
+ * the key, but a bad row must never cost the ranked restore around it: any
+ * part that is not the shape changed() writes is dropped (a lobby that is not
+ * whole, a queue entry that is not an id), so garbage restores as an empty
+ * Unranked queue. The top level (ranked) is read as before.
+ */
+function savedUnranked(raw: unknown): SavedUnranked {
+  const u = isRecord(raw) ? raw : {};
+  const queueJoinedAt: Record<string, number> = {};
+  if (isRecord(u.queueJoinedAt)) {
+    for (const [id, t] of Object.entries(u.queueJoinedAt)) if (typeof t === 'number' && Number.isFinite(t)) queueJoinedAt[id] = t;
+  }
+  const sources: Record<string, JoinSource> = {};
+  if (isRecord(u.sources)) {
+    for (const [id, src] of Object.entries(u.sources)) if (src === 'site' || src === 'discord') sources[id] = src;
+  }
+  return {
+    queue: Array.isArray(u.queue) ? u.queue.filter((x): x is string => typeof x === 'string') : [],
+    queueJoinedAt,
+    queueRequeued: Array.isArray(u.queueRequeued) ? u.queueRequeued.filter((x): x is string => typeof x === 'string') : [],
+    holdSince: typeof u.holdSince === 'number' && Number.isFinite(u.holdSince) ? u.holdSince : null,
+    sources,
+    lobbies: Array.isArray(u.lobbies) ? u.lobbies.filter(isSavedLobby) : [],
+  };
+}
+
 export interface DuoView {
   partner: NamedPlayer | null;
   incoming: { id: number; from: NamedPlayer }[];
@@ -200,6 +243,10 @@ export interface StateSnapshot {
     /** Set when the ranked guard took the viewer out of Unranked: ranked
      *  reached `rankedCount` while they were in both (mode is 'unranked'). */
     unrankedGuard?: { rankedCount: number };
+    /** Set when the Unranked switch was turned off and took the viewer out
+     *  of the Unranked queue, or kept a failed Unranked pop from putting
+     *  them back in it. Added to a notice they already held. */
+    unrankedClosed?: true;
   } | null;
   /**
    * The match the viewer was on, if it was aborted and they have not
@@ -237,6 +284,9 @@ let instanceSeq = 0;
 type Notice = {
   notReady: string[]; youWereReady: boolean; removed?: string; cancelled?: true; duoMissed?: string; duoNoRequeue?: string;
   mode?: 'unranked'; unrankedGuard?: { rankedCount: number };
+  /** The Unranked switch is off and took the player out of the Unranked
+   *  queue, or kept a failed Unranked pop from putting them back in it. */
+  unrankedClosed?: true;
 };
 
 export class Matchmaker {
@@ -361,11 +411,14 @@ export class Matchmaker {
     } catch {
       return;
     }
-    const u = state.unranked;
+    const u = savedUnranked(state.unranked);
     // Every lobby of both queues first, so neither queue takes back a lobby member.
-    const saved: [QueueMode, SavedLobby[]][] = [['ranked', state.lobbies ?? []], ['unranked', u?.lobbies ?? []]];
+    const saved: [QueueMode, SavedLobby[]][] = [['ranked', state.lobbies ?? []], ['unranked', u.lobbies]];
     for (const [mode, lobbies] of saved) {
       for (const p of lobbies) {
+        // Nobody is in two pops: an Unranked lobby that names a player (or
+        // reuses an id) a lobby already restored has is dropped.
+        if (mode === 'unranked' && (this.lobbyMap.has(p.id) || p.players.some((pl) => this.playerLobby.has(pl)))) continue;
         const lobby = Lobby.restore(p, this.lobbyOpts(), this.lobbyEvents(p.id), this.deps.scheduler ?? realScheduler);
         this.lobbyMap.set(p.id, lobby);
         this.lobbyMode.set(p.id, mode);
@@ -383,26 +436,24 @@ export class Matchmaker {
     for (const id of state.queue ?? []) {
       if (!this.playerLobby.has(id)) this.queues.ranked.join(id, state.queueJoinedAt?.[id], state.queueRequeued?.includes(id) ?? false);
     }
-    for (const id of u?.queue ?? []) {
-      if (!this.playerLobby.has(id)) this.queues.unranked.join(id, u?.queueJoinedAt?.[id], u?.queueRequeued?.includes(id) ?? false);
+    for (const id of u.queue) {
+      if (!this.playerLobby.has(id)) this.queues.unranked.join(id, u.queueJoinedAt[id], u.queueRequeued.includes(id));
     }
     // Anyone no longer in Unranked in any way is pruned at the next change.
-    for (const [id, source] of Object.entries(u?.sources ?? {})) {
-      if (source === 'site' || source === 'discord') this.sources.set(id, source);
-    }
+    for (const [id, source] of Object.entries(u.sources)) this.sources.set(id, source);
     for (const id of state.sideOptIn ?? []) {
       if (this.queues.ranked.has(id) || this.playerLobby.has(id)) this.sideOptIn.add(id);
     }
     // A held queue restores held, its clock where it was (downtime counts),
     // and the re-check timer picks it up from here.
     this.holdSince.ranked = typeof state.holdSince === 'number' ? state.holdSince : null;
-    this.holdSince.unranked = typeof u?.holdSince === 'number' ? u.holdSince : null;
+    this.holdSince.unranked = u.holdSince;
     this.trackHold('ranked');
     this.trackHold('unranked');
-    const queued = (state.queue?.length ?? 0) + (u?.queue?.length ?? 0);
-    const lobbies = (state.lobbies?.length ?? 0) + (u?.lobbies?.length ?? 0);
+    const queued = (state.queue?.length ?? 0) + u.queue.length;
+    const lobbies = (state.lobbies?.length ?? 0) + u.lobbies.length;
     if (queued || lobbies) {
-      console.log(`[matchmaker] restored ${queued} queued and ${lobbies} lobbies (unranked: ${u?.queue?.length ?? 0} queued, ${u?.lobbies?.length ?? 0} lobbies)`);
+      console.log(`[matchmaker] restored ${queued} queued and ${lobbies} lobbies (unranked: ${u.queue.length} queued, ${u.lobbies.length} lobbies)`);
     }
     this.changed();
   }
@@ -942,10 +993,15 @@ export class Matchmaker {
     const also = this.alsoQueued.get(lobbyId) ?? new Set<string>();
     this.alsoQueued.delete(lobbyId);
     const allowed = mode === 'unranked' ? ids.filter((id) => this.unrankedBlock(id) === null) : ids;
+    // Not back in a queue that is off: their notice says so, not "back at the front".
+    if (mode === 'unranked' && !unrankedQueueEnabled(this.db)) this.tellClosed(ids);
     const kept = this.keepPairs(allowed, mode);
     this.queues[mode].requeueFront(kept);
     if (also.size === 0) return kept;
     const other: QueueMode = mode === 'ranked' ? 'unranked' : 'ranked';
+    // Taken out of Unranked by a ranked pop while the switch went off: told
+    // the queue closed, as the purge tells those still waiting in it.
+    if (other === 'unranked' && !unrankedQueueEnabled(this.db)) this.tellClosed(ids.filter((id) => also.has(id)));
     const back = ids.filter((id) => {
       if (!also.has(id)) return false;
       if (other === 'unranked') {
@@ -1083,17 +1139,33 @@ export class Matchmaker {
    * Bring both queues to rest after any change: pop whatever can pop, ranked
    * first (ranked wins every conflict: a player its pop takes is no longer
    * there for Unranked), then the ranked guard. While the Unranked switch is
-   * off its queue is emptied here, on the next change after the switch flips;
-   * a pop already running finishes. Every path that used to call
-   * maybeStartLobby() calls this, the held-pop re-check timer included.
+   * off its queue is emptied here instead, on the next change after the
+   * switch flips (nothing runs this on the settings change itself), each
+   * player told so; the guard says nothing about a queue that is off. A pop
+   * already running finishes. Every path that used to call maybeStartLobby()
+   * calls this, the held-pop re-check timer included.
    */
   private settle(): void {
     this.maybeStartLobby('ranked');
-    this.applyRankedGuard();
-    if (!unrankedQueueEnabled(this.db)) {
-      for (const id of this.queues.unranked.list()) this.queues.unranked.leave(id);
+    if (unrankedQueueEnabled(this.db)) {
+      this.applyRankedGuard();
+      this.maybeStartLobby('unranked');
+    } else {
+      const closed = this.queues.unranked.list();
+      for (const id of closed) this.queues.unranked.leave(id);
+      this.tellClosed(closed);
     }
-    this.maybeStartLobby('unranked');
+  }
+
+  /** The closed notice for each player the Unranked switch took out of its
+   *  queue, or kept a failed Unranked pop from putting back. Added to a
+   *  notice the player already holds, which keeps its own queue (a ranked
+   *  ready check failure stays ranked); a fresh one is about Unranked. */
+  private tellClosed(ids: string[]): void {
+    for (const id of ids) {
+      const base: Notice = this.notices.get(id) ?? { notReady: [], youWereReady: true, ...this.noticeMode('unranked') };
+      this.notices.set(id, { ...base, unrankedClosed: true });
+    }
   }
 
   private maybeStartLobby(mode: QueueMode): void {
@@ -1232,7 +1304,11 @@ export class Matchmaker {
         console.error(`[matchmaker] mirror roll failed for ${id}, playing the vote winner:`, err);
       }
       for (const p of result.players) this.sideOptIn.delete(p);
-      const ratings = getRatings(this.db, result.players);
+      // Ranked writes each player's rating row (getRatings); Unranked reads
+      // the same ratings and writes none, since a row counts toward the
+      // season's rated players that the ranked duo bonus reads.
+      const peek = ranked ? null : peekRatings(this.db, result.players);
+      const ratings = peek ? peek.ratings : getRatings(this.db, result.players);
       // A first-time player is balanced as weaker than their starting rating
       // when newcomer_balance_offset is set (see newcomerPrior.ts); the stored
       // rating is never changed.
@@ -1242,7 +1318,7 @@ export class Matchmaker {
       const groups = pairsAmong(result.players, (p) => this.partner(p));
       const bonus = new Map<string, { partner: string; mu: number }>();
       for (const [x, y] of groups) {
-        const b = duoBonusMu(this.db, x, y);
+        const b = peek ? duoBonusMu(this.db, x, y, peek) : duoBonusMu(this.db, x, y);
         bonus.set(x, { partner: y, mu: b });
         bonus.set(y, { partner: x, mu: b });
       }
@@ -1449,6 +1525,7 @@ export class Matchmaker {
           ...(n.duoNoRequeue ? { duoNoRequeue: named(n.duoNoRequeue) } : {}),
           ...(n.mode ? { mode: n.mode } : {}),
           ...(n.unrankedGuard ? { unrankedGuard: { ...n.unrankedGuard } } : {}),
+          ...(n.unrankedClosed ? { unrankedClosed: true as const } : {}),
         };
       })(),
       abortNotice: abortNoticeFor(this.db, steamid),

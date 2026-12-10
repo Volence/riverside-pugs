@@ -194,6 +194,42 @@ describe('matchmaker persistence, both queues', () => {
     expect(b.mm.publicQueue('unranked').count).toBe(0);
   });
 
+  it('a malformed saved Unranked state restores as an empty Unranked queue and the ranked restore intact', () => {
+    unrankedOn();
+    const a = make();
+    for (const id of IDS.slice(0, 9)) a.mm.join(id);         // a ranked pop and one queued
+    a.mm.ready(IDS[0]);
+    const lobbyId = a.mm.lobbies('ranked')[0].id;
+    const good = lastSaved();
+    const rankedLobby = good.lobbies[0];
+    const garbage: unknown[] = [
+      5, 'x', [], null,
+      { queue: 5 },
+      { queue: 'abc', queueRequeued: 3, queueJoinedAt: 'q', sources: 'x', holdSince: 'soon' },
+      { queue: [7, null, { id: 1 }] },
+      { lobbies: 'x' },
+      { lobbies: [null, 4, 'y'] },
+      { lobbies: [{ id: 'z', players: 7 }] },
+      { lobbies: [{ ...rankedLobby, id: 'u1', ready: 3 }] },
+      // An Unranked lobby naming a player already in a ranked pop.
+      { lobbies: [{ ...rankedLobby, id: 'u2', players: [IDS[0], ...MORE.slice(0, 7)], ready: [] }] },
+    ];
+    for (const u of garbage) {
+      db.prepare('UPDATE matchmaker_state SET json = ? WHERE id = 1').run(JSON.stringify({ ...good, unranked: u }));
+      const sched = new FakeScheduler();
+      const b = make(sched);
+      expect(() => b.mm.restore(), JSON.stringify(u)).not.toThrow();
+      expect(b.mm.lobbies().map((l) => [l.id, l.mode]), JSON.stringify(u)).toEqual([[lobbyId, 'ranked']]);
+      expect(b.mm.lobbies('ranked')[0].snapshot.ready, JSON.stringify(u)).toEqual([IDS[0]]);
+      expect(b.mm.publicQueue().players.map((p) => p.steamid), JSON.stringify(u)).toEqual([IDS[8]]);
+      expect(b.mm.publicQueue('unranked').count, JSON.stringify(u)).toBe(0);
+      // Only the ranked lobby's timer: nothing half-restored left one running.
+      expect(sched.timers.size, JSON.stringify(u)).toBe(1);
+      // Put the good state back for the next case (b saved its own).
+      db.prepare('UPDATE matchmaker_state SET json = ? WHERE id = 1').run(JSON.stringify(good));
+    }
+  });
+
   it('the saved top level holds ranked only, for a rollback', () => {
     unrankedOn();
     const a = make();

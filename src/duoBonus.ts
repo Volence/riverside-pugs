@@ -1,5 +1,5 @@
 import type { DB } from './db.js';
-import { currentSeasonId, ensureRating } from './players.js';
+import { currentSeasonId, ensureRating, type RatingRow } from './players.js';
 import { settingNumber } from './settings.js';
 
 /**
@@ -10,13 +10,27 @@ import { settingNumber } from './settings.js';
  * display SR: SR is hidden through placement and the soft reset keeps the
  * order, so mu ranks a pair properly from Season 1's first day.
  */
-export function duoBonusMu(db: DB, a: string, b: string): number {
+export function duoBonusMu(
+  db: DB, a: string, b: string,
+  peek?: { ratings: Map<string, RatingRow>; unstored: Map<string, RatingRow> },
+): number {
   const season = currentSeasonId(db);
-  const avg = (ensureRating(db, a, season).mu + ensureRating(db, b, season).mu) / 2;
+  // Read only when given `peek` (an Unranked pop, src/players.ts
+  // peekRatings): the pair's ratings come from it, and the pop's players with
+  // no row yet count as if they had one, as a ranked pop's getRatings would
+  // have written them by now, so the percentile is the one ranked would read.
+  const mu = (id: string) => (peek ? peek.ratings.get(id)! : ensureRating(db, id, season)).mu;
+  const avg = (mu(a) + mu(b)) / 2;
   const row = db.prepare(
     'SELECT COUNT(*) AS n, SUM(CASE WHEN mu < ? THEN 1 ELSE 0 END) AS below FROM player_ratings WHERE season_id = ?',
   ).get(avg, season) as { n: number; below: number | null };
-  const pct = row.n > 0 ? (row.below ?? 0) / row.n : 0.5;
+  let n = row.n;
+  let below = row.below ?? 0;
+  for (const r of peek?.unstored.values() ?? []) {
+    n += 1;
+    if (r.mu < avg) below += 1;
+  }
+  const pct = n > 0 ? below / n : 0.5;
   const min = settingNumber(db, 'duo_bonus_min_sr', 50, { min: 0, max: 1000, integer: true });
   const max = Math.max(min, settingNumber(db, 'duo_bonus_max_sr', 200, { min: 0, max: 1000, integer: true }));
   return (min + (max - min) * pct) / 100;
