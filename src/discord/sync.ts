@@ -63,6 +63,12 @@ export interface DiscordSyncDeps {
    *  cards in its own channel), its alert and its panel. Absent is ranked.
    *  The Unranked queue runs a second instance in its own channel. */
   mode?: QueueMode;
+  /** Ranked only: the channel the running Unranked sync posts in, or
+   *  null/absent when none runs. Its cards are the Unranked sync's, so the
+   *  ranked sync leaves every row there alone and takes the rest (a lobby
+   *  channel change must not orphan a ranked card); the ranked card's
+   *  Unranked line links to it. */
+  unrankedChannelId?: string | null;
   /** Off in tests that drive pass() by hand. */
   autoSchedule?: boolean;
   debounceMs?: number;
@@ -151,9 +157,16 @@ export class DiscordSync {
     return (mode ?? 'ranked') === this.mode;
   }
 
-  /** This instance's open messages of a kind: the ones in its own channel. */
+  /** Whether a stored message is this instance's: the Unranked sync owns
+   *  what is in its channel; ranked owns everything else, wherever its lobby
+   *  channel was when the card went up. */
+  private owns(channelId: string): boolean {
+    return this.unranked ? channelId === this.deps.channelId : channelId !== this.deps.unrankedChannelId;
+  }
+
+  /** This instance's open messages of a kind (see owns). */
   private ownOpen(kind: string): ReturnType<typeof messagesInState> {
-    return messagesInState(this.deps.db, kind, 'open').filter((m) => m.channel_id === this.deps.channelId);
+    return messagesInState(this.deps.db, kind, 'open').filter((m) => this.owns(m.channel_id));
   }
 
   async start(): Promise<void> {
@@ -227,11 +240,58 @@ export class DiscordSync {
   }
 
   private async passOnce(): Promise<void> {
-    const { db, matchmaker: mm, channelId } = this.deps;
+    const { db, matchmaker: mm } = this.deps;
     if (this.unranked && !unrankedQueueEnabled(db)) {
+      // Off: the queue card and the alert go, but a pop or a match already
+      // under way keeps its cards to the end. With nothing running this
+      // posts nothing.
       await this.switchedOff();
+      await this.games();
       return;
     }
+    const posted = await this.games();
+
+    // 4. The queue-filling alert, before the panel so the panel still ends up
+    //    last in the channel.
+    const q = mm.publicQueue(this.mode);
+    // Each queued pair's number, by its order in the queue.
+    const pairNo = new Map(q.duos.flatMap((pair, i) => pair.map((id) => [id, i + 1] as const)));
+    const alerted = await this.maybeAlert(q.count);
+
+    // 5. The panel, kept last in the channel.
+    const panel = renderPanel({
+      publicUrl: this.deps.publicUrl,
+      size: QUEUE_SIZE,
+      players: q.players.map((p) => ({ ...this.player(p.steamid), duo: pairNo.get(p.steamid) })),
+      phase: q.phase,
+      alertRoleId: queueAlertRoleId(db, this.mode) ?? undefined,
+      // Side games come from the ranked queue only.
+      sideGame: this.unranked ? null : this.deps.sideGame?.() ?? null,
+      sideGamesEnabled: !this.unranked && sideGamesEnabled(db),
+      mode: this.mode,
+      unrankedLine: this.unranked ? null : this.unrankedLine(),
+    });
+    const ref = this.panelRef;
+    const stored = getMessage(db, 'panel', ref);
+    if (stored?.state === 'removed') {
+      // Taken down while the Unranked switch was off: a fresh card.
+      await this.post('panel', ref, panel);
+    } else if (stored && (posted || alerted)) {
+      await this.deps.transport.remove(stored.channel_id, stored.message_id).catch(() => {});
+      this.hashes.delete(stored.message_id);
+      await this.post('panel', ref, panel);
+    } else {
+      await this.upsert('panel', ref, panel);
+    }
+  }
+
+  /**
+   * Steps 1 to 3 of a pass: lobby cards, dead lobby cards, match cards (with
+   * the live ping, the result and the aborted line), then the aborted lines
+   * past their time. True when anything new was posted in the channel.
+   */
+  private async games(): Promise<boolean> {
+    const { db, matchmaker: mm, channelId } = this.deps;
     let posted = false;
 
     // 1. Open lobbies.
@@ -247,8 +307,7 @@ export class DiscordSync {
         })),
         options: snapshot.options.map((c) => ({ campaign: c, name: campaignVoteName(this.deps.db, c), votes: snapshot.votes[c] ?? 0 })),
         voiceRequired: getSetting(db, 'require_voice_to_ready') === '1',
-        // Health-run scoring is a ranked PUG's; an Unranked pop never says so.
-        healthRun: !this.unranked && lobbyRule(db, id) === 'hr2',
+        healthRun: lobbyRule(db, id) === 'hr2',
         publicUrl: this.deps.publicUrl,
         unranked: this.unranked,
       });
@@ -302,7 +361,8 @@ export class DiscordSync {
       }
       const { teamA, teamB } = this.roster(matchId);
       // By the match's own kind: an Unranked match never gets a ranked word
-      // (SR, health-run scoring, a forfeit or a decided abandon).
+      // (SR, a forfeit or a decided abandon). Health-run scoring it can have:
+      // it takes the same scoring rule as a queue PUG.
       const unranked = row.kind === 'unranked';
       const state: MatchCardState = row.state === 'completed' ? 'finished'
         : row.state === 'aborted' ? 'aborted'
@@ -320,7 +380,7 @@ export class DiscordSync {
         canSpectate: spectateFor(db, row.server_id) !== null,
         // Either queue's match: requeue puts them back in the queue it came from.
         canRequeue: queueModeOfKind(row.kind) !== null && row.booking_id === null && seasonOneLive(db),
-        healthRun: !unranked && plannedScoringRule(db, matchId) === 'hr2',
+        healthRun: plannedScoringRule(db, matchId) === 'hr2',
         unranked,
       };
       const payload = renderMatch(view);
@@ -408,65 +468,32 @@ export class DiscordSync {
     }
 
     // Aborted lines past their time go, so they never pile up in the channel.
-    const stale = db.prepare(
-      `SELECT ref FROM discord_messages WHERE kind = 'aborted' AND state = 'open' AND channel_id = ?
+    const stale = (db.prepare(
+      `SELECT ref, channel_id FROM discord_messages WHERE kind = 'aborted' AND state = 'open'
        AND created_at <= datetime('now', ?)`,
-    ).all(channelId, `-${ABORT_LINE_TTL_MIN} minutes`) as { ref: string }[];
+    ).all(`-${ABORT_LINE_TTL_MIN} minutes`) as { ref: string; channel_id: string }[]).filter((s) => this.owns(s.channel_id));
     for (const s of stale) await this.drop('aborted', s.ref);
 
     // One sweep for every match's channels: the hook is shared by both
     // instances, so only ranked runs it.
     if (this.deps.voice && !this.unranked) await this.deps.voice.sweep().catch((err) => console.error('[discord] voice sweep failed:', err));
-
-    // 4. The queue-filling alert, before the panel so the panel still ends up
-    //    last in the channel.
-    const q = mm.publicQueue(this.mode);
-    // Each queued pair's number, by its order in the queue.
-    const pairNo = new Map(q.duos.flatMap((pair, i) => pair.map((id) => [id, i + 1] as const)));
-    if (await this.maybeAlert(q.count)) posted = true;
-
-    // 5. The panel, kept last in the channel.
-    const panel = renderPanel({
-      publicUrl: this.deps.publicUrl,
-      size: QUEUE_SIZE,
-      players: q.players.map((p) => ({ ...this.player(p.steamid), duo: pairNo.get(p.steamid) })),
-      phase: q.phase,
-      alertRoleId: queueAlertRoleId(db, this.mode) ?? undefined,
-      // Side games come from the ranked queue only.
-      sideGame: this.unranked ? null : this.deps.sideGame?.() ?? null,
-      sideGamesEnabled: !this.unranked && sideGamesEnabled(db),
-      mode: this.mode,
-      unrankedLine: this.unranked ? null : this.unrankedLine(),
-    });
-    const ref = this.panelRef;
-    const stored = getMessage(db, 'panel', ref);
-    if (stored?.state === 'removed') {
-      // Taken down while the Unranked switch was off: a fresh card.
-      await this.post('panel', ref, panel);
-    } else if (stored && posted) {
-      await this.deps.transport.remove(stored.channel_id, stored.message_id).catch(() => {});
-      this.hashes.delete(stored.message_id);
-      await this.post('panel', ref, panel);
-    } else {
-      await this.upsert('panel', ref, panel);
-    }
+    return posted;
   }
 
   /** The ranked card's line about the Unranked queue: its count and a link
-   *  to its channel, while it is on and has a channel of its own. */
+   *  to the channel its sync runs in (deps.unrankedChannelId, so the link is
+   *  always where the card is), while it is on. */
   private unrankedLine(): { count: number; size: number; channelId: string } | null {
-    const { db } = this.deps;
-    if (!unrankedQueueEnabled(db)) return null;
-    const ch = unrankedChannel(db, this.deps.channelId);
-    if (!('id' in ch)) return null;
-    return { count: this.deps.matchmaker.publicQueue('unranked').count, size: QUEUE_SIZE, channelId: ch.id };
+    const ch = this.deps.unrankedChannelId;
+    if (!ch || !unrankedQueueEnabled(this.deps.db)) return null;
+    return { count: this.deps.matchmaker.publicQueue('unranked').count, size: QUEUE_SIZE, channelId: ch };
   }
 
   /**
    * The Unranked instance while its switch is off: its card comes down and a
-   * standing alert is closed as 'off'. Nothing else is rendered until it is
-   * on again, which posts a fresh card. Only Discord calls that change
-   * something: a card already taken down is not removed again every pass.
+   * standing alert is closed as 'off' (passOnce still runs the games). On
+   * again, a fresh card is posted. Only Discord calls that change something:
+   * a card already taken down is not removed again every pass.
    */
   private async switchedOff(): Promise<void> {
     const { db } = this.deps;

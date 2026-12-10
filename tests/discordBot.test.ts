@@ -173,6 +173,8 @@ describe('startBot: the Unranked channel', () => {
     expect(bot!.unrankedSync).not.toBeNull();
     expect(s.t.live().filter((m) => m.channelId === UCH).map((m) => m.payload.embeds[0]?.title)).toEqual(['Unranked 4v4']);
     expect(s.t.live().filter((m) => m.channelId === 'queue')).toHaveLength(1);
+    // The ranked card links to where the unranked card really is.
+    expect(JSON.stringify(s.t.live().find((m) => m.channelId === 'queue')!.payload)).toContain(`join in <#${UCH}>`);
     await bot!.stop();
   });
 
@@ -196,6 +198,37 @@ describe('startBot: the Unranked channel', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it('a guard DM pass that throws is logged, never an unhandled rejection', async () => {
+    const s = setup(ENV);
+    const { setSetting } = await import('../src/settings.js');
+    const { vi } = await import('vitest');
+    setSetting(s.db, 'unranked_queue_enabled', '1');
+    const ids = Array.from({ length: 6 }, (_, i) => `7656119800000040${i}`);
+    ids.forEach((id, i) => {
+      upsertPlayer(s.db, { steamid: id, name: `p${i}`, avatar: null }, []);
+      activatePlayer(s.db, id);
+      linkDiscord(s.db, id, `81${i}`, `p${i}`);
+    });
+    const bot = await startBot({ ...s, connect: async () => s.t });
+    await s.t.handler!({ kind: 'button', customId: 'q:join:unranked', userId: '810', userName: 'p0', presserTimedOutUntil: null });
+    // The DM pass's own read fails (a locked database, say).
+    const prepare = s.db.prepare.bind(s.db);
+    const spy = vi.spyOn(s.db, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.startsWith('SELECT discord_id FROM players')) throw new Error('database is locked');
+      return prepare(sql);
+    }) as typeof s.db.prepare);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const id of ids) s.matchmaker.join(id);   // ranked 6: the guard
+      await new Promise((r) => setTimeout(r, 0));
+      expect(err.mock.calls.map((c) => String(c[0]))).toContain('[discord] the ranked guard DMs failed:');
+    } finally {
+      spy.mockRestore();
+      err.mockRestore();
+    }
+    await bot!.stop();
   });
 
   it('DMs a Discord joiner the ranked guard takes out of unranked', async () => {

@@ -117,6 +117,14 @@ export async function startBot(deps: BotDeps): Promise<RunningBot | null> {
   }
   await deps.onConnected?.(transport);
 
+  // The Unranked queue's card, pops and alert live in a channel of their own,
+  // never in the ranked queue channel. Its sync is started whatever the
+  // switch says: with it off the sync takes its card down and only sees a
+  // game already under way to its end, and turning it on needs no restart.
+  const uch = unrankedChannel(deps.db, channelId);
+  const unrankedChannelId = 'id' in uch ? uch.id : null;
+  if (!unrankedChannelId) console.log(`[discord] the unranked queue sync did not start: ${'why' in uch ? uch.why : ''}`);
+
   // One voice hook for both queues' matches; only the ranked sync sweeps it.
   const voice = deps.voice?.(transport);
   const sync = new DiscordSync({
@@ -128,34 +136,34 @@ export async function startBot(deps: BotDeps): Promise<RunningBot | null> {
     channelId,
     voice,
     sideGame: deps.sideGame,
+    unrankedChannelId,
   });
   await sync.start();
 
-  // The Unranked queue's card, pops and alert live in a channel of their own,
-  // never in the ranked queue channel. Started whatever the switch says: with
-  // it off the sync only keeps its card down, and turning it on needs no restart.
-  const uch = unrankedChannel(deps.db, channelId);
   let unrankedSync: DiscordSync | null = null;
-  if ('id' in uch) {
+  if (unrankedChannelId) {
     unrankedSync = new DiscordSync({
       db: deps.db,
       matchmaker: deps.matchmaker,
       hub: deps.hub,
       transport,
       publicUrl: deps.config.publicUrl,
-      channelId: uch.id,
+      channelId: unrankedChannelId,
       voice,
       mode: 'unranked',
     });
     await unrankedSync.start();
-  } else {
-    console.log(`[discord] the unranked queue sync did not start: ${uch.why}`);
   }
 
   // A Discord joiner the ranked guard takes out of Unranked hears why by DM;
   // a site joiner has the notice on the site.
   deps.matchmaker.on({
-    unrankedGuarded: (removed, rankedCount) => void dmGuarded(deps.db, (u, p) => transport.dm(u, p), removed, rankedCount),
+    unrankedGuarded: (removed, rankedCount) => {
+      // dmGuarded swallows each DM's failure; this catches its own (a failed
+      // read), which would otherwise be an unhandled rejection.
+      dmGuarded(deps.db, (u, p) => transport.dm(u, p), removed, rankedCount)
+        .catch((err) => console.error('[discord] the ranked guard DMs failed:', err));
+    },
   });
 
   return {
