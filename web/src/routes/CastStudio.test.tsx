@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, fireEvent, cleanup } from '@testing-library/preact';
-import { DraftOnAir } from './CastStudio';
+import { DraftOnAir, studioKindLabel } from './CastStudio';
 import { defaultStudioState, type StudioState } from '../../../src/cast/types';
 import type { StudioPickDraft } from '../api';
 
@@ -41,5 +41,14 @@ describe('studio: draft on air', () => {
     expect(getByText('Off air')).toBeTruthy();
     fireEvent.click(getByRole('button', { name: 'Clear' }));
     expect(state.draftEventId).toBeNull();
+  });
+});
+
+describe('studio: match picker kind', () => {
+  it('labels an unranked match Unranked; a PUG gets none and the others keep their kind', () => {
+    expect(studioKindLabel('unranked')).toBe('Unranked');
+    expect(studioKindLabel('pug')).toBeNull();
+    expect(studioKindLabel('scrim')).toBe('scrim');
+    expect(studioKindLabel('tournament')).toBe('tournament');
   });
 });

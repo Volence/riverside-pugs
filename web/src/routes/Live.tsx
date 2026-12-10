@@ -147,6 +147,7 @@ function LiveCard({ m, me, several }: { m: LiveMatch; me: string | null; several
 
   return (
     <Panel id={`match-${m.id}`}>
+      {m.kind === 'unranked' && <p class="eyebrow live__kind">Unranked</p>}
       <VersusHeader
         teamA={m.teamA.map((p) => p.name)}
         teamB={m.teamB.map((p) => p.name)}

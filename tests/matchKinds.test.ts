@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../src/db.js';
+import * as matchKinds from '../src/matchKinds.js';
 import { completedPug, completedUnranked } from '../src/matchKinds.js';
+import * as queueMode from '../src/queueMode.js';
 import { queueModeOfKind } from '../src/queueMode.js';
 import { applyMatchRatings, recomputeSeasonRatings } from '../src/rating.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
@@ -16,6 +18,22 @@ describe('completedPug', () => {
   it('builds the fragment with and without an alias', () => {
     expect(completedPug('m')).toBe("m.state = 'completed' AND m.kind = 'pug'");
     expect(completedPug()).toBe("state = 'completed' AND kind = 'pug'");
+  });
+});
+
+describe('queue mode helpers', () => {
+  it('bodyQueueMode reads a request body\'s mode from src/queueMode.ts: absent is ranked, anything else is refused', () => {
+    expect(queueMode.BAD_MODE).toBe('mode must be ranked or unranked');
+    expect(queueMode.bodyQueueMode(undefined)).toBe('ranked');
+    expect(queueMode.bodyQueueMode({})).toBe('ranked');
+    expect(queueMode.bodyQueueMode({ mode: 'ranked' })).toBe('ranked');
+    expect(queueMode.bodyQueueMode({ mode: 'unranked' })).toBe('unranked');
+    expect(queueMode.bodyQueueMode({ mode: 'nope' })).toBeNull();
+    expect(queueMode.bodyQueueMode({ mode: null })).toBeNull();
+  });
+
+  it('matchKinds has no completedSaferoom: the profile reads Saferoom games through completedUnranked', () => {
+    expect(Object.keys(matchKinds)).not.toContain('completedSaferoom');
   });
 });
 

@@ -52,8 +52,7 @@ import { SUB_PHASES, type Phase } from '../metrics/types.js';
 import { scrimRecordOf } from '../scrims/reliability.js';
 import { scrimReviewsOf } from '../scrims/reviews.js';
 import { isTestRealm, listTestRealm, setTestRealm } from '../testRealm.js';
-import { isQueueMode } from '../queueMode.js';
-import { BAD_MODE } from './api.js';
+import { BAD_MODE, bodyQueueMode, unrankedQueueEnabled } from '../queueMode.js';
 import { applyIdlePassword, hidePassword, idlePasswordBlocker, idlePasswords, parseIdlePassword, readIdlePassword, setIdlePassword, type PasswordRcon } from '../serverPasswords.js';
 
 export interface AdminRouteOpts {
@@ -429,8 +428,8 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     // sees it on the mod call card's Join line.
     return {
       ...adminOverview(db, logAuth), queue: matchmaker.publicQueue().players, lobbies: matchmaker.adminLobbies(),
-      // Empty while its switch is off (nobody can be in it then).
-      unrankedQueue: matchmaker.publicQueue('unranked').players,
+      // Null while its switch is off (AdminLive then shows no panel).
+      unrankedQueue: unrankedQueueEnabled(db) ? matchmaker.publicQueue('unranked').players : null,
       // The one-shot "Next PUG is health-run" (src/healthRunPicks.ts), with
       // the setter's name for the board.
       healthRunNext: (() => {
@@ -1059,11 +1058,11 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
   app.post('/api/admin/queue/remove', async (req, reply) => {
     const adminId = requireStaff(req, reply);
     if (!adminId) return reply;
-    const { steamid, mode } = (req.body ?? {}) as { steamid?: unknown; mode?: unknown };
+    const { steamid } = (req.body ?? {}) as { steamid?: unknown };
     if (typeof steamid !== 'string') return reply.code(400).send({ error: 'steamid required' });
     // Which queue: ranked unless the body says otherwise.
-    if (mode !== undefined && !isQueueMode(mode)) return reply.code(400).send({ error: BAD_MODE });
-    const queue = mode ?? 'ranked';
+    const queue = bodyQueueMode(req.body);
+    if (!queue) return reply.code(400).send({ error: BAD_MODE });
     matchmaker.staffRemoveFromQueue(steamid, queue);
     logAdmin(db, adminId, 'queue_remove', steamid, queue === 'unranked' ? { mode: queue } : {});
     return { ok: true };

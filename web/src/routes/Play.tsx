@@ -408,6 +408,7 @@ export function LobbyNotice(
   },
 ) {
   const [going, setGoing] = useState(false);
+  const unranked = notice.mode === 'unranked';
   const missing = notice.notReady.map((p) => p.name).join(', ');
   const dismiss = async () => {
     setGoing(true);
@@ -426,11 +427,11 @@ export function LobbyNotice(
         <div>
           {/* A duo partner left out after an aborted match carries no ready
               check at all (notReady empty, not cancelled). */}
-          <h3>{notice.unrankedGuard ? 'Out of the unranked queue'
-            : notice.duoNoRequeue ? 'Not requeued'
-            : notice.removed || notice.cancelled ? 'Pop cancelled'
-            : notice.duoMissed && notice.notReady.length === 0 ? 'Out of the queue'
-            : notice.mode === 'unranked' ? 'Unranked ready check failed'
+          <h3>{notice.unrankedGuard ? 'Out of the Unranked queue'
+            : notice.duoNoRequeue ? (unranked ? 'Not requeued for Unranked' : 'Not requeued')
+            : notice.removed || notice.cancelled ? (unranked ? 'Unranked pop cancelled' : 'Pop cancelled')
+            : notice.duoMissed && notice.notReady.length === 0 ? (unranked ? 'Out of the Unranked queue' : 'Out of the queue')
+            : unranked ? 'Unranked ready check failed'
             : 'Ready check failed'}</h3>
           {/* The ranked guard's notice is its own message, not a failed ready
               check. The matchmaker keeps one notice per player, so today it

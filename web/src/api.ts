@@ -474,6 +474,9 @@ export interface MatchSummary {
   /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
    *  any other match, absent from an older server. */
   saferoom?: SaferoomOf | null;
+  /** The match kind; 'unranked' is labelled Unranked. Absent from an older
+   *  server, which is read as a PUG. */
+  kind?: 'pug' | 'scrim' | 'tournament' | 'unranked';
   /** Each side's top-rated player going in (else the first rostered), so a
    *  list of many matches can name a side: "alice's team". Null for a side
    *  with nobody rostered. */
@@ -618,6 +621,9 @@ export interface MatchPause {
 }
 export interface LiveMatch {
   id: number;
+  /** The match kind; 'unranked' is labelled Unranked. Optional: an older
+   *  server sends none. */
+  kind?: string;
   campaign: string;
   currentMap: string | null;
   teamA: LivePlayer[];
@@ -816,7 +822,7 @@ export interface MatchDetail {
      *  restart, null when it was never restored. */
     restoredAtMap: number | null;
     /** Optional for an older server, which is read as a PUG. */
-    kind?: 'pug' | 'scrim' | 'tournament';
+    kind?: 'pug' | 'scrim' | 'tournament' | 'unranked';
   };
   maps: {
     ordinal: number; map: string; teamAScore: number; teamBScore: number;
@@ -1537,9 +1543,9 @@ export interface AdminOverview {
   }[];
   voided: { id: number; campaign: string; voidedAt: string; voidReason: string }[];
   queue: NamedPlayer[];
-  /** The Unranked queue (empty while its switch is off). Optional only for a
+  /** The Unranked queue, null while its switch is off. Optional only for a
    *  browser holding new JS against an older server. */
-  unrankedQueue?: NamedPlayer[];
+  unrankedQueue?: NamedPlayer[] | null;
   /** Pops in progress (ready check or campaign vote), for Cancel pop.
    *  Optional only for a browser holding new JS against an older server. */
   lobbies?: {

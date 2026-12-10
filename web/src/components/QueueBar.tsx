@@ -31,39 +31,43 @@ export interface QueueBarStatus {
 export function queueBarStatus(state: StateSnapshot | null): QueueBarStatus | null {
   if (!state) return null;
   const { queue, lobby, match } = state;
+  // An Unranked pop or match says so first, as the Play page does; the tab
+  // title keeps the plain clock label.
+  const label = (unranked: boolean, text: string) => (unranked ? `Unranked · ${text}` : text);
 
   if (match) {
+    const unranked = match.unranked === true;
     if (match.waitingForServer) {
       // Deliberately not urgent. With one server this can last an entire
       // other match, and a bar that shouts for twenty minutes is a bar people
       // learn to ignore by the time it matters.
       return {
-        kind: 'match', text: `Waiting for a server · ${campaignName(match.campaign)}`,
+        kind: 'match', text: label(unranked, `Waiting for a server · ${campaignName(match.campaign)}`),
         urgent: false, deadline: null, title: null,
       };
     }
     if (match.state === 'live') {
       return {
-        kind: 'match', text: `Match live · ${campaignName(match.campaign)}`,
+        kind: 'match', text: label(unranked, `Match live · ${campaignName(match.campaign)}`),
         urgent: true, deadline: null, title: null,
       };
     }
     return {
-      kind: 'match', text: `Setting up · ${campaignName(match.campaign)}`,
+      kind: 'match', text: label(unranked, `Setting up · ${campaignName(match.campaign)}`),
       urgent: false, deadline: null, title: null,
     };
   }
 
   if (lobby && lobby.phase === 'ready_check') {
     return {
-      kind: 'ready_check', text: 'Ready check', urgent: true,
+      kind: 'ready_check', text: label(lobby.mode === 'unranked', 'Ready check'), urgent: true,
       deadline: lobby.deadline, title: 'Ready check',
     };
   }
   if (lobby && lobby.phase === 'map_vote') {
     // Not urgent: missing the vote costs you a preference, not the match.
     return {
-      kind: 'map_vote', text: 'Campaign vote', urgent: false,
+      kind: 'map_vote', text: label(lobby.mode === 'unranked', 'Campaign vote'), urgent: false,
       deadline: lobby.deadline, title: 'Campaign vote',
     };
   }

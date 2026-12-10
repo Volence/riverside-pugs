@@ -31,7 +31,7 @@ import type {
 export const DEFAULT_TEAM_COLORS = { a: '#5b8fd9', b: '#d9913f' } as const;
 
 interface MatchRow {
-  id: number; kind: 'pug' | 'scrim' | 'tournament'; state: CastMatchView['state']; campaign: string;
+  id: number; kind: 'pug' | 'scrim' | 'tournament' | 'unranked'; state: CastMatchView['state']; campaign: string;
   winner: 'a' | 'b' | 'draw' | null; team_a_score: number; team_b_score: number;
   booking_id: number | null; booking_side_a: 'a' | 'b' | null;
 }

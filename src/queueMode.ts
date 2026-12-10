@@ -15,6 +15,17 @@ export function isQueueMode(x: unknown): x is QueueMode {
   return x === 'ranked' || x === 'unranked';
 }
 
+/** The queue a join or leave is for: `{ mode }` in the body, ranked when
+ *  absent (the body a ranked-only page has always sent: none). Null for
+ *  anything else, which the route refuses with a 400 (BAD_MODE). */
+export function bodyQueueMode(body: unknown): QueueMode | null {
+  const mode = (body ?? {}) as { mode?: unknown };
+  if (mode.mode === undefined) return 'ranked';
+  return isQueueMode(mode.mode) ? mode.mode : null;
+}
+
+export const BAD_MODE = 'mode must be ranked or unranked';
+
 /** The match kind a queue's pop creates. */
 export function matchKindOf(mode: QueueMode): 'pug' | 'unranked' {
   return mode === 'ranked' ? 'pug' : 'unranked';

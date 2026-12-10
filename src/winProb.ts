@@ -487,14 +487,17 @@ function wellFormed(rounds: PlayedHalf[], openEnd: boolean): boolean {
 
 /**
  * A finished match's survivor halves in play order, or null when its score
- * cannot carry a line: not completed, a map without both halves, or a map
- * whose stored score is not a result (see unrecordedOrdinals).
+ * cannot carry a line: not completed, an Unranked game, a map without both
+ * halves, or a map whose stored score is not a result (see unrecordedOrdinals).
  */
 export function finishedPlayed(db: DB, matchId: number): PlayedHalf[] | null {
   const match = db.prepare(
-    'SELECT state, team_a_score AS a, team_b_score AS b, scoring_rule, scoring_seen FROM matches WHERE id = ?',
-  ).get(matchId) as { state: string; a: number; b: number; scoring_rule: string; scoring_seen: string | null } | undefined;
+    'SELECT state, team_a_score AS a, team_b_score AS b, scoring_rule, scoring_seen, kind FROM matches WHERE id = ?',
+  ).get(matchId) as { state: string; a: number; b: number; scoring_rule: string; scoring_seen: string | null; kind: string } | undefined;
   if (!match || match.state !== 'completed') return null;
+  // No odds on an Unranked game: nothing ranked-only is shown for it (spec
+  // 2026-12-08, Visibility). Its live line has none either (matchPlan).
+  if (match.kind === 'unranked') return null;
   // The model is trained on the stock scale: no line for a match scored
   // otherwise (health-run scoring real mode; not in this build).
   if (!isStockScored(match)) return null;

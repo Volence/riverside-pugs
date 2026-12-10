@@ -94,6 +94,14 @@ describe('unranked queue routes', () => {
     expect((await state(ca)).queue.joined).toBe(true);
   });
 
+  it('the admin overview sends no unranked queue while the switch is off', async () => {
+    const cs = authedCookie(app, db, STAFF);
+    db.prepare('UPDATE players SET is_mod = 1 WHERE steamid = ?').run(STAFF);
+    expect((await app.inject({ method: 'GET', url: '/api/admin/overview', cookies: cs })).json().unrankedQueue).toEqual([]);
+    setSetting(db, 'unranked_queue_enabled', '0');
+    expect((await app.inject({ method: 'GET', url: '/api/admin/overview', cookies: cs })).json().unrankedQueue).toBeNull();
+  });
+
   it('the admin overview lists the unranked queue and each pop\'s mode', async () => {
     const ca = authedCookie(app, db, A);
     const cs = authedCookie(app, db, STAFF);

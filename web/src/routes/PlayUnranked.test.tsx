@@ -129,6 +129,26 @@ describe('the Unranked queue on the Play page', () => {
     expect(screen.getByText('Unranked ready check failed')).toBeTruthy();
   });
 
+  it('an unranked notice says Unranked in its heading; ranked headings are unchanged', () => {
+    const heading = (notice: Parameters<typeof LobbyNotice>[0]['notice']) => {
+      const { container, unmount } = render(<LobbyNotice notice={notice} refresh={() => {}} />);
+      const h = container.querySelector('h3')?.textContent;
+      unmount();
+      return h;
+    };
+    const u = { mode: 'unranked' as const };
+    expect(heading({ notReady: [], youWereReady: true, unrankedGuard: { rankedCount: 6 } })).toBe('Out of the Unranked queue');
+    expect(heading({ notReady: [], youWereReady: true, duoNoRequeue: pl(4), ...u })).toBe('Not requeued for Unranked');
+    expect(heading({ notReady: [], youWereReady: true, cancelled: true, ...u })).toBe('Unranked pop cancelled');
+    expect(heading({ notReady: [], youWereReady: true, removed: pl(4), ...u })).toBe('Unranked pop cancelled');
+    expect(heading({ notReady: [], youWereReady: true, duoMissed: pl(4), ...u })).toBe('Out of the Unranked queue');
+    expect(heading({ notReady: [], youWereReady: true, duoNoRequeue: pl(4) })).toBe('Not requeued');
+    expect(heading({ notReady: [], youWereReady: true, cancelled: true })).toBe('Pop cancelled');
+    expect(heading({ notReady: [], youWereReady: true, removed: pl(4) })).toBe('Pop cancelled');
+    expect(heading({ notReady: [], youWereReady: true, duoMissed: pl(4) })).toBe('Out of the queue');
+    expect(heading({ notReady: [pl(3)], youWereReady: true })).toBe('Ready check failed');
+  });
+
   it('the guard notice explains why the player left unranked', () => {
     render(<LobbyNotice notice={{ notReady: [], youWereReady: true, unrankedGuard: { rankedCount: 6 } }} refresh={() => {}} />);
     expect(screen.getByText(

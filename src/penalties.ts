@@ -45,7 +45,7 @@ export function recordPenalty(
   const q = queue ?? queueModeOfMatch(db, matchId) ?? 'ranked';
   db.prepare('INSERT INTO penalties (player_id, kind, match_id, created_at, queue) VALUES (?, ?, ?, ?, ?)')
     .run(steamid, kind, matchId, now.toISOString(), q);
-  publishAdminEvent({ kind: 'penalty', steamid, penalty: kind, matchId });
+  publishAdminEvent({ kind: 'penalty', steamid, penalty: kind, matchId, ...(q === 'unranked' ? { queue: q } : {}) });
 }
 
 /** Uncleared no-shows since `since`, whether penalties are on or not: the

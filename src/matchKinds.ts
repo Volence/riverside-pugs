@@ -65,16 +65,10 @@ export function completedTournament(alias?: string): string {
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'tournament'`;
 }
 
-/** A finished Saferoom Night game: stored as a public scrim with no booking,
- *  tied to its night (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md).
- *  Never PUG stats: a profile shows these in its Unranked section (completedUnranked). */
-export function completedSaferoom(alias?: string): string {
-  const p = alias ? `${alias}.` : '';
-  return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL`;
-}
-
 /** A finished game for a profile's Unranked section: an Unranked queue game
- *  or a Saferoom Night game (which keeps its stored scrim kind). Never PUG
+ *  or a Saferoom Night game, which is stored as a public scrim with no
+ *  booking, tied to its night, and keeps that kind
+ *  (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md). Never PUG
  *  stats. */
 export function completedUnranked(alias?: string): string {
   const p = alias ? `${alias}.` : '';

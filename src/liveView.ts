@@ -93,6 +93,8 @@ export interface SlowToReady {
 }
 export interface LiveMatch {
   id: number;
+  /** The match kind: 'unranked' is labelled Unranked on the live page. */
+  kind: string;
   campaign: string;
   currentMap: string | null;
   teamA: LivePlayer[];
@@ -973,14 +975,14 @@ export function eventsFor(db: DB, matchId: number, limit = LIVE_EVENT_LIMIT): {
 export function getLiveMatches(db: DB, showDiscordNames = false, form?: FormParams, live = false): LiveMatch[] {
   const matches = db
     .prepare(
-      `SELECT m.id, m.campaign, m.server_id AS serverId, l.current_map AS currentMap, l.last_seen AS lastSeen,
+      `SELECT m.id, m.kind, m.campaign, m.server_id AS serverId, l.current_map AS currentMap, l.last_seen AS lastSeen,
               m.scoring_rule AS scoringRule
        FROM matches m
        LEFT JOIN match_live l ON l.match_id = m.id
        WHERE m.state = 'live' AND m.visibility = 'public'
        ORDER BY m.id DESC`,
     )
-    .all() as { id: number; campaign: string; serverId: number | null; currentMap: string | null; lastSeen: string | null; scoringRule: string }[];
+    .all() as { id: number; kind: string; campaign: string; serverId: number | null; currentMap: string | null; lastSeen: string | null; scoringRule: string }[];
   if (matches.length === 0) return [];
 
   const playersOf = db.prepare(
@@ -1026,6 +1028,7 @@ export function getLiveMatches(db: DB, showDiscordNames = false, form?: FormPara
     });
     return {
       id: m.id,
+      kind: m.kind,
       campaign: m.campaign,
       spectate: spectateFor(db, m.serverId),
       phase: phaseFor(db, m.id),

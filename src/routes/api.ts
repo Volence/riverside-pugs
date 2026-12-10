@@ -7,7 +7,7 @@ import { fileReport, matchReportTargets } from '../tickets/filing.js';
 import { streamsView } from '../streamsView.js';
 import { sideGamesEnabled } from '../sideGames.js';
 import { dismissAbortNotices } from '../matchAborts.js';
-import { isQueueMode, unrankedQueueEnabled, type QueueMode } from '../queueMode.js';
+import { BAD_MODE, bodyQueueMode, unrankedQueueEnabled } from '../queueMode.js';
 
 export interface ApiRouteOpts {
   db: DB;
@@ -17,17 +17,6 @@ export interface ApiRouteOpts {
   /** Queue again when this match ends (src/matchRequeue.ts). */
   requeue?: (matchId: number, steamid: string, on: boolean) => { ok: true } | { ok: false; error: string };
 }
-
-/** The queue a join or leave is for: `{ mode }` in the body, ranked when
- *  absent (the body a ranked-only page has always sent: none). Null for
- *  anything else, which the route refuses with a 400. */
-export function bodyQueueMode(body: unknown): QueueMode | null {
-  const mode = (body ?? {}) as { mode?: unknown };
-  if (mode.mode === undefined) return 'ranked';
-  return isQueueMode(mode.mode) ? mode.mode : null;
-}
-
-export const BAD_MODE = 'mode must be ranked or unranked';
 
 export async function apiRoutes(app: FastifyInstance, opts: ApiRouteOpts): Promise<void> {
   const { db, matchmaker, adminSteamIds, broadcast } = opts;
