@@ -19,6 +19,7 @@
  */
 import type { DB } from '../db.js';
 import { getSetting } from '../settings.js';
+import { staffRoleIdsOf } from '../settingsSchema.js';
 import type { VoiceOps } from '../discord/transport.js';
 import { getGame, type GameRow, type NightRow } from './store.js';
 
@@ -45,6 +46,12 @@ export class SaferoomVoice {
 
   private night(id: number): NightRow | null {
     return (this.deps.db.prepare('SELECT * FROM saferoom_nights WHERE id = ?').get(id) as NightRow | undefined) ?? null;
+  }
+
+  /** Who may see and join the night's channels (setting
+   *  saferoom_voice_role_ids); empty leaves them open to everyone. */
+  private viewRoles(): string[] {
+    return staffRoleIdsOf(getSetting(this.deps.db, 'saferoom_voice_role_ids'));
   }
 
   private setNight(id: number, col: NightCol, value: string | null): void {
@@ -118,7 +125,7 @@ export class SaferoomVoice {
     const voice = this.deps.voice();
     if (!voice?.createOpenCategory) return null;
     try {
-      const made = await voice.createOpenCategory(CATEGORY_NAME, MEETUP_NAME);
+      const made = await voice.createOpenCategory(CATEGORY_NAME, MEETUP_NAME, this.viewRoles());
       this.setNight(nightId, 'voice_category_id', made.categoryId);
       this.setNight(nightId, 'voice_meetup_id', made.channelId);
       return made.categoryId;
@@ -138,7 +145,7 @@ export class SaferoomVoice {
     for (const [col, side] of [['voice_a_id', 'A'], ['voice_b_id', 'B']] as const) {
       if (game[col]) continue;
       try {
-        this.setGame(gameId, col, await voice.createOpenVoice(categoryId, gameChannelName(game.number, side)));
+        this.setGame(gameId, col, await voice.createOpenVoice(categoryId, gameChannelName(game.number, side), this.viewRoles()));
       } catch (err) {
         console.error(`[saferoom] game ${gameId}: creating voice ${side} failed:`, err);
         return;

@@ -261,11 +261,14 @@ export interface VoiceOps {
    *  the bot's own (ManageChannels, MoveMembers) so it can tidy up and move
    *  people. Holds one open voice channel, `firstChannel`. When the channel
    *  fails the category is deleted again before the error is rethrown, as
-   *  createMatchChannels does. Optional so older fakes still compile. */
-  createOpenCategory?(name: string, firstChannel: string): Promise<{ categoryId: string; channelId: string }>;
+   *  createMatchChannels does. Optional so older fakes still compile.
+   *  With `viewRoleIds` (owner 2026-12-09: too many non-players joined) the
+   *  category and channel are hidden from @everyone and only those roles (and
+   *  the bot) can see and join; a role id that names no role is left out. */
+  createOpenCategory?(name: string, firstChannel: string, viewRoleIds?: string[]): Promise<{ categoryId: string; channelId: string }>;
   /** One more open voice channel under an open category (same overwrites as
    *  createOpenCategory). Returns its id. */
-  createOpenVoice?(categoryId: string, name: string): Promise<string>;
+  createOpenVoice?(categoryId: string, name: string, viewRoleIds?: string[]): Promise<string>;
 }
 
 /** Adding and removing one opt-in role, for the queue-alert toggle.

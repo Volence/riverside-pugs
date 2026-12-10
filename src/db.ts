@@ -1774,6 +1774,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // Private channel the bot posts the admin feed to; empty turns the feed off.
   // Empty is the off state: no role is let into the team voice channels.
   discord_staff_role_id: '',
+  saferoom_voice_role_ids: '',
   discord_admin_channel_id: '',
   discord_mod_channel_id: '',
   // Where match results are posted. Empty keeps them in the queue channel.
