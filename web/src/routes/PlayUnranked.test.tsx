@@ -102,6 +102,18 @@ describe('the Unranked queue on the Play page', () => {
     expect((screen.getByText('Join unranked') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('the Live now card labels an unranked match Unranked, and a PUG not at all', async () => {
+    const live = (id: number, kind: string) => ({
+      id, kind, campaign: 'no_mercy', currentMap: null, teamA: [], teamB: [], maps: [], teamAScore: 300, teamBScore: 250,
+      lastSeen: null, stale: false, demos: [], events: [],
+    });
+    mockApi.live.mockResolvedValue({ matches: [live(11, 'unranked'), live(10, 'pug')] });
+    const { container } = render(<Play session={active} state={BASE} refresh={() => {}} />);
+    await waitFor(() => expect(container.querySelectorAll('.landing__liveline').length).toBe(2));
+    const lines = [...container.querySelectorAll('.landing__liveline')].map((l) => l.textContent);
+    expect(lines).toEqual(['No Mercy · Unranked · 300 - 250', 'No Mercy · 300 - 250']);
+  });
+
   it('an unranked ready check is labelled Unranked', () => {
     const { unmount } = render(<Play session={active} state={{ ...BASE, lobby: lobby('ready_check', 'unranked') }} refresh={() => {}} />);
     expect(screen.getByText('Unranked · Match found, ready up')).toBeTruthy();

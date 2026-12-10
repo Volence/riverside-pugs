@@ -322,7 +322,7 @@ function NothingLive() {
         {last && (
           <a class="quiet__card" href={`/match/${last.id}`}
              style={{ '--campaign': campaignTint(last.campaign) } as Record<string, string>}>
-            <span class="eyebrow">Last match · {fmtAgo(last.endedAt)}</span>
+            <span class="eyebrow">Last match · {last.kind === 'unranked' ? 'Unranked · ' : ''}{fmtAgo(last.endedAt)}</span>
             <span class="quiet__name">{campaignName(last.campaign)}</span>
             <span class="quiet__big num">
               <span class={last.winner === 'a' ? 'is-won' : undefined}>{last.teamAScore}</span>

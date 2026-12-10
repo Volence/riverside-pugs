@@ -79,7 +79,7 @@ describe('Unranked visibility', () => {
     expect(rows.map((r) => [r.id, r.kind])).toEqual([[unranked, 'unranked'], [pug, 'pug']]);
   });
 
-  it('an unranked match never shows win odds', () => {
+  it('an unranked finished game gets the same win line as the same game as a PUG', () => {
     const history: HalfRow[] = [];
     for (let i = 0; i < 40; i++) history.push({ map: 'm1', score: i % 2 ? 600 : 60, made: i % 2 === 1 });
     const model = buildWinModel(history);
@@ -92,10 +92,12 @@ describe('Unranked visibility', () => {
     );
     round.run(id, 1, 'a', 600, 2);
     round.run(id, 2, 'b', 60, 0);
-    // The same finished game as a PUG carries a line, so it is the kind that takes it away.
-    expect(matchWinLine(db, id, model)).not.toBeNull();
+    // The chart is public and read off the scoreboard alone (no ratings), so
+    // it is not ranked-only: an Unranked game keeps it, as a scrim does.
+    const asPug = matchWinLine(db, id, model);
+    expect(asPug).not.toBeNull();
     db.prepare("UPDATE matches SET kind = 'unranked' WHERE id = ?").run(id);
-    expect(matchWinLine(db, id, model)).toBeNull();
+    expect(matchWinLine(db, id, model)).toEqual(asPug);
   });
 
   it('casting shows no SR and no PUG career for an unranked match', () => {

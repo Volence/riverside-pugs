@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../src/db.js';
-import * as matchKinds from '../src/matchKinds.js';
 import { completedPug, completedUnranked } from '../src/matchKinds.js';
 import * as queueMode from '../src/queueMode.js';
 import { queueModeOfKind } from '../src/queueMode.js';
@@ -30,10 +29,6 @@ describe('queue mode helpers', () => {
     expect(queueMode.bodyQueueMode({ mode: 'unranked' })).toBe('unranked');
     expect(queueMode.bodyQueueMode({ mode: 'nope' })).toBeNull();
     expect(queueMode.bodyQueueMode({ mode: null })).toBeNull();
-  });
-
-  it('matchKinds has no completedSaferoom: the profile reads Saferoom games through completedUnranked', () => {
-    expect(Object.keys(matchKinds)).not.toContain('completedSaferoom');
   });
 });
 

@@ -92,6 +92,12 @@ export function Play(
 /** Compact live-match card for signed-in players waiting in the queue: shows
  *  every live match with its score and links straight to the 2D/3D Live page.
  *  Renders nothing when no match is running. */
+/** " · Unranked" after a match's campaign on a short line; ranked lines get
+ *  nothing, so they read as they always did. */
+function UnrankedTag() {
+  return <span class="muted">{' · Unranked'}</span>;
+}
+
 function LiveNowCard() {
   const [matches, setMatches] = useState<LiveMatch[]>([]);
   useEffect(() => {
@@ -115,6 +121,7 @@ function LiveNowCard() {
       {matches.map((m) => (
         <p key={m.id} class="landing__liveline">
           <a href={`/live#match-${m.id}`}>{campaignName(m.campaign)}</a>
+          {m.kind === 'unranked' && <UnrankedTag />}
           {' · '}
           <span class="num">{m.teamAScore} - {m.teamBScore}</span>
           {m.currentMap && <span class="muted"> · {mapName(m.currentMap)}</span>}
@@ -208,6 +215,7 @@ function Landing() {
           </div>
           <p class="landing__liveline">
             <a href={`/live#match-${liveMatch.id}`}>{campaignName(liveMatch.campaign)}</a>
+            {liveMatch.kind === 'unranked' && <UnrankedTag />}
             {' · '}
             <span class="num">{liveMatch.teamAScore} - {liveMatch.teamBScore}</span>
           </p>
@@ -222,7 +230,7 @@ function Landing() {
             <tbody>
               {matches.map((m) => (
                 <tr key={m.id}>
-                  <td class="campaign-cell"><a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a></td>
+                  <td class="campaign-cell"><a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>{m.kind === 'unranked' && <UnrankedTag />}</td>
                   <td class="num">{m.teamAScore} - {m.teamBScore}</td>
                   <td class="num muted">{m.winner ? winnerLabel(m.winner) : ''}</td>
                 </tr>
