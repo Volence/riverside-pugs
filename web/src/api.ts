@@ -1001,6 +1001,15 @@ export interface ProfileMatch extends MatchSummary {
   placedRank?: string | null;
 }
 
+/** src/playerQueries.ts UnrankedProfile: a profile's Unranked section. */
+export interface UnrankedProfile {
+  totals: { games: number; wins: number; losses: number; siDamage: number; siKills: number; commonKills: number; ffDealt: number; revives: number };
+  /** Public skill-stat totals, keyed by stat. */
+  statTotals: Record<string, number>;
+  /** Newest first; `saferoom` marks a Saferoom Night game. */
+  matches: (ProfileMatch & { saferoom: boolean })[];
+}
+
 export interface SocialLink {
   platform: string;
   label: string;
@@ -1171,9 +1180,10 @@ export interface Profile {
     revives: number;
   };
   matches: ProfileMatch[];
-  /** Saferoom Night games, newest first, in none of the numbers. Optional so
-   *  an older response still renders. */
-  saferoomMatches?: ProfileMatch[];
+  /** Unranked queue games and Saferoom Night games, in none of the numbers
+   *  above and the same in every season view. Optional so an older response
+   *  still renders. */
+  unranked?: UnrankedProfile;
   /** Events played, newest first. Optional so an older response still renders. */
   events?: ProfileEvent[];
   history: { matchId: number; sr: number }[];

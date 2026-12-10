@@ -134,15 +134,15 @@ describe('Saferoom Night games on the site', () => {
     return id;
   }
 
-  it('lists it under saferoomMatches on the profile, never under matches or the totals', async () => {
+  it('lists it under unranked.matches on the profile, never under matches or the totals', async () => {
     const id = seedSaferoom();
     const body = (await app.inject({ method: 'GET', url: `/api/players/${P1}` })).json();
-    expect(body.saferoomMatches.map((m: { id: number }) => m.id)).toEqual([id]);
-    expect(body.saferoomMatches[0]).toMatchObject({ result: 'loss', teamAScore: 400, teamBScore: 500 });
+    expect(body.unranked.matches.map((m: { id: number }) => m.id)).toEqual([id]);
+    expect(body.unranked.matches[0]).toMatchObject({ result: 'loss', teamAScore: 400, teamBScore: 500, saferoom: true });
     expect(body.matches).toEqual([]);
     expect(body.totals.games).toBe(0);
     const career = (await app.inject({ method: 'GET', url: `/api/players/${P1}?season=career` })).json();
-    expect(career.saferoomMatches.map((m: { id: number }) => m.id)).toEqual([id]);
+    expect(career.unranked.matches.map((m: { id: number }) => m.id)).toEqual([id]);
     expect(career.totals.games).toBe(0);
     expect(career.record).toEqual({ wins: 0, losses: 0 });
   });

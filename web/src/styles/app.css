@@ -5282,6 +5282,9 @@ tr.is-selected td { background: color-mix(in srgb, var(--accent) 8%, transparent
 .prof__account > .panel { margin: 0; }
 .prof__account-title { margin: 0; }
 .prof__when-short { display: none; }
+/* The Unranked section: its figures sit between the copy and the games. */
+.prof__unranked .prof__totals-list { margin: var(--sp-3) 0 var(--sp-4); }
+.prof__note { margin-left: var(--sp-2); font-size: var(--fs-label); }
 .profawards__list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .profaward { display: inline-flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); background: var(--surface-2); border: 1px solid var(--border); border-left: 2px solid var(--rating); font-size: var(--fs-dense); color: var(--text-bright); }
 .profaward__count { font-family: var(--font-display); color: var(--rating); letter-spacing: 0.02em; }
