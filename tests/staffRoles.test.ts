@@ -18,3 +18,14 @@ describe('staff and caster roles (discord_staff_role_id)', () => {
     expect(staffRoleIdsOf(null)).toEqual([]);
   });
 });
+
+describe('Saferoom Night voice roles (saferoom_voice_role_ids)', () => {
+  it('takes role ids separated by commas, and empty', () => {
+    expect(validateSetting('saferoom_voice_role_ids', '1579710068809793606,1579951408378286110  1579710068809793606'))
+      .toEqual({ ok: true, value: '1579710068809793606, 1579951408378286110' });
+    expect(validateSetting('saferoom_voice_role_ids', '')).toEqual({ ok: true, value: '' });
+  });
+  it('refuses a role name', () => {
+    expect(validateSetting('saferoom_voice_role_ids', 'Saferoom Mentor').ok).toBe(false);
+  });
+});

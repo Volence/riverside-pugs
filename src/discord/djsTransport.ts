@@ -494,21 +494,39 @@ export async function createDjsTransport(cfg: DiscordConfig): Promise<BotTranspo
   /** The one overwrite an open (Saferoom Nights) category or channel has:
    *  the bot itself, so it can manage the channels and move people. No
    *  @everyone overwrite, so the guild's own defaults let everyone in. */
-  const openOverwrites = () => [{
-    id: client.user!.id, type: OverwriteType.Member,
-    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.MoveMembers, PermissionFlagsBits.ManageChannels],
-  }];
-  const makeOpenVoice = async (categoryId: string, name: string) => (await guild.channels.create({
-    name, type: ChannelType.GuildVoice, parent: categoryId, permissionOverwrites: openOverwrites(),
+  const openOverwrites = async (viewRoleIds: string[] = []) => {
+    const bot = {
+      id: client.user!.id, type: OverwriteType.Member,
+      allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.MoveMembers, PermissionFlagsBits.ManageChannels],
+    };
+    if (viewRoleIds.length === 0) return [bot];
+    // Limited to some roles: hidden from @everyone, those roles let in. A
+    // role id that names no role would fail the create, so it is left out.
+    const roles: string[] = [];
+    for (const id of viewRoleIds) {
+      if (await guild.roles.fetch(id).catch(() => null)) roles.push(id);
+      else console.error(`[discord] Saferoom voice role ${id} is not a role in this server; leaving it out`);
+    }
+    return [
+      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect] },
+      ...roles.map((id) => ({
+        id, type: OverwriteType.Role,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak],
+      })),
+      bot,
+    ];
+  };
+  const makeOpenVoice = async (categoryId: string, name: string, viewRoleIds?: string[]) => (await guild.channels.create({
+    name, type: ChannelType.GuildVoice, parent: categoryId, permissionOverwrites: await openOverwrites(viewRoleIds),
   })).id;
 
   const voice: VoiceOps = {
-    async createOpenCategory(name, firstChannel) {
+    async createOpenCategory(name, firstChannel, viewRoleIds) {
       const category = await guild.channels.create({
-        name, type: ChannelType.GuildCategory, permissionOverwrites: openOverwrites(),
+        name, type: ChannelType.GuildCategory, permissionOverwrites: await openOverwrites(viewRoleIds),
       });
       try {
-        return { categoryId: category.id, channelId: await makeOpenVoice(category.id, firstChannel) };
+        return { categoryId: category.id, channelId: await makeOpenVoice(category.id, firstChannel, viewRoleIds) };
       } catch (err) {
         // Take the empty category back down: nothing records it anywhere else.
         await removeChannel(category.id).catch((e: unknown) => {
@@ -517,8 +535,8 @@ export async function createDjsTransport(cfg: DiscordConfig): Promise<BotTranspo
         throw err;
       }
     },
-    async createOpenVoice(categoryId, name) {
-      return makeOpenVoice(categoryId, name);
+    async createOpenVoice(categoryId, name, viewRoleIds) {
+      return makeOpenVoice(categoryId, name, viewRoleIds);
     },
     async createMatchChannels(name, teamA, teamB, staffRoleIds, opts) {
       const r = await createChannelSet(name, [teamA, teamB], staffRoleIds, opts?.privateView ?? false);

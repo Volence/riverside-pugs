@@ -12,8 +12,12 @@ class FakeVoice {
   log: string[] = [];
   failCreate = false;
   failDelete = new Set<string>();
+  /** The view roles each create call was given, by channel name. */
+  roles = new Map<string, string[] | undefined>();
   ops = {
-    createOpenCategory: async (name: string, first: string) => {
+    createOpenCategory: async (name: string, first: string, viewRoleIds?: string[]) => {
+      this.roles.set(name, viewRoleIds);
+      this.roles.set(first, viewRoleIds);
       if (this.failCreate) throw new Error('missing permissions');
       const categoryId = `c${this.next++}`;
       this.channels.set(categoryId, { name, parent: null, members: new Set() });
@@ -22,7 +26,8 @@ class FakeVoice {
       this.log.push(`create ${name}`, `create ${first}`);
       return { categoryId, channelId };
     },
-    createOpenVoice: async (categoryId: string, name: string) => {
+    createOpenVoice: async (categoryId: string, name: string, viewRoleIds?: string[]) => {
+      this.roles.set(name, viewRoleIds);
       if (this.failCreate) throw new Error('missing permissions');
       const id = `c${this.next++}`;
       this.channels.set(id, { name, parent: categoryId, members: new Set() });
@@ -63,6 +68,22 @@ beforeEach(() => {
 });
 
 describe('SaferoomVoice.ensureNight / ensureGame', () => {
+  it('saferoom_voice_role_ids limits every channel to those roles', async () => {
+    setSetting(db, 'saferoom_voice_role_ids', '1579710068809793606, 1579951408378286110, 1539967662388551791');
+    const game = addGame(db, night.id);
+    await sv.ensureGame(game.id);
+    const want = ['1579710068809793606', '1579951408378286110', '1539967662388551791'];
+    const names = ['Saferoom Night', 'Meetup', `Game ${game.number} · A`, `Game ${game.number} · B`];
+    for (const name of names) expect(fv.roles.get(name)).toEqual(want);
+  });
+
+  it('no saferoom_voice_role_ids: the channels stay open to everyone', async () => {
+    const game = addGame(db, night.id);
+    await sv.ensureGame(game.id);
+    const names = ['Saferoom Night', 'Meetup', `Game ${game.number} · A`, `Game ${game.number} · B`];
+    for (const name of names) expect(fv.roles.get(name)).toEqual([]);
+  });
+
   it('makes the Saferoom Night category with Meetup once, ids on the row', async () => {
     await sv.ensureNight(night.id);
     await sv.ensureNight(night.id);
