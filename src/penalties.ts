@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import { getSetting } from './settings.js';
 import { publishAdminEvent } from './adminFeed.js';
+import { queueModeOfMatch, type QueueMode } from './queueMode.js';
 
 export type PenaltyKind = 'ready_fail' | 'no_show';
 
@@ -19,10 +20,14 @@ function windowDays(db: DB): number {
   return Number.isFinite(n) && n > 0 ? n : 7;
 }
 
-function ladder(db: DB, kind: PenaltyKind): number[] {
-  const [key, fallback] = kind === 'no_show'
+/** One kind's ladder for one queue. Unranked has its own settings
+ *  (unranked_ + the ranked key, seeded from the ranked value), with the same
+ *  defaults when a row cannot be read. */
+function ladder(db: DB, kind: PenaltyKind, queue: QueueMode = 'ranked'): number[] {
+  const [base, fallback] = kind === 'no_show'
     ? ['noshow_penalty_minutes', DEFAULT_NOSHOW_LADDER]
     : ['penalty_minutes', DEFAULT_LADDER];
+  const key = queue === 'unranked' ? `unranked_${base}` : base;
   try {
     const v = JSON.parse(getSetting(db, key) ?? '');
     if (Array.isArray(v) && v.length && v.every((x) => Number.isInteger(x) && x > 0)) return v;
@@ -30,11 +35,16 @@ function ladder(db: DB, kind: PenaltyKind): number[] {
   return fallback;
 }
 
-/** Note an offense. No-op when penalties are switched off. */
-export function recordPenalty(db: DB, steamid: string, kind: PenaltyKind, matchId: number | null, now = new Date()): void {
+/** Note an offense, on the one record both queues share. No-op when
+ *  penalties are switched off. `queue` is the queue it came from; left out,
+ *  it is the match's (a no-show), and ranked when there is no match to ask. */
+export function recordPenalty(
+  db: DB, steamid: string, kind: PenaltyKind, matchId: number | null, now = new Date(), queue?: QueueMode,
+): void {
   if (!enabled(db)) return;
-  db.prepare('INSERT INTO penalties (player_id, kind, match_id, created_at) VALUES (?, ?, ?, ?)')
-    .run(steamid, kind, matchId, now.toISOString());
+  const q = queue ?? queueModeOfMatch(db, matchId) ?? 'ranked';
+  db.prepare('INSERT INTO penalties (player_id, kind, match_id, created_at, queue) VALUES (?, ?, ?, ?, ?)')
+    .run(steamid, kind, matchId, now.toISOString(), q);
   publishAdminEvent({ kind: 'penalty', steamid, penalty: kind, matchId });
 }
 
@@ -52,21 +62,39 @@ export interface ActiveTimeout {
   offenses: number;
   /** Which ladder the timeout came from. */
   kind: PenaltyKind;
+  /** The queue of the offense whose end is being served. */
+  queue: QueueMode;
 }
 
-/** One ladder's timeout, or null when it is not running at `now`. */
+/**
+ * One kind's timeout, or null when it is not running at `now`.
+ *
+ * Both queues' offenses of the kind count together, oldest first. Each one
+ * ends at its own time plus its own queue's ladder at its place in that
+ * count, and the timeout is the latest of those ends: the newest offense's
+ * queue picks the ladder and the shared count the rung, and a later offense
+ * on a shorter ladder never cuts short an end already running (spec
+ * 2026-12-08, Penalties). For one queue on a ladder that never goes down,
+ * the latest end is the newest offense's, as it always was.
+ */
 function ladderTimeout(db: DB, steamid: string, kind: PenaltyKind, now: Date): ActiveTimeout | null {
   const since = new Date(now.getTime() - windowDays(db) * 24 * 60 * 60 * 1000).toISOString();
   const rows = db.prepare(
-    `SELECT created_at FROM penalties
+    `SELECT created_at, queue FROM penalties
      WHERE player_id = ? AND kind = ? AND cleared_at IS NULL AND created_at >= ? AND created_at <= ?
-     ORDER BY created_at DESC`,
-  ).all(steamid, kind, since, now.toISOString()) as { created_at: string }[];
+     ORDER BY created_at, id`,
+  ).all(steamid, kind, since, now.toISOString()) as { created_at: string; queue: QueueMode }[];
   if (rows.length === 0) return null;
-  const steps = ladder(db, kind);
-  const minutes = steps[Math.min(rows.length, steps.length) - 1];
-  const until = new Date(Date.parse(rows[0].created_at) + minutes * 60_000);
-  return until > now ? { until, offenses: rows.length, kind } : null;
+  const steps = { ranked: ladder(db, kind, 'ranked'), unranked: ladder(db, kind, 'unranked') };
+  let until = -Infinity;
+  let queue: QueueMode = 'ranked';
+  for (const [i, r] of rows.entries()) {
+    const ls = steps[r.queue];
+    const end = Date.parse(r.created_at) + ls[Math.min(i + 1, ls.length) - 1] * 60_000;
+    // A tie goes to the newer offense, whose queue picked the ladder.
+    if (end >= until) { until = end; queue = r.queue; }
+  }
+  return until > now.getTime() ? { until: new Date(until), offenses: rows.length, kind, queue } : null;
 }
 
 /**
@@ -76,8 +104,10 @@ function ladderTimeout(db: DB, steamid: string, kind: PenaltyKind, now: Date): A
  * penalty_minutes and no-shows climb noshow_penalty_minutes, so a player's
  * first no-show costs the no-show rung one however many ready checks they
  * missed, and the other way about. The window is shared. Each ladder is timed
- * from its own most recent offense, so an old one cannot keep someone out, and
- * the player serves whichever of the two ends later.
+ * from its own offenses (ladderTimeout), so an old one cannot keep someone
+ * out, and the player serves whichever of the two ends later. Both queues
+ * share the record: a timeout from either blocks both (owner, 2026-12-08),
+ * and an Unranked offense climbs the unranked_ copy of its ladder.
  */
 export function activeTimeout(db: DB, steamid: string, now = new Date()): ActiveTimeout | null {
   if (!enabled(db)) return null;
@@ -144,14 +174,15 @@ export function clearMatchNoShows(db: DB, matchId: number, by: string, now = new
 
 /**
  * The queue timeout one recorded offense handed out when it was recorded:
- * its rung on its own ladder, counted the way ladderTimeout counts, over the
- * window up to and including it. Null for no such row. Cleared rows still
- * answer, with `cleared` set, so a record can say what was taken back.
+ * its rung on its own queue's ladder for its kind, counted the way
+ * ladderTimeout counts (both queues), over the window up to and including
+ * it. Null for no such row. Cleared rows still answer, with `cleared` set, so
+ * a record can say what was taken back.
  */
 export function offenseTimeout(db: DB, penaltyId: number):
   { minutes: number; offense: number; windowDays: number; cleared: boolean } | null {
-  const row = db.prepare('SELECT player_id, kind, created_at, cleared_at FROM penalties WHERE id = ?').get(penaltyId) as
-    { player_id: string; kind: PenaltyKind; created_at: string; cleared_at: string | null } | undefined;
+  const row = db.prepare('SELECT player_id, kind, created_at, cleared_at, queue FROM penalties WHERE id = ?').get(penaltyId) as
+    { player_id: string; kind: PenaltyKind; created_at: string; cleared_at: string | null; queue: QueueMode } | undefined;
   if (!row) return null;
   const since = new Date(Date.parse(row.created_at) - windowDays(db) * 24 * 60 * 60 * 1000).toISOString();
   // Offenses cleared since are left out, as ladderTimeout leaves them out:
@@ -160,7 +191,7 @@ export function offenseTimeout(db: DB, penaltyId: number):
     `SELECT COUNT(*) AS n FROM penalties WHERE player_id = ? AND kind = ? AND created_at >= ? AND created_at <= ?
        AND (cleared_at IS NULL OR id = ?)`,
   ).get(row.player_id, row.kind, since, row.created_at, penaltyId) as { n: number }).n;
-  const steps = ladder(db, row.kind);
+  const steps = ladder(db, row.kind, row.queue);
   return { minutes: steps[Math.min(n, steps.length) - 1], offense: n, windowDays: windowDays(db), cleared: row.cleared_at !== null };
 }
 
@@ -171,12 +202,18 @@ export interface PenaltyRow {
   createdAt: string;
   clearedBy: string | null;
   clearedAt: string | null;
+  /** The queue the offense came from. */
+  queue: QueueMode;
 }
 
 export function penaltyHistory(db: DB, steamid: string, limit = 50): PenaltyRow[] {
   return (db.prepare('SELECT * FROM penalties WHERE player_id = ? ORDER BY id DESC LIMIT ?').all(steamid, limit) as {
     id: number; kind: PenaltyKind; match_id: number | null; created_at: string; cleared_by: string | null; cleared_at: string | null;
-  }[]).map((r) => ({ id: r.id, kind: r.kind, matchId: r.match_id, createdAt: r.created_at, clearedBy: r.cleared_by, clearedAt: r.cleared_at }));
+    queue: QueueMode;
+  }[]).map((r) => ({
+    id: r.id, kind: r.kind, matchId: r.match_id, createdAt: r.created_at, clearedBy: r.cleared_by, clearedAt: r.cleared_at,
+    queue: r.queue,
+  }));
 }
 
 /** Offenses in the window, cleared or not excluded, for the admin player list. */

@@ -1340,7 +1340,12 @@ export interface AdminPlayerDetail extends AdminPlayerRow {
   bans: AdminBan[];
   notes: { id: number; authorId: string; authorName: string | null; text: string; createdAt: string }[];
   matches: { id: number; campaign: string; state: string; endedAt: string | null; winner: string | null; team: string; connectedAt: string | null }[];
-  penalties: { id: number; kind: string; matchId: number | null; createdAt: string; clearedBy: string | null; clearedAt: string | null }[];
+  /** `queue`: which queue the offense came from (both share one record).
+   *  Absent from an older server, which only had ranked. */
+  penalties: {
+    id: number; kind: string; matchId: number | null; createdAt: string; clearedBy: string | null; clearedAt: string | null;
+    queue?: 'ranked' | 'unranked';
+  }[];
   timeout: QueueTimeout | null;
   tickets: TicketSummary[];
   /** Connects that ended before the player was in game, on a map that forced

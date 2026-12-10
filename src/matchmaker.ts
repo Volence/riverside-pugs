@@ -1190,7 +1190,7 @@ export class Matchmaker {
       // renders them within seconds.
       this.failures.set(id, { ready: [...ready], notReady: [...notReady] });
       if (this.failures.size > 20) this.failures.delete(this.failures.keys().next().value!);
-      for (const p of notReady) recordPenalty(this.db, p, 'ready_fail', null);
+      for (const p of notReady) recordPenalty(this.db, p, 'ready_fail', null, new Date(), mode);
       // Everyone who was in it, on both sides of the reason.
       for (const p of [...ready, ...notReady]) {
         this.notices.set(p, { notReady: [...notReady], youWereReady: ready.includes(p), ...this.noticeMode(mode) });
