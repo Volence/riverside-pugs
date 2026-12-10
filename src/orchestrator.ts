@@ -189,8 +189,8 @@ export class RealOrchestrator implements Orchestrator {
   }
 
   async setupMatch(matchId: number): Promise<void> {
-    const match = this.db.prepare('SELECT id, campaign FROM matches WHERE id = ?').get(matchId) as
-      | { id: number; campaign: string }
+    const match = this.db.prepare('SELECT id, campaign, kind FROM matches WHERE id = ?').get(matchId) as
+      | { id: number; campaign: string; kind: string }
       | undefined;
     if (!match) return;
 
@@ -393,7 +393,7 @@ export class RealOrchestrator implements Orchestrator {
     }
 
     if (live) {
-      this.notify(`🎮 Match #${matchId} is live: ${campaignDisplayName(this.db, match.campaign)} on ${server.name}`);
+      this.notify(`🎮 ${feedName(match.kind)} #${matchId} is live: ${campaignDisplayName(this.db, match.campaign)} on ${server.name}`);
     }
   }
 
@@ -498,8 +498,8 @@ export class RealOrchestrator implements Orchestrator {
 
   async finishMatch(matchId: number): Promise<FinishOutcome> {
     const match = this.db
-      .prepare('SELECT id, state, campaign, server_id, token, booking_id, saferoom_game_id FROM matches WHERE id = ?')
-      .get(matchId) as (MatchRow & { booking_id: number | null; saferoom_game_id: number | null }) | undefined;
+      .prepare('SELECT id, state, campaign, server_id, token, booking_id, saferoom_game_id, kind FROM matches WHERE id = ?')
+      .get(matchId) as (MatchRow & { booking_id: number | null; saferoom_game_id: number | null; kind: string }) | undefined;
     if (!match || match.state !== 'live' || match.server_id === null || match.token === null) return 'skipped';
     const server = getServer(this.db, match.server_id);
     if (!server) return 'skipped';
@@ -611,12 +611,18 @@ export class RealOrchestrator implements Orchestrator {
       // as for its start (src/selfStarted.ts). Its match page stays public.
       if (dump && match.saferoom_game_id === null) {
         const winnerText = dump.winner === 'draw' ? 'Draw' : dump.winner === 'a' ? 'Team A wins' : 'Team B wins';
-        this.notify(`🏁 Match #${matchId} final: Team A ${dump.totalA}, Team B ${dump.totalB}. ${winnerText}!`);
+        this.notify(`🏁 ${feedName(match.kind)} #${matchId} final: Team A ${dump.totalA}, Team B ${dump.totalB}. ${winnerText}!`);
       }
       return 'completed';
     }
     return 'retry';
   }
+}
+
+/** What the PUG feed calls a match: an Unranked game says so, anything
+ *  else keeps the line it always had. */
+function feedName(kind: string): string {
+  return kind === 'unranked' ? 'Unranked' : 'Match';
 }
 
 /** Run a pug-match server command and require it to answer PUGOK. The plugin
@@ -632,7 +638,8 @@ async function expectPugOk(rcon: RconClient, cmd: string): Promise<string> {
 /** The ready-up panel's first line: the match's season and number, so the
  *  season name an admin sets on the site reaches the game without a cfg
  *  change. l4dready reads it into a 64-byte buffer (63 bytes kept) and adds
- *  "  ·  riversidepug.com" in a separate, larger one.
+ *  "  ·  riversidepug.com" in a separate, larger one. An Unranked game is
+ *  "Unranked #N", with no season name.
  *
  *  A health-run scored match (the rule is decided before this is sent) gets
  *  " - Health-run scoring" right after the stock line, the season name
@@ -641,8 +648,11 @@ async function expectPugOk(rcon: RconClient, cmd: string): Promise<string> {
  *  shows "S1 - PUG #1234 - Health-". The clean fix is widening Config[25] in
  *  that plugin in the deploy repo. */
 export function readyNotice(db: DB, matchId: number): string {
-  const row = db.prepare('SELECT s.name, m.scoring_rule FROM matches m LEFT JOIN seasons s ON s.id = m.season_id WHERE m.id = ?')
-    .get(matchId) as { name: string | null; scoring_rule: string } | undefined;
+  const row = db.prepare('SELECT s.name, m.scoring_rule, m.kind FROM matches m LEFT JOIN seasons s ON s.id = m.season_id WHERE m.id = ?')
+    .get(matchId) as { name: string | null; scoring_rule: string; kind: string } | undefined;
+  // An Unranked game is no part of the season: no season name, and the
+  // line is short enough that the health-run mark always fits.
+  if (row?.kind === 'unranked') return `Unranked #${matchId}${row.scoring_rule === 'hr2' ? READY_NOTICE_HR : ''}`;
   const season = row?.name ? consoleText(row.name, 40).trim() : '';
   const line = (name: string) => (name ? `${name} - PUG #${matchId}` : `Riverside PUG #${matchId}`);
   if (row?.scoring_rule !== 'hr2') return line(season);

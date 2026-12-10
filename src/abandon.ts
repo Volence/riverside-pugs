@@ -7,9 +7,11 @@ import { publishBanChange } from './banEvents.js';
 import { noteMatchAborted } from './matchAborts.js';
 import { applyAbandonPenalty } from './rating.js';
 import { resolveAlias } from './aliases.js';
+import { getSetting } from './settings.js';
+import { queueModeOfMatch, type QueueMode } from './queueMode.js';
 
-/** Abandon bans escalate within this window: 1 day, then 3, then 7. */
-const LADDER_MINUTES = [1440, 4320, 10080];
+/** Ranked abandon bans escalate within this window: 1 day, then 3, then 7. */
+export const RANKED_ABANDON_LADDER = [1440, 4320, 10080];
 const WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
@@ -22,13 +24,26 @@ const WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
  * (liftExpiredBans), and so does one a human lifted only after it had already
  * run out, since that one was served in full.
  */
-export function abandonBanMinutes(db: DB, steamid: string, now = new Date()): number {
+export function abandonBanMinutes(db: DB, steamid: string, now = new Date(), queue: QueueMode = 'ranked'): number {
   const n = abandonsSince(db, steamid, new Date(now.getTime() - WINDOW_MS));
-  return LADDER_MINUTES[Math.min(n, LADDER_MINUTES.length - 1)];
+  const ladder = queue === 'unranked' ? unrankedAbandonLadder(db) : RANKED_ABANDON_LADDER;
+  return ladder[Math.min(n, ladder.length - 1)];
+}
+
+/** The Unranked abandon ladder (unranked_abandon_ban_minutes, owner decision
+ *  6), the ranked one when the row is not a list of positive whole minutes.
+ *  The tally it is climbed by is shared with ranked (abandonsSince). */
+export function unrankedAbandonLadder(db: DB): number[] {
+  try {
+    const v = JSON.parse(getSetting(db, 'unranked_abandon_ban_minutes') ?? '');
+    if (Array.isArray(v) && v.length && v.every((x) => Number.isInteger(x) && x > 0)) return v;
+  } catch { /* fall through to the ranked ladder */ }
+  return RANKED_ABANDON_LADDER;
 }
 
 /** Abandon bans on record since `since`, counted as abandonBanMinutes counts
- *  them: a ban staff lifted by hand before it ran out does not count. The
+ *  them: a ban staff lifted by hand before it ran out does not count. Both
+ *  queues' abandons count, by the shared `Abandoned match #N` reason. The
  *  draft desk shows it as PUG reliability (drafts plan D1 Ruling 8). */
 export function abandonsSince(db: DB, steamid: string, since: Date): number {
   return (db.prepare(
@@ -155,7 +170,8 @@ export interface RecordedAbandon { steamid: string; minutes: number; reason: str
 /**
  * Put quitters on record for one match: a match_abandons row and an abandon
  * ban each (owner ruling 2026-10-10: every player who runs out of reconnect
- * time is a quitter, and each gets their own ban on their own ladder). Only
+ * time is a quitter, and each gets their own ban on their own ladder, the
+ * match's queue's ladder on the tally both queues share). Only
  * rostered players, and only ones not already on record, so a repeat is a
  * no-op. Call inside the caller's transaction; publish the bans after it
  * commits (publishRecorded), never inside it (see insertBan).
@@ -170,11 +186,12 @@ export function recordAbandons(
     `INSERT INTO match_abandons (match_id, player_id, team, decided, gap, ceiling, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
+  const queue = queueModeOfMatch(db, matchId) ?? 'ranked';
   const out: RecordedAbandon[] = [];
   for (const steamid of new Set(steamids)) {
     const row = teamOf.get(matchId, steamid) as { team: 'a' | 'b' } | undefined;
     if (!row || has.get(matchId, steamid)) continue;
-    const minutes = abandonBanMinutes(db, steamid);
+    const minutes = abandonBanMinutes(db, steamid, new Date(), queue);
     const reason = `Abandoned match #${matchId}`;
     ins.run(matchId, steamid, row.team, decided, gg?.gap ?? null, gg?.ceiling ?? null, new Date().toISOString());
     insertBan(db, steamid, 'system', reason, minutes);

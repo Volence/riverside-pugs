@@ -1,6 +1,7 @@
 import type { DB } from '../db.js';
 import type { Matchmaker } from '../matchmaker.js';
 import { QUEUE_SIZE } from '../queue.js';
+import { unrankedQueueEnabled } from '../queueMode.js';
 import { campaignDisplayName } from '../campaignRegistry.js';
 import { playerByDiscordId } from '../players.js';
 import { statDef } from '../statKeys.js';
@@ -242,8 +243,13 @@ function queue(deps: CommandDeps): InteractionReply {
   // Escaped plain form, same reasoning as /leaderboard: an embed description
   // still renders markdown, and a queue of eight mentions is noisy.
   const names = q.players.map((p, n) => `\`${n + 1}\` ${plainLabelEscaped(identityOf(deps.db, p.steamid))}`).join('\n') || '_empty_';
+  // The Unranked queue's count, while it is on. A count only: its names are
+  // on its own card in its own channel.
+  const unranked = unrankedQueueEnabled(deps.db)
+    ? `\n\nUnranked ${deps.matchmaker.publicQueue('unranked').count}/${QUEUE_SIZE}`
+    : '';
   return priv({
-    embeds: [{ title: `Queue ${q.count}/${QUEUE_SIZE}`, color: COLOR, description: names }],
+    embeds: [{ title: `Queue ${q.count}/${QUEUE_SIZE}`, color: COLOR, description: `${names}${unranked}` }],
   });
 }
 

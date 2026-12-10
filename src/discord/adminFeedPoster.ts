@@ -108,9 +108,10 @@ export class AdminFeedPoster {
       case 'admin_action': return { text: this.actionText(e), color: COLOR.action };
       case 'penalty': {
         const t = activeTimeout(this.deps.db, e.steamid);
+        const unranked = e.queue === 'unranked';
         const what = e.penalty === 'no_show'
-          ? `never connected to match${e.matchId ? ` [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})` : ''}`
-          : 'missed a ready check';
+          ? `never connected to ${unranked ? 'Unranked ' : ''}match${e.matchId ? ` [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})` : ''}`
+          : unranked ? 'missed an Unranked ready check' : 'missed a ready check';
         const minutes = t ? Math.round((t.until.getTime() - Date.now()) / 60_000) : 0;
         // The timeout is whichever ladder ends later, which need not be the
         // kind this line is about, so it says which one it is counting.

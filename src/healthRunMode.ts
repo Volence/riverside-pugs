@@ -63,14 +63,18 @@ export interface RuleInputs {
   hr_pick: number | null;
 }
 
-/** Only a queue PUG can be health-run. Scrims, tournament games, bookings
- *  and matches started in game are always stock in this build. */
-export const healthRunEligible = (m: Pick<RuleInputs, 'origin' | 'kind' | 'booking_id'>): boolean =>
-  m.origin === 'queue' && (m.kind ?? 'pug') === 'pug' && m.booking_id === null;
+/** Only a queue game, ranked PUG or Unranked, can be health-run (a row with
+ *  no kind counts as a PUG). Scrims, tournament games, bookings and matches
+ *  started in game are always stock in this build. */
+export const healthRunEligible = (m: Pick<RuleInputs, 'origin' | 'kind' | 'booking_id'>): boolean => {
+  const kind = m.kind ?? 'pug';
+  return m.origin === 'queue' && (kind === 'pug' || kind === 'unranked') && m.booking_id === null;
+};
 
-/** The decision table: health-run when the setting is all_pugs, or the
- *  setting is selected and staff picked the match; stock otherwise (and
- *  always for a match that is not a queue PUG). */
+/** The decision table, for a queue game (a ranked PUG or an Unranked
+ *  match, healthRunEligible): health-run when the setting is all_pugs, or
+ *  the setting is selected and staff picked the match; stock otherwise, and
+ *  always for a match that is not a queue game. */
 export function decideScoringRule(mode: HealthRunRealMode, m: RuleInputs): ScoringRule {
   if (!healthRunEligible(m)) return 'std';
   if (mode === 'all_pugs') return 'hr2';
@@ -125,6 +129,9 @@ export interface HrPickView {
 
 export const PICK_LOCKED_REASON =
   'Locked: the scoring mode was already sent to the server for this match. A pick can only change before that.';
+/** Why the pick control is off for a match that is not a queue game. Both
+ *  queues' games pass healthRunEligible (an Unranked match can be picked
+ *  too); this staff-facing copy says "queue PUGs" for both kinds. */
 export const PICK_NOT_PUG_REASON =
   'Only queue PUGs can be picked. Scrims, tournament games, bookings and matches started in game use the stock scoring.';
 export const PICK_OFF_REASON =

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../src/db.js';
-import { completedPug } from '../src/matchKinds.js';
+import { completedPug, completedUnranked } from '../src/matchKinds.js';
+import * as queueMode from '../src/queueMode.js';
+import { queueModeOfKind } from '../src/queueMode.js';
 import { applyMatchRatings, recomputeSeasonRatings } from '../src/rating.js';
 import { seedPlayers, seedMatch } from './weeklyFixtures.js';
 
@@ -15,6 +17,40 @@ describe('completedPug', () => {
   it('builds the fragment with and without an alias', () => {
     expect(completedPug('m')).toBe("m.state = 'completed' AND m.kind = 'pug'");
     expect(completedPug()).toBe("state = 'completed' AND kind = 'pug'");
+  });
+});
+
+describe('queue mode helpers', () => {
+  it('bodyQueueMode reads a request body\'s mode from src/queueMode.ts: absent is ranked, anything else is refused', () => {
+    expect(queueMode.BAD_MODE).toBe('mode must be ranked or unranked');
+    expect(queueMode.bodyQueueMode(undefined)).toBe('ranked');
+    expect(queueMode.bodyQueueMode({})).toBe('ranked');
+    expect(queueMode.bodyQueueMode({ mode: 'ranked' })).toBe('ranked');
+    expect(queueMode.bodyQueueMode({ mode: 'unranked' })).toBe('unranked');
+    expect(queueMode.bodyQueueMode({ mode: 'nope' })).toBeNull();
+    expect(queueMode.bodyQueueMode({ mode: null })).toBeNull();
+  });
+});
+
+describe('completedUnranked', () => {
+  it('completedUnranked counts unranked queue games and completed Saferoom games, nothing else', () => {
+    const db = openDb(':memory:');
+    const ins = db.prepare('INSERT INTO matches (season_id, state, campaign, kind, saferoom_night_id) VALUES (1, ?, ?, ?, ?)');
+    const add = (state: string, kind: string, night: number | null) => Number(ins.run(state, 'no_mercy', kind, night).lastInsertRowid);
+    add('completed', 'pug', null);
+    add('completed', 'scrim', null);
+    const saferoom = add('completed', 'scrim', 1);
+    const unranked = add('completed', 'unranked', null);
+    add('aborted', 'unranked', null);
+    const ids = (db.prepare(`SELECT id FROM matches m WHERE ${completedUnranked('m')} ORDER BY id`).all() as { id: number }[]).map((r) => r.id);
+    expect(ids).toEqual([saferoom, unranked]);
+  });
+
+  it('queueModeOfKind maps pug and unranked, nothing else', () => {
+    expect(queueModeOfKind('pug')).toBe('ranked');
+    expect(queueModeOfKind('unranked')).toBe('unranked');
+    expect(queueModeOfKind('scrim')).toBeNull();
+    expect(queueModeOfKind(null)).toBeNull();
   });
 });
 

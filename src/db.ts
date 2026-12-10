@@ -1869,6 +1869,21 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   penalty_minutes: JSON.stringify([5, 15, 60, 1440]),
   // No-shows climb their own, steeper ladder (src/penalties.ts).
   noshow_penalty_minutes: JSON.stringify([60, 180, 1440]),
+  // The Unranked queue (docs/superpowers/specs/2026-12-08-unranked-queue-design.md).
+  // Off until staff turn it on. Ranked at the guard (of 8) takes everyone in
+  // both queues out of unranked. The ladders and the alert cooldown are
+  // copied from the ranked values at first open (SEEDED_FROM); these are the
+  // defaults for a database with no ranked value either. penalties_enabled
+  // and penalty_window_days are shared, not duplicated.
+  unranked_queue_enabled: '0',
+  unranked_ranked_guard: '6',
+  unranked_penalty_minutes: JSON.stringify([5, 15, 60, 1440]),
+  unranked_noshow_penalty_minutes: JSON.stringify([60, 180, 1440]),
+  unranked_abandon_ban_minutes: JSON.stringify([1440, 4320, 10080]),
+  discord_unranked_channel_id: '',
+  discord_unranked_role_id: '',
+  unranked_alert_threshold: '6',
+  unranked_alert_cooldown_minutes: '45',
   // Minimum shared matches before a with/against win rate is worth showing.
   // Its own knob rather than a reuse of standing_min_games for the reason
   // given in 5d2ae85: "we have played five together" and "is your per-match
@@ -2044,22 +2059,23 @@ const PRACTICE_LEASE_INDEXES = [
 ];
 
 /**
- * Rebuild `table` from CURRENT_DDL when its stored definition lacks `marker`
- * (a value a widened CHECK now allows). SQLite cannot alter a CHECK, so this is
- * its standard procedure: a new table from the current definition, copy the
- * shared columns, drop the old, rename, then the indexes (they go with the
- * dropped table). Foreign keys are off for the swap and back on after; nothing
- * may reference `table`, which the caller checks.
+ * SQLite cannot alter a CHECK, so a table whose CHECK changes is swapped for a
+ * new one, by its standard procedure: `createNew` makes `${table}_new`, the
+ * shared columns are copied (ids included), the old table is dropped, the new
+ * one renamed, then `indexes` are re-created (they go with the dropped table)
+ * and the AUTOINCREMENT sequence row is put back as it was, so a gap in the
+ * ids is kept and no id is ever handed out twice. Foreign keys are off for the
+ * swap (outside the transaction, where SQLite honours the pragma) and back on
+ * after. Other tables' REFERENCES name the table by name, so they point at the
+ * new one once it is renamed. No foreign_key_check: an old dangling row
+ * anywhere in the file would then fail every boot.
  */
-function widenCheck(db: DB, table: string, marker: string, indexes: string[]): void {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
-  if (!row || row.sql.includes(marker)) return;
-  const current = CURRENT_DDL[table];
-  if (!current) throw new Error(`widenCheck: no current definition for ${table}`);
+function swapTable(db: DB, table: string, createNew: string, indexes: string[]): void {
+  const seq = db.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(table) as { seq: number } | undefined;
   db.pragma('foreign_keys = OFF');
   try {
     db.transaction(() => {
-      db.exec(current.replace(`CREATE TABLE IF NOT EXISTS ${table} (`, `CREATE TABLE ${table}_new (`));
+      db.exec(createNew);
       const oldCols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
       const newCols = new Set((db.prepare(`PRAGMA table_info(${table}_new)`).all() as { name: string }[]).map((c) => c.name));
       const cols = oldCols.filter((c) => newCols.has(c)).join(', ');
@@ -2070,10 +2086,51 @@ function widenCheck(db: DB, table: string, marker: string, indexes: string[]): v
       db.exec(`DROP TABLE ${table}`);
       db.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`);
       for (const sql of indexes) db.exec(sql);
+      if (seq) {
+        db.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(table);
+        db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(table, seq.seq);
+      }
     })();
   } finally {
     db.pragma('foreign_keys = ON');
   }
+}
+
+/**
+ * Rebuild `table` from CURRENT_DDL when its stored definition lacks `marker`
+ * (a value a widened CHECK now allows), through swapTable. Nothing may
+ * reference `table`, which the caller checks.
+ */
+function widenCheck(db: DB, table: string, marker: string, indexes: string[]): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
+  if (!row || row.sql.includes(marker)) return;
+  const current = CURRENT_DDL[table];
+  if (!current) throw new Error(`widenCheck: no current definition for ${table}`);
+  swapTable(db, table, current.replace(`CREATE TABLE IF NOT EXISTS ${table} (`, `CREATE TABLE ${table}_new (`), indexes);
+}
+
+/** The matches.kind CHECK before the unranked queue (2026-12-08), and now. */
+export const MATCH_KIND_CHECK_V1 = "CHECK (kind IN ('pug','scrim','tournament'))";
+export const MATCH_KIND_CHECK = "CHECK (kind IN ('pug','scrim','tournament','unranked'))";
+
+/**
+ * Swap the CHECK text `from` for `to` in `table`'s stored definition, by
+ * rebuilding the table from that stored SQL (swapTable). Unlike widenCheck it
+ * needs no CURRENT_DDL copy, so it suits a table that grew by ensureColumn and
+ * that others reference. The table's own indexes (as stored) and its sequence
+ * row are kept. A no-op when the stored SQL already has `to`; throws when it
+ * has neither, rather than guess at a definition it does not recognise.
+ */
+export function rebuildWithCheck(db: DB, table: string, from: string, to: string): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
+  if (!row) throw new Error(`rebuildWithCheck: no table ${table}`);
+  if (row.sql.includes(to)) return;
+  if (!row.sql.includes(from)) throw new Error(`rebuildWithCheck: ${table} has neither the old nor the new CHECK`);
+  const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table) as { sql: string }[]).map((r) => r.sql);
+  const name = new RegExp(`^CREATE TABLE\\s+(["\`\\[]?)${table}(["\`\\]]?)\\s*\\(`);
+  if (!name.test(row.sql)) throw new Error(`rebuildWithCheck: cannot read the definition of ${table}`);
+  const createNew = row.sql.replace(from, () => to).replace(name, `CREATE TABLE ${table}_new (`);
+  swapTable(db, table, createNew, indexes);
 }
 
 const SERVER_HOLDS_VIEW = `CREATE VIEW open_server_holds AS
@@ -2900,7 +2957,15 @@ export function openDb(path: string): DB {
   // Competitive platform. Every row that exists today, and every row the queue
   // or an in-game !load creates, is a public PUG; only later code creates
   // other kinds. See src/matchKinds.ts and src/matchVisibility.ts.
-  ensureColumn(db, 'matches', 'kind', "TEXT NOT NULL DEFAULT 'pug' CHECK (kind IN ('pug','scrim','tournament'))");
+  ensureColumn(db, 'matches', 'kind', `TEXT NOT NULL DEFAULT 'pug' ${MATCH_KIND_CHECK}`);
+  // 'unranked' (the always-on Unranked queue, 2026-12-08) joined the kinds.
+  // Unlike widenCheck, this rebuilds from the stored SQL: matches gained 28
+  // columns by ensureColumn and is referenced by most tables. Ids, the
+  // sequence and the indexes are kept. A no-op once widened.
+  rebuildWithCheck(db, 'matches', MATCH_KIND_CHECK_V1, MATCH_KIND_CHECK);
+  // Which queue a ready-check fail or no-show came from: the newest offense's
+  // queue picks the timeout ladder (src/penalties.ts). Every older row is ranked.
+  ensureColumn(db, 'penalties', 'queue', "TEXT NOT NULL DEFAULT 'ranked' CHECK (queue IN ('ranked','unranked'))");
   ensureColumn(db, 'matches', 'visibility', "TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','participants','staff'))");
   // The rules and game config a match was played under, copied at creation.
   // NULL means a PUG created before rulesets existed: today's PUG rules.
@@ -3577,11 +3642,22 @@ export function openDb(path: string): DB {
   return db;
 }
 
+/** Settings whose first value is the ranked setting's value as it stands
+ *  when they are first seeded, so a tuned ranked ladder carries over. Once
+ *  seeded they are their own; DEFAULT_SETTINGS covers a missing source. */
+const SEEDED_FROM: Record<string, string> = {
+  unranked_penalty_minutes: 'penalty_minutes',
+  unranked_noshow_penalty_minutes: 'noshow_penalty_minutes',
+  unranked_alert_cooldown_minutes: 'queue_alert_cooldown_minutes',
+};
+
 function seed(db: DB): void {
   const seasonCount = db.prepare('SELECT COUNT(*) AS n FROM seasons').get() as { n: number };
   if (seasonCount.n === 0) {
     db.prepare('INSERT INTO seasons (name) VALUES (?)').run('Season 1');
   }
+  const copy = db.prepare('INSERT OR IGNORE INTO settings (key, value) SELECT ?, value FROM settings WHERE key = ?');
+  for (const [key, from] of Object.entries(SEEDED_FROM)) copy.run(key, from);
   const insert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) insert.run(key, value);
 }

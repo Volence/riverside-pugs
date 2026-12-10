@@ -7,6 +7,7 @@ import { fileReport, matchReportTargets } from '../tickets/filing.js';
 import { streamsView } from '../streamsView.js';
 import { sideGamesEnabled } from '../sideGames.js';
 import { dismissAbortNotices } from '../matchAborts.js';
+import { BAD_MODE, bodyQueueMode, unrankedQueueEnabled } from '../queueMode.js';
 
 export interface ApiRouteOpts {
   db: DB;
@@ -33,7 +34,9 @@ export async function apiRoutes(app: FastifyInstance, opts: ApiRouteOpts): Promi
   app.post('/api/queue/join', async (req, reply) => {
     const steamid = requireActive(req, reply);
     if (!steamid) return;
-    const result = matchmaker.join(steamid);
+    const mode = bodyQueueMode(req.body);
+    if (!mode) return reply.code(400).send({ error: BAD_MODE });
+    const result = matchmaker.join(steamid, mode, 'site');
     if (!result.ok) return reply.code(409).send({ error: result.error });
     return { ok: true };
   });
@@ -54,7 +57,9 @@ export async function apiRoutes(app: FastifyInstance, opts: ApiRouteOpts): Promi
   app.post('/api/queue/leave', async (req, reply) => {
     const steamid = requireActive(req, reply);
     if (!steamid) return;
-    matchmaker.leave(steamid);
+    const mode = bodyQueueMode(req.body);
+    if (!mode) return reply.code(400).send({ error: BAD_MODE });
+    matchmaker.leave(steamid, mode);
     return { ok: true };
   });
 
@@ -131,8 +136,11 @@ export async function apiRoutes(app: FastifyInstance, opts: ApiRouteOpts): Promi
 
   // Public on purpose: the point is that people can watch the queue fill
   // without signing in. Carries nothing viewer-relative and no connect block.
+  // `unranked` is the Unranked queue in the same public shape, null while its
+  // switch (unranked_queue_enabled) is off.
   app.get('/api/queue', async () => ({
     ...matchmaker.publicQueue(), sideGame: app.sideGames?.publicView() ?? null, sideGamesEnabled: sideGamesEnabled(db),
+    unranked: unrankedQueueEnabled(db) ? matchmaker.publicQueue('unranked') : null,
   }));
 
   /** The ban list. Admins only for now (owner's ruling, 2026-09-20): it was

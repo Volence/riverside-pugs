@@ -16,7 +16,8 @@ export type AdminEvent =
   // whether the report opened the ticket or joined one.
   | { kind: 'report'; ticketId: number; targetId: string | null; targetName: string; reporterId: string | null; reporterName: string; category: string; created: boolean }
   | { kind: 'admin_action'; adminId: string; action: string; target: string; detail: Record<string, unknown> }
-  | { kind: 'penalty'; steamid: string; penalty: 'ready_fail' | 'no_show'; matchId: number | null }
+  // `queue` only for an Unranked offense: the line says so. A ranked event is unchanged.
+  | { kind: 'penalty'; steamid: string; penalty: 'ready_fail' | 'no_show'; matchId: number | null; queue?: 'unranked' }
   | { kind: 'account'; steamid: string; what: 'linked' | 'activated'; discordName?: string }
   // `link` is a site path the Discord poster turns into a link.
   | { kind: 'problem'; text: string; matchId?: number; link?: { label: string; path: string } }

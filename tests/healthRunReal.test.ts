@@ -247,6 +247,13 @@ describe('the setting and what the orchestrator sends', () => {
     }
   });
 
+  it('an unranked queue match gets the all_pugs rule too', () => {
+    expect(decideScoringRule('all_pugs', { origin: 'queue', kind: 'unranked', booking_id: null, hr_pick: null })).toBe('hr2');
+    expect(decideScoringRule('all_pugs', { origin: 'queue', kind: 'scrim', booking_id: null, hr_pick: null })).toBe('std');
+    // R10: a row with no kind still counts as a PUG.
+    expect(decideScoringRule('all_pugs', { origin: 'queue', kind: null, booking_id: null, hr_pick: null })).toBe('hr2');
+  });
+
   it('versions', () => {
     expect(pugVersionOf('"sm_pug_version" = "0.3.53" ( def. "0.3.53" )\n - pug-match version')).toBe('0.3.53');
     expect(pugVersionOf('Unknown command "sm_pug_version"')).toBeNull();

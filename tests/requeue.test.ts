@@ -7,6 +7,7 @@ import { parseLogDatagram } from '../src/logParse.js';
 import { LATE_REQUEUE_MS, requeueMatchFor, requeueOptIns, setRequeue, wantsRequeue } from '../src/matchRequeue.js';
 import { cleanNote, ratingNote } from '../src/endNotes.js';
 import type { LadderEntry } from '../src/seasonRules.js';
+import { setSetting } from '../src/settings.js';
 
 const IDS = Array.from({ length: 8 }, (_, i) => `7656119800000001${i}`);
 const OTHER = '76561198000000020';
@@ -97,6 +98,35 @@ describe('requeue after the match', () => {
     expect(mm.stateFor(IDS[2]).match?.requeue).toBe(true);
     db.prepare("UPDATE matches SET kind = 'scrim' WHERE id = ?").run(id);
     expect(mm.stateFor(IDS[2]).match?.requeue).toBeNull();
+  });
+
+  it('queue again after an unranked match puts the player back in unranked', () => {
+    setSetting(db, 'unranked_queue_enabled', '1');
+    const id = match('live', { kind: 'unranked' });
+    setRequeue(db, id, IDS[0], true);
+    db.prepare("UPDATE matches SET state = 'completed', ended_at = datetime('now') WHERE id = ?").run(id);
+    expect(mm.requeueAfterMatch(id).get(IDS[0])).toEqual({ ok: true });
+    expect(mm.isQueued(IDS[0], 'unranked')).toBe(true);
+    expect(mm.isQueued(IDS[0], 'ranked')).toBe(false);
+  });
+
+  it('a late requeue from a match no queue made is refused', () => {
+    const id = match('completed', { kind: 'scrim', endedAt: sqlTime(new Date()) });
+    expect(mm.requeueOne(IDS[0], id)).toEqual({ ok: false, error: 'not a queue match' });
+    expect(mm.isQueued(IDS[0], 'ranked')).toBe(false);
+  });
+
+  it('requeueMatchFor accepts a live unranked match', () => {
+    const id = match('live', { kind: 'unranked' });
+    expect(requeueMatchFor(db, id, IDS[0])).toMatchObject({ id, state: 'live' });
+  });
+
+  it('stateFor offers requeue on a live unranked match', () => {
+    db.prepare('UPDATE seasons SET ranks = 1').run();
+    const id = match('live', { kind: 'unranked' });
+    expect(mm.stateFor(IDS[2]).match?.requeue).toBe(false);
+    setRequeue(db, id, IDS[2], true);
+    expect(mm.stateFor(IDS[2]).match?.requeue).toBe(true);
   });
 });
 

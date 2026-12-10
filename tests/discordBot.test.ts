@@ -159,3 +159,94 @@ describe('startBot extras', () => {
     await bot!.stop();
   });
 });
+
+describe('startBot: the Unranked channel', () => {
+  const UCH = '200000000000000001';
+  const LOBBY = '100000000000000001';
+
+  it('starts the unranked sync in its own channel when the setting is a Discord id', async () => {
+    const s = setup(ENV);
+    const { setSetting } = await import('../src/settings.js');
+    setSetting(s.db, 'unranked_queue_enabled', '1');
+    setSetting(s.db, 'discord_unranked_channel_id', UCH);
+    const bot = await startBot({ ...s, connect: async () => s.t });
+    expect(bot!.unrankedSync).not.toBeNull();
+    expect(s.t.live().filter((m) => m.channelId === UCH).map((m) => m.payload.embeds[0]?.title)).toEqual(['Unranked 4v4']);
+    expect(s.t.live().filter((m) => m.channelId === 'queue')).toHaveLength(1);
+    // The ranked card links to where the unranked card really is.
+    expect(JSON.stringify(s.t.live().find((m) => m.channelId === 'queue')!.payload)).toContain(`join in <#${UCH}>`);
+    await bot!.stop();
+  });
+
+  it('never starts it without a valid channel id distinct from the lobby channel, and logs why', async () => {
+    const { setSetting } = await import('../src/settings.js');
+    const { vi } = await import('vitest');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const [lobby, unranked] of [['queue', ''], ['queue', 'unranked-queue'], [LOBBY, LOBBY]]) {
+        const s = setup({ ...ENV, DISCORD_LOBBY_CHANNEL_ID: lobby });
+        setSetting(s.db, 'unranked_queue_enabled', '1');
+        setSetting(s.db, 'discord_unranked_channel_id', unranked);
+        const bot = await startBot({ ...s, connect: async () => s.t });
+        expect(bot!.unrankedSync).toBeNull();
+        // Only the ranked card went up, in the lobby channel.
+        expect(s.t.live().map((m) => m.channelId)).toEqual([lobby]);
+        await bot!.stop();
+      }
+      const why = log.mock.calls.map((c) => String(c[0])).filter((x) => x.includes('unranked'));
+      expect(why).toHaveLength(3);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('a guard DM pass that throws is logged, never an unhandled rejection', async () => {
+    const s = setup(ENV);
+    const { setSetting } = await import('../src/settings.js');
+    const { vi } = await import('vitest');
+    setSetting(s.db, 'unranked_queue_enabled', '1');
+    const ids = Array.from({ length: 6 }, (_, i) => `7656119800000040${i}`);
+    ids.forEach((id, i) => {
+      upsertPlayer(s.db, { steamid: id, name: `p${i}`, avatar: null }, []);
+      activatePlayer(s.db, id);
+      linkDiscord(s.db, id, `81${i}`, `p${i}`);
+    });
+    const bot = await startBot({ ...s, connect: async () => s.t });
+    await s.t.handler!({ kind: 'button', customId: 'q:join:unranked', userId: '810', userName: 'p0', presserTimedOutUntil: null });
+    // The DM pass's own read fails (a locked database, say).
+    const prepare = s.db.prepare.bind(s.db);
+    const spy = vi.spyOn(s.db, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.startsWith('SELECT discord_id FROM players')) throw new Error('database is locked');
+      return prepare(sql);
+    }) as typeof s.db.prepare);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const id of ids) s.matchmaker.join(id);   // ranked 6: the guard
+      await new Promise((r) => setTimeout(r, 0));
+      expect(err.mock.calls.map((c) => String(c[0]))).toContain('[discord] the ranked guard DMs failed:');
+    } finally {
+      spy.mockRestore();
+      err.mockRestore();
+    }
+    await bot!.stop();
+  });
+
+  it('DMs a Discord joiner the ranked guard takes out of unranked', async () => {
+    const s = setup(ENV);
+    const { setSetting } = await import('../src/settings.js');
+    setSetting(s.db, 'unranked_queue_enabled', '1');
+    const ids = Array.from({ length: 6 }, (_, i) => `7656119800000030${i}`);
+    ids.forEach((id, i) => {
+      upsertPlayer(s.db, { steamid: id, name: `p${i}`, avatar: null }, []);
+      activatePlayer(s.db, id);
+      linkDiscord(s.db, id, `80${i}`, `p${i}`);
+    });
+    const bot = await startBot({ ...s, connect: async () => s.t });
+    await s.t.handler!({ kind: 'button', customId: 'q:join:unranked', userId: '800', userName: 'p0', presserTimedOutUntil: null });
+    for (const id of ids) s.matchmaker.join(id);   // ranked 6: the guard
+    await new Promise((r) => setTimeout(r, 0));
+    expect(s.t.dms.map((d) => d.userId)).toEqual(['800']);
+    expect(s.t.dms[0].payload.content).toContain('the ranked queue is at 6/8');
+    await bot!.stop();
+  });
+});

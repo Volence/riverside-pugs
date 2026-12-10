@@ -247,6 +247,8 @@ export function StandingSection({ d, busy, run, can }: Props) {
                 <span>
                   {p.kind === 'no_show' ? 'No-show' : 'Missed ready check'}
                   {p.matchId && <> on <a href={`/match/${p.matchId}`}>#{p.matchId}</a></>}
+                  {/* One record for both queues: mark the ones Unranked handed out. */}
+                  {p.queue === 'unranked' && <> <span class="file-pill">Unranked</span></>}
                 </span>
                 <div class="file-row__meta">
                   {fmtTime(p.createdAt)}{p.clearedAt && `, cleared by ${p.clearedBy}`}

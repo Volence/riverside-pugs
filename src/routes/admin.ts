@@ -52,6 +52,7 @@ import { SUB_PHASES, type Phase } from '../metrics/types.js';
 import { scrimRecordOf } from '../scrims/reliability.js';
 import { scrimReviewsOf } from '../scrims/reviews.js';
 import { isTestRealm, listTestRealm, setTestRealm } from '../testRealm.js';
+import { BAD_MODE, bodyQueueMode, unrankedQueueEnabled } from '../queueMode.js';
 import { applyIdlePassword, hidePassword, idlePasswordBlocker, idlePasswords, parseIdlePassword, readIdlePassword, setIdlePassword, type PasswordRcon } from '../serverPasswords.js';
 
 export interface AdminRouteOpts {
@@ -427,6 +428,8 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     // sees it on the mod call card's Join line.
     return {
       ...adminOverview(db, logAuth), queue: matchmaker.publicQueue().players, lobbies: matchmaker.adminLobbies(),
+      // Null while its switch is off (AdminLive then shows no panel).
+      unrankedQueue: unrankedQueueEnabled(db) ? matchmaker.publicQueue('unranked').players : null,
       // The one-shot "Next PUG is health-run" (src/healthRunPicks.ts), with
       // the setter's name for the board.
       healthRunNext: (() => {
@@ -1057,8 +1060,11 @@ export async function adminRoutes(app: FastifyInstance, opts: AdminRouteOpts): P
     if (!adminId) return reply;
     const { steamid } = (req.body ?? {}) as { steamid?: unknown };
     if (typeof steamid !== 'string') return reply.code(400).send({ error: 'steamid required' });
-    matchmaker.staffRemoveFromQueue(steamid);
-    logAdmin(db, adminId, 'queue_remove', steamid);
+    // Which queue: ranked unless the body says otherwise.
+    const queue = bodyQueueMode(req.body);
+    if (!queue) return reply.code(400).send({ error: BAD_MODE });
+    matchmaker.staffRemoveFromQueue(steamid, queue);
+    logAdmin(db, adminId, 'queue_remove', steamid, queue === 'unranked' ? { mode: queue } : {});
     return { ok: true };
   });
 

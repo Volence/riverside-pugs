@@ -70,7 +70,7 @@ export async function castRoutes(app: FastifyInstance, opts: { db: DB }): Promis
     const viewer = requireCaster(req, reply);
     if (!viewer) return reply;
 
-    // Casters see every PUG and tournament match. A booking's game (a scrim,
+    // Casters see every PUG, Unranked and tournament match. A booking's game (a scrim,
     // or a tournament game on a booked box) only for staff or a caster both
     // sides invited, checked live on every read.
     const staff = viewerFor(db, viewer).staff;
@@ -80,7 +80,7 @@ export async function castRoutes(app: FastifyInstance, opts: { db: DB }): Promis
        FROM matches m
        LEFT JOIN match_live l ON l.match_id = m.id
        LEFT JOIN servers s ON s.id = m.server_id
-       WHERE m.state = 'live' AND (m.booking_id IS NOT NULL OR m.kind IN ('pug', 'tournament'))
+       WHERE m.state = 'live' AND (m.booking_id IS NOT NULL OR m.kind IN ('pug', 'unranked', 'tournament'))
        ORDER BY m.id DESC`,
     ).all() as {
       id: number; campaign: string; token: string | null; origin: string | null; serverId: number | null;

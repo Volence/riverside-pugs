@@ -6,7 +6,7 @@ import { fmtTime, useAction, type Run } from './useAction';
 import { formatTime } from '../../replay/ReplayControls';
 import { SlowToReadyTable } from './SlowToReady';
 import type { ConfirmChoice } from '../../components/Confirm';
-import type { AbandonRecord, MatchPause, MatchReadyup } from '../../api';
+import type { AbandonRecord, MatchPause, MatchReadyup, QueueMode } from '../../api';
 import { RestoreRating, abandonOutcome, restoredText } from './RestoreRating';
 import { IdlePasswordCell } from './IdlePasswordCell';
 
@@ -300,17 +300,23 @@ export function OpenMatchesPanel({ open, busy, run }: { open: AdminOverview['ope
   );
 }
 
-export function AdminQueuePanel({ queue, lobbies = [], busy, run }: {
+export function AdminQueuePanel({ queue, lobbies = [], busy, run, mode = 'ranked' }: {
   queue: AdminOverview['queue']; lobbies?: AdminOverview['lobbies']; busy: boolean; run: Run;
+  /** Which queue the list is. Unranked's Remove takes a player out of
+   *  Unranked only. Every pop (of either queue) is listed on the ranked
+   *  panel, an Unranked one tagged. */
+  mode?: QueueMode;
 }) {
+  const unranked = mode === 'unranked';
   return (
     <Panel class="panel--table">
-      <h3>Queue</h3>
+      <h3>{unranked ? 'Unranked queue' : 'Queue'}</h3>
       {/* A pop can be cancelled at any phase. Before this the only way to
           stop one was to wait for it to become a match and abort that. */}
       {(lobbies ?? []).map((l) => (
         <div key={l.id} class="admin-lobby">
           <strong>{l.phase === 'ready_check' ? 'Ready check' : 'Campaign vote'}</strong>
+          {l.mode === 'unranked' && <span class="admin-tag">Unranked</span>}
           <span class="muted">{l.players.map((p) => p.name).join(', ')}</span>
           <button class="chip" type="button" disabled={busy} onClick={() => {
             // One box per player: tick whoever should NOT go back in the
@@ -338,7 +344,7 @@ export function AdminQueuePanel({ queue, lobbies = [], busy, run }: {
             {queue.map((p) => (
               <tr key={p.steamid}>
                 <td>{p.name}</td>
-                <td><button class="chip" disabled={busy} onClick={() => run(() => adminApi.queueRemove(p.steamid))}>Remove</button></td>
+                <td><button class="chip" disabled={busy} onClick={() => run(() => unranked ? adminApi.queueRemove(p.steamid, 'unranked') : adminApi.queueRemove(p.steamid))}>Remove</button></td>
               </tr>
             ))}
           </tbody>

@@ -406,6 +406,16 @@ function SaferoomStrip({ saferoom }: { saferoom: SaferoomOf }) {
   );
 }
 
+/** An Unranked queue game: said once, above its scoreboard, as a Saferoom
+ *  game is (no booking behind it). */
+function UnrankedStrip() {
+  return (
+    <div class="mdbooked mdunranked">
+      <span class="mdbooked__kind mdunranked__kind">Unranked</span>
+    </div>
+  );
+}
+
 /** What a scrim or tournament game was part of, above its scoreboard, with
  *  the way back to the event match page the game was played under. */
 function BookedStrip({ booked }: { booked: BookedSides }) {
@@ -703,6 +713,7 @@ export function MatchDetail({ id, me, staff = false }: { id: string; me: string 
 
       {booked && <BookedStrip booked={booked} />}
       {!booked && data.saferoom && <SaferoomStrip saferoom={data.saferoom} />}
+      {!booked && match.kind === 'unranked' && <UnrankedStrip />}
 
       <VersusHeader
         teamA={teamPlayers('a').map(versusName)}

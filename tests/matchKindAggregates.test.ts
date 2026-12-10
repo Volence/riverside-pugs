@@ -182,6 +182,22 @@ describe('rank badges leave banned players out', () => {
   });
 });
 
+describe('Unranked games', () => {
+  it('changes nothing ranked-facing', () => {
+    const before = snapshot();
+    const id = seedMatchWithMap(db, { endedAt: '2026-09-21 21:00:00', kind: 'unranked', visibility: 'public', lines: lines(2000) });
+    db.prepare("UPDATE matches SET origin = 'queue' WHERE id = ?").run(id);
+    seedEndorsement(db, id, ids[2], ids[0], 'caller');
+    const after = snapshot();
+    // The profile's Unranked section is the one place it shows.
+    const { unranked: uBefore, ...profBefore } = before.profile!;
+    const { unranked: uAfter, ...profAfter } = after.profile!;
+    expect({ ...after, profile: profAfter }).toEqual({ ...before, profile: profBefore });
+    expect(uBefore.matches).toEqual([]);
+    expect(uAfter.matches.map((m) => [m.id, m.saferoom])).toEqual([[id, false]]);
+  });
+});
+
 describe('Saferoom Night games', () => {
   /** A completed Saferoom game as adoption stores it: a public scrim with no
    *  booking, tied to its night and game. */
@@ -195,25 +211,25 @@ describe('Saferoom Night games', () => {
     return id;
   }
 
-  it('changes nothing PUG-facing and lists only under saferoomMatches', () => {
+  it('changes nothing PUG-facing and lists only under unranked.matches', () => {
     const before = snapshot();
     const id = seedSaferoom();
     seedEndorsement(db, id, ids[2], ids[0], 'caller');
     const after = snapshot();
-    const { saferoomMatches: sBefore, ...profBefore } = before.profile!;
-    const { saferoomMatches: sAfter, ...profAfter } = after.profile!;
+    const { unranked: { matches: sBefore }, ...profBefore } = before.profile!;
+    const { unranked: { matches: sAfter }, ...profAfter } = after.profile!;
     expect({ ...after, profile: profAfter }).toEqual({ ...before, profile: profBefore });
     expect(sBefore).toEqual([]);
     expect(sAfter.map((m) => m.id)).toEqual([id]);
     expect(after.profile!.matches.some((m) => m.id === id)).toBe(false);
-    expect(sAfter[0]).toMatchObject({ campaign: 'no_mercy', team: 'a', result: 'win', srDelta: null });
+    expect(sAfter[0]).toMatchObject({ campaign: 'no_mercy', team: 'a', result: 'win', srDelta: null, saferoom: true });
   });
 
   it('leaves out an unfinished Saferoom game and a booked scrim', () => {
     const id = seedSaferoom();
     db.prepare("UPDATE matches SET state = 'aborted' WHERE id = ?").run(id);
     seedMatchWithMap(db, { endedAt: '2026-09-22 12:00:00', kind: 'scrim', visibility: 'public', lines: lines() });
-    expect(profileData(db, ids[0], null)!.saferoomMatches).toEqual([]);
+    expect(profileData(db, ids[0], null)!.unranked.matches).toEqual([]);
   });
 
   it('dates a night in US Eastern, from an ISO start or SQLite\'s zoneless UTC', () => {

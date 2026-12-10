@@ -245,6 +245,20 @@ describe('admin feed', () => {
     expect(text(3)).toContain('Match #9 aborted for no-shows.');
   });
 
+  it('says Unranked on the penalty line for an Unranked offense, and nothing new for ranked', async () => {
+    const unranked = Number(db.prepare("INSERT INTO matches (season_id, state, campaign, kind, origin) VALUES (1, 'aborted', 'dead_air', 'unranked', 'queue')").run().lastInsertRowid);
+    recordPenalty(db, IDS[2], 'ready_fail', null, new Date(), 'unranked');
+    recordPenalty(db, IDS[3], 'no_show', unranked);
+    recordPenalty(db, IDS[4], 'ready_fail', null);
+    recordPenalty(db, IDS[5], 'no_show', matchId);
+    await feed.idle();
+    expect(text(0)).toContain('player2** (<@902>) missed an Unranked ready check');
+    expect(text(1)).toContain(`player3** (<@903>) never connected to Unranked match [#${unranked}](https://pug.test/match/${unranked})`);
+    expect(text(2)).toContain('player4** (<@904>) missed a ready check');
+    expect(text(3)).toContain(`player5** (<@905>) never connected to match [#${matchId}](https://pug.test/match/${matchId})`);
+    expect(text(2) + text(3)).not.toContain('Unranked');
+  });
+
   it('a problem with a link renders it against the public URL', async () => {
     publishAdminEvent({ kind: 'problem', text: 'Balance config changed.', link: { label: 'Triage it', path: '/admin/balance/patches' } });
     await feed.idle();

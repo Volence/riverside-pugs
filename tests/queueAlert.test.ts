@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { openDb } from '../src/db.js';
 import { setSetting } from '../src/settings.js';
 import { settingDef, validateSetting } from '../src/settingsSchema.js';
-import { decideAlert, queueAlertConfig, type AlertInput } from '../src/discord/queueAlert.js';
+import {
+  alertKind, decideAlert, expiredClosedAlerts, lastAlertAt, openAlerts, queueAlertConfig, queueAlertRoleId, type AlertInput,
+} from '../src/discord/queueAlert.js';
+import { saveMessage } from '../src/discord/messageStore.js';
 import { renderQueueAlert, renderQueueAlertClosed } from '../src/discord/presenter.js';
 
 const MIN = 60 * 1000;
@@ -57,6 +60,50 @@ describe('queueAlertConfig', () => {
     expect(queueAlertConfig(db, 'q')).toEqual({ roleId: '555000000000000001', threshold: 6, cooldownMs: 45 * MIN, channelId: 'q' });
     setSetting(db, 'discord_queue_alert_channel_id', '555000000000000099');
     expect(queueAlertConfig(db, 'q')!.channelId).toBe('555000000000000099');
+  });
+});
+
+describe('the Unranked alert', () => {
+  it('unranked reads its own role, threshold and cooldown and posts in the unranked channel', () => {
+    const db = openDb(':memory:');
+    setSetting(db, 'discord_pug_role_id', '555000000000000001');
+    setSetting(db, 'discord_queue_alert_channel_id', '555000000000000099');
+    setSetting(db, 'queue_alert_threshold', '5');
+    setSetting(db, 'queue_alert_cooldown_minutes', '30');
+    // The ranked role alone does not turn Unranked alerts on.
+    expect(queueAlertRoleId(db, 'unranked')).toBeNull();
+    expect(queueAlertConfig(db, 'u', 'unranked')).toBeNull();
+    setSetting(db, 'discord_unranked_role_id', '555000000000000002');
+    setSetting(db, 'unranked_alert_threshold', '7');
+    setSetting(db, 'unranked_alert_cooldown_minutes', '20');
+    expect(queueAlertRoleId(db, 'unranked')).toBe('555000000000000002');
+    expect(queueAlertConfig(db, 'u', 'unranked')).toEqual({ roleId: '555000000000000002', threshold: 7, cooldownMs: 20 * MIN, channelId: 'u' });
+    // Ranked is untouched by the Unranked settings, with or without the mode.
+    expect(queueAlertRoleId(db)).toBe('555000000000000001');
+    expect(queueAlertConfig(db, 'q')).toEqual({ roleId: '555000000000000001', threshold: 5, cooldownMs: 30 * MIN, channelId: '555000000000000099' });
+    expect(queueAlertConfig(db, 'q', 'ranked')).toEqual(queueAlertConfig(db, 'q'));
+  });
+
+  it('open alerts and the cooldown clock are per queue', () => {
+    const db = openDb(':memory:');
+    expect(alertKind('ranked')).toBe('alert');
+    expect(alertKind('unranked')).toBe('alert_unranked');
+    saveMessage(db, { kind: 'alert', ref: '1000', channelId: 'q', messageId: 'm1', state: 'open' });
+    saveMessage(db, { kind: 'alert', ref: '900', channelId: 'q', messageId: 'm0', state: 'popped' });
+    db.prepare("UPDATE discord_messages SET updated_at = '2000-01-01 00:00:00'").run();
+    expect(openAlerts(db).map((a) => a.message_id)).toEqual(['m1']);
+    expect(openAlerts(db, 'unranked')).toEqual([]);
+    expect(lastAlertAt(db)).toBe(1000);
+    expect(lastAlertAt(db, 'unranked')).toBeNull();
+    expect(expiredClosedAlerts(db, Date.now()).map((a) => a.message_id)).toEqual(['m0']);
+    expect(expiredClosedAlerts(db, Date.now(), 'unranked')).toEqual([]);
+
+    saveMessage(db, { kind: 'alert_unranked', ref: '2000', channelId: 'u', messageId: 'u1', state: 'open' });
+    expect(openAlerts(db, 'unranked').map((a) => a.message_id)).toEqual(['u1']);
+    expect(lastAlertAt(db, 'unranked')).toBe(2000);
+    // And the Unranked alert never counts for ranked.
+    expect(openAlerts(db).map((a) => a.message_id)).toEqual(['m1']);
+    expect(lastAlertAt(db)).toBe(1000);
   });
 });
 

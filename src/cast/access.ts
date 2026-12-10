@@ -67,7 +67,7 @@ export function canCastMatch(db: DB, steamid: string, matchId: number): boolean 
   if (!m || m.recent !== 1) return false;
   if (db.prepare('SELECT 1 FROM match_players WHERE match_id = ? AND player_id = ?').get(matchId, steamid)) return false;
   if (m.bookingId !== null) return canCastBooking(db, steamid, m.bookingId);
-  if (m.kind !== 'pug' && m.kind !== 'tournament') return false;
+  if (m.kind !== 'pug' && m.kind !== 'unranked' && m.kind !== 'tournament') return false;
   return canViewMatch(db, viewerFor(db, steamid), matchId);
 }
 

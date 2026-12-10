@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import { adjustableKnobs, normalizeKnobValue, type BalanceKnobs } from './balanceKnobs.js';
 import { diffInventories, fingerprintOf, formatDiff, onPluginList, withoutIgnored } from './balancePatches.js';
+import { rankedQueueMatch } from './matchKinds.js';
 
 /**
  * The control panel's pure half: what the servers should run and what their
@@ -20,7 +21,7 @@ export function baseInventory(db: DB): { patchId: number; inventory: Inventory }
     SELECT p.id, p.inputs_json FROM match_rounds r
     JOIN matches m ON m.id = r.match_id
     JOIN balance_patches p ON p.id = COALESCE(r.sighted_patch_id, r.patch_id)
-    WHERE m.origin = 'queue' AND p.inputs_json IS NOT NULL
+    WHERE ${rankedQueueMatch('m')} AND p.inputs_json IS NOT NULL
     ORDER BY r.started_at DESC, r.match_id DESC, r.ordinal DESC, r.half DESC
     LIMIT 1`).get() as { id: number; inputs_json: string } | undefined;
   if (!row) return null;
@@ -89,11 +90,11 @@ export function blockingServers(db: DB, base: Inventory, knobs: BalanceKnobs): {
   const wantFp = fingerprintOf(want, knobs.versionless);
   const rows = db.prepare(`SELECT s.id AS server_id, s.name, p.inputs_json AS inventory_json,
       (SELECT MAX(r.started_at) FROM match_rounds r JOIN matches m ON m.id = r.match_id
-        WHERE m.server_id = s.id AND m.origin = 'queue') AS last_at
+        WHERE m.server_id = s.id AND ${rankedQueueMatch('m')}) AS last_at
     FROM servers s
     JOIN balance_patches p ON p.id = (
       SELECT COALESCE(r.sighted_patch_id, r.patch_id) FROM match_rounds r JOIN matches m ON m.id = r.match_id
-      WHERE m.server_id = s.id AND m.origin = 'queue' AND COALESCE(r.sighted_patch_id, r.patch_id) IS NOT NULL
+      WHERE m.server_id = s.id AND ${rankedQueueMatch('m')} AND COALESCE(r.sighted_patch_id, r.patch_id) IS NOT NULL
       ORDER BY r.started_at DESC, r.match_id DESC, r.ordinal DESC, r.half DESC LIMIT 1)
     WHERE s.enabled = 1 AND p.inputs_json IS NOT NULL ORDER BY s.id`).all() as
     { server_id: number; name: string; inventory_json: string; last_at: string | null }[];

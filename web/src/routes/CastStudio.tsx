@@ -422,6 +422,13 @@ function Preflight({ state, feed, obsStatus, panel }: { state: StudioState; feed
 
 /* ---------- on air ---------- */
 
+/** The picker's kind tag: none for a PUG, "Unranked" for an Unranked
+ *  game, the stored kind for the rest. */
+export function studioKindLabel(kind: string): string | null {
+  if (kind === 'pug') return null;
+  return kind === 'unranked' ? 'Unranked' : kind;
+}
+
 function OnAir({ panel, state, update, onAirId, connects }: {
   panel: StudioPanel; state: StudioState; update: Update; onAirId: number | null; connects: CastMatch[];
 }) {
@@ -438,7 +445,7 @@ function OnAir({ panel, state, update, onAirId, connects }: {
         <span class="studio__pick-head">
           <b>#{m.id}</b> {m.campaignName}
           <span class={`studio__state studio__state--${m.state}`}>{m.state === 'configuring' ? 'Setting up' : m.state === 'live' ? 'Live' : 'Ended'}</span>
-          {m.kind !== 'pug' && <span class="studio__kind">{m.kind}</span>}
+          {studioKindLabel(m.kind) && <span class="studio__kind">{studioKindLabel(m.kind)}</span>}
         </span>
         <span class="studio__pick-teams">
           <span>{m.teamA.join(', ') || 'Team A'}</span>

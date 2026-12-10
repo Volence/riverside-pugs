@@ -1,5 +1,6 @@
 import type { DB } from './db.js';
 import type { QueueStint } from './queue.js';
+import { rankedQueueMatch } from './matchKinds.js';
 
 /**
  * When people play, and how long the queue takes to pop.
@@ -70,7 +71,7 @@ export function queueActivity(db: DB, now: number = Date.now()): QueueActivity {
   let totalPops = 0;
   const rows = db.prepare(
     `SELECT CAST(strftime('%w', created_at) AS INTEGER) AS dow, CAST(strftime('%H', created_at) AS INTEGER) AS hour, COUNT(*) AS n
-     FROM matches WHERE origin = 'queue' AND created_at >= ? GROUP BY dow, hour`,
+     FROM matches WHERE ${rankedQueueMatch()} AND created_at >= ? GROUP BY dow, hour`,
   ).all(sinceText) as { dow: number; hour: number; n: number }[];
   for (const r of rows) {
     if (r.dow >= 0 && r.dow < 7 && r.hour >= 0 && r.hour < 24) {

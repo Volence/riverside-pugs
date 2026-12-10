@@ -11,7 +11,7 @@
  * voided_at is deliberately NOT part of it: some PUG aggregates count voided
  * matches and some do not, and each call site keeps its own rule.
  */
-export type MatchKind = 'pug' | 'scrim' | 'tournament';
+export type MatchKind = 'pug' | 'scrim' | 'tournament' | 'unranked';
 export type MatchVisibility = 'public' | 'participants' | 'staff';
 
 const COMPLETED_STATE = 'completed';
@@ -65,12 +65,27 @@ export function completedTournament(alias?: string): string {
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'tournament'`;
 }
 
-/** A finished Saferoom Night game: stored as a public scrim with no booking,
- *  tied to its night (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md).
- *  Never PUG stats: a profile lists these on their own, apart from the totals. */
-export function completedSaferoom(alias?: string): string {
+/** A finished game for a profile's Unranked section: an Unranked queue game
+ *  or a Saferoom Night game, which is stored as a public scrim with no
+ *  booking, tied to its night, and keeps that kind
+ *  (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md). Never PUG
+ *  stats. */
+export function completedUnranked(alias?: string): string {
   const p = alias ? `${alias}.` : '';
-  return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL`;
+  return `${p}state = '${COMPLETED_STATE}' AND (${p}kind = 'unranked' OR (${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL))`;
+}
+
+/** A match the ranked queue made. A filter on the queue origin alone also
+ *  takes Unranked games, so ranked readers use this. */
+export function rankedQueueMatch(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}origin = 'queue' AND ${p}kind = 'pug'`;
+}
+
+/** A match either queue made, ranked or Unranked. */
+export function anyQueueMatch(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}origin = 'queue' AND ${p}kind IN ('pug','unranked')`;
 }
 
 /** The SQL for a match's Saferoom Night start (saferoom_nights.started_at,

@@ -2,6 +2,7 @@ import type { ActionRow, Button, Embed, MessagePayload } from './transport.js';
 import { ENDORSE_KINDS, ENDORSE_LABEL, type EndorseKind } from '../endorsements.js';
 import { escapeName, sameName } from '../identity.js';
 import type { SidePublicView } from '../sideGames.js';
+import type { QueueMode } from '../queueMode.js';
 
 // Moved to src/identity.ts, which src/discord/adminFeedPoster.ts and
 // src/discord/commands.ts also need; re-exported so nothing else here changes.
@@ -51,6 +52,10 @@ export function playerLabel(p: PlayerView): string {
   return p.sr === null ? who : `${who} (${p.sr})`;
 }
 
+/** The label for a card of the given queue: SR is a ranked figure, so an
+ *  Unranked card names the player alone. */
+const labelFor = (unranked: boolean | undefined) => (p: PlayerView): string => (unranked ? mentionLabel(p) : playerLabel(p));
+
 const link = (url: string, label: string): Button => ({ kind: 'link', url, label });
 
 // ---------- queue panel ----------
@@ -70,9 +75,15 @@ export interface PanelView {
   /** The sidegames_enabled switch. Off (or absent), the card is exactly the
    *  plain queue card: no Side games button, no side game line. */
   sideGamesEnabled?: boolean;
+  /** Which queue's card. Absent is ranked. */
+  mode?: QueueMode;
+  /** Ranked card only: the Unranked queue's count and channel, so ranked
+   *  players still see when it is close. Null or absent, no line. */
+  unrankedLine?: { count: number; size: number; channelId: string } | null;
 }
 
 export function renderPanel(v: PanelView): MessagePayload {
+  if (v.mode === 'unranked') return renderUnrankedPanel(v);
   const lines = v.players.length
     ? v.players.map((p, i) => `\`${String(i + 1).padStart(2, ' ')}\` ${playerLabel(p)}${p.duo ? ` · duo ${p.duo}` : ''}`).join('\n')
     : '_The queue is empty. Be the first in._';
@@ -81,6 +92,8 @@ export function renderPanel(v: PanelView): MessagePayload {
     : v.phase === 'map_vote'
       ? '\nA queue just popped: campaign vote in progress.'
       : '';
+  const ul = v.unrankedLine;
+  const unrankedLine = ul ? `\nUnranked: **${ul.count}/${ul.size}**, join in <#${ul.channelId}>` : '';
   const sg = v.sideGamesEnabled ? v.sideGame : null;
   const side = !sg ? ''
     : sg.phase === 'popped' ? '\nSide game: paused, the queue popped.'
@@ -90,7 +103,7 @@ export function renderPanel(v: PanelView): MessagePayload {
     title: 'Riverside PUG Queue',
     url: `${v.publicUrl}/`,
     color: COLOR.accent,
-    description: `**${v.players.length}/${v.size}** in queue${status}${side}\n\n${lines}`,
+    description: `**${v.players.length}/${v.size}** in queue${unrankedLine}${status}${side}\n\n${lines}`,
     footer: 'Ranked 4v4 Left 4 Dead. Queue here or on the website, it is the same queue.',
   };
   return {
@@ -126,6 +139,42 @@ export function renderPanel(v: PanelView): MessagePayload {
 }
 
 /**
+ * The Unranked queue's card, posted in its own channel. Practice games: no
+ * SR beside anyone, no side games, no leaderboard link, and buttons of its
+ * own so a press can never land in the ranked queue.
+ */
+function renderUnrankedPanel(v: PanelView): MessagePayload {
+  const lines = v.players.length
+    ? v.players.map((p, i) => `\`${String(i + 1).padStart(2, ' ')}\` ${mentionLabel(p)}${p.duo ? ` · duo ${p.duo}` : ''}`).join('\n')
+    : '_The unranked queue is empty. Be the first in._';
+  const status = v.phase === 'ready_check'
+    ? '\nA queue just popped: ready check in progress.'
+    : v.phase === 'map_vote'
+      ? '\nA queue just popped: campaign vote in progress.'
+      : '';
+  return {
+    embeds: [{
+      title: 'Unranked 4v4',
+      url: `${v.publicUrl}/`,
+      color: COLOR.accent,
+      description: `**${v.players.length}/${v.size}** in the unranked queue${status}\n\n${lines}`,
+      footer: 'Practice games: they never change your rating. Queue here or on the website, it is the same queue.',
+    }],
+    components: [
+      [
+        { kind: 'button', customId: 'q:join:unranked', label: 'Join Unranked', style: 'success' },
+        { kind: 'button', customId: 'q:leave:unranked', label: 'Leave Unranked', style: 'danger' },
+        ...(v.alertRoleId
+          ? [{ kind: 'button' as const, customId: 'q:notify:unranked', label: 'Unranked alerts (on/off)', style: 'secondary' as const }]
+          : []),
+      ],
+      [link(`${v.publicUrl}/`, 'Website')],
+    ],
+    mentionUserIds: [],
+  };
+}
+
+/**
  * The "queue is filling up" announcement.
  *
  * This is the whole cold-start mechanism. A PUG queue that nobody can see does
@@ -149,18 +198,22 @@ export interface QueueAlertView {
   /** Posted in the queue channel itself, where the queue panel right below
    *  it has Join already (owner 2026-10-24): no buttons of its own. */
   inQueueChannel?: boolean;
+  /** The Unranked queue's alert: names that queue and its Join joins it. */
+  unranked?: boolean;
 }
 
 export function renderQueueAlert(v: QueueAlertView): MessagePayload {
   // Never "0 more": a held pop (a duo that does not fit) still wants one.
   const need = Math.max(1, v.size - v.count);
   return {
-    content: `<@&${v.roleId}> **${v.count}/${v.size}** in the PUG queue`
+    content: `<@&${v.roleId}> **${v.count}/${v.size}** in the ${v.unranked ? 'unranked' : 'PUG'} queue`
       + (need === 1 ? ', one more and it pops.' : `, ${need} more needed.`)
       + (v.inQueueChannel ? ' Join from the queue panel below or on the website.' : ' Join from the button below or on the website.'),
     embeds: [],
     components: v.inQueueChannel ? [] : [[
-      { kind: 'button', customId: 'q:join', label: 'Join Queue', style: 'success' },
+      v.unranked
+        ? { kind: 'button', customId: 'q:join:unranked', label: 'Join Unranked', style: 'success' }
+        : { kind: 'button', customId: 'q:join', label: 'Join Queue', style: 'success' },
       link(`${v.publicUrl}/`, 'Play on the website'),
     ]],
     // The role is the only thing this message may ping. Nothing else in it is
@@ -174,6 +227,8 @@ export interface QueueAlertClosedView {
   why: 'popped' | 'emptied' | 'dropped' | 'off';
   count: number;
   size: number;
+  /** The Unranked queue's alert: says which queue it was. */
+  unranked?: boolean;
 }
 
 /**
@@ -183,13 +238,14 @@ export interface QueueAlertClosedView {
  * (owner 2026-10-24: a channel of "this alert is over" lines is clutter).
  */
 export function renderQueueAlertClosed(v: QueueAlertClosedView): MessagePayload {
+  const q = v.unranked ? 'Unranked queue' : 'Queue';
   const content = v.why === 'popped'
-    ? '**Queue popped: match started.** This alert is over; the next one goes out when the queue fills again.'
+    ? `**${q} popped: match started.** This alert is over; the next one goes out when the queue fills again.`
     : v.why === 'emptied'
-      ? '**Queue emptied.** This alert is over; the next one goes out when the queue fills again.'
+      ? `**${q} emptied.** This alert is over; the next one goes out when the queue fills again.`
       : v.why === 'off'
-        ? '**Queue alerts turned off.** This alert is over.'
-      : `**Queue dropped to ${v.count}/${v.size}.** It is not close to popping any more; the next alert goes out when it fills again.`;
+        ? `**${q} alerts turned off.** This alert is over.`
+      : `**${q} dropped to ${v.count}/${v.size}.** It is not close to popping any more; the next alert goes out when it fills again.`;
   return { content, embeds: [], components: [], mentionUserIds: [], mentionRoleIds: [] };
 }
 
@@ -210,6 +266,8 @@ export interface LobbyView {
   healthRun?: boolean;
   /** The site's address, for the /scoring link on a health-run pop. */
   publicUrl?: string;
+  /** An Unranked pop: says so in the title, and shows no SR. */
+  unranked?: boolean;
 }
 
 const pings = (players: PlayerView[]) => players.filter((p) => p.discordId).map((p) => p.discordId!);
@@ -217,7 +275,8 @@ const pings = (players: PlayerView[]) => players.filter((p) => p.discordId).map(
 export function renderLobby(v: LobbyView): MessagePayload {
   const deadline = `<t:${Math.floor(v.deadlineMs / 1000)}:R>`;
   const readyCount = v.players.filter((p) => p.ready).length;
-  const roster = v.players.map((p) => `${p.ready ? '✅' : '⬜'} ${p.blocked ? '🔇 ' : ''}${playerLabel(p)}`).join('\n');
+  const label = labelFor(v.unranked);
+  const roster = v.players.map((p) => `${p.ready ? '✅' : '⬜'} ${p.blocked ? '🔇 ' : ''}${label(p)}`).join('\n');
   const mentions = pings(v.players);
   const hr = v.healthRun ? `\n\n${HEALTH_RUN_CARD_LINE} [How it works](${v.publicUrl ?? ''}/scoring)` : '';
 
@@ -228,7 +287,7 @@ export function renderLobby(v: LobbyView): MessagePayload {
     return {
       content: mentions.length ? mentions.map((id) => `<@${id}>`).join(' ') : undefined,
       embeds: [{
-        title: 'Queue popped! Ready up',
+        title: v.unranked ? 'Unranked queue popped! Ready up' : 'Queue popped! Ready up',
         color: COLOR.gold,
         description: `Ready check ends ${deadline}. **${readyCount}/${v.players.length}** ready.${hr}\n\n${roster}`,
         footer,
@@ -253,7 +312,7 @@ export function renderLobby(v: LobbyView): MessagePayload {
     embeds: [{
       title: 'Everyone is ready. Vote a campaign',
       color: COLOR.gold,
-      description: `Vote ends ${deadline}.\n${votes}${hr}\n\n${v.players.map((p) => playerLabel(p)).join('\n')}`,
+      description: `Vote ends ${deadline}.\n${votes}${hr}\n\n${v.players.map(label).join('\n')}`,
     }],
     components: rows,
     // Already pinged at the ready check; edits never re-ping anyway.
@@ -261,8 +320,9 @@ export function renderLobby(v: LobbyView): MessagePayload {
   };
 }
 
-export function renderLobbyFailed(v: { ready: PlayerView[]; notReady: PlayerView[] }): MessagePayload {
-  const missing = v.notReady.map((p) => playerLabel(p)).join(', ') || 'nobody';
+/** `unranked`: an Unranked pop, whose roster shows no SR (as its other cards). */
+export function renderLobbyFailed(v: { ready: PlayerView[]; notReady: PlayerView[]; unranked?: boolean }): MessagePayload {
+  const missing = v.notReady.map(labelFor(v.unranked)).join(', ') || 'nobody';
   return {
     embeds: [{
       title: 'Ready check failed',
@@ -294,12 +354,16 @@ export function renderCancelled(): MessagePayload {
  * Neutral by design: the reason never names who was at fault, and nobody is
  * pinged. Each player is told the rest on the site.
  */
-export function renderMatchAborted(v: { matchId: number; reason: string; requeued: boolean }): MessagePayload {
+export function renderMatchAborted(v: { matchId: number; reason: string; requeued: boolean; unranked?: boolean }): MessagePayload {
+  const description = v.unranked
+    ? `Unranked #${v.matchId} was aborted: ${v.reason}.`
+      + (v.requeued ? ' Everyone who was not at fault is back at the front of the unranked queue.' : '')
+    : `PUG #${v.matchId} was aborted: ${v.reason}. Nothing was rated.`
+      + (v.requeued ? ' Everyone who was not at fault is back at the front of the queue.' : '');
   return {
     embeds: [{
       color: COLOR.muted,
-      description: `PUG #${v.matchId} was aborted: ${v.reason}. Nothing was rated.`
-        + (v.requeued ? ' Everyone who was not at fault is back at the front of the queue.' : ''),
+      description,
     }],
     components: [],
     mentionUserIds: [],
@@ -330,6 +394,8 @@ export interface MatchView {
   /** For the admin channel's copy of an aborted card only: why, and who
    *  never got in or walked, with what it cost them. */
   abort?: { reason: string | null; parties: { name: string; team: 'a' | 'b' | null; what: string; outcome: string }[] };
+  /** An Unranked match: titled so, no SR, and no word of rating. */
+  unranked?: boolean;
 }
 
 const STATE_LINE: Record<MatchCardState, string> = {
@@ -340,11 +406,18 @@ const STATE_LINE: Record<MatchCardState, string> = {
   aborted: 'Match aborted. No result, no rating change for anyone who stayed. The roster and how far it got are on the match page.',
 };
 
+/** STATE_LINE for an Unranked match, whose abort has no rating to spare. */
+const UNRANKED_STATE_LINE: Record<MatchCardState, string> = {
+  ...STATE_LINE,
+  aborted: 'Match aborted. No result. The roster and how far it got are on the match page.',
+};
+
 /** The match card's line for a health-run scored match. */
 export const HEALTH_RUN_CARD_LINE = 'This match uses **health-run scoring**: points for walking, the tank and the saferoom, paid by health.';
 
 export function renderMatch(v: MatchView): MessagePayload {
-  const team = (players: PlayerView[]) => players.map((p) => playerLabel(p)).join('\n') || '_nobody_';
+  const label = labelFor(v.unranked);
+  const team = (players: PlayerView[]) => players.map(label).join('\n') || '_nobody_';
   const extra: string[] = [];
   if (v.voice && (v.state === 'configuring' || v.state === 'waiting' || v.state === 'live')) {
     extra.push(`Voice: Team A <#${v.voice.teamAId}>, Team B <#${v.voice.teamBId}>`);
@@ -379,10 +452,10 @@ export function renderMatch(v: MatchView): MessagePayload {
   row.push(link(page.url, page.label));
   return {
     embeds: [{
-      title: `Riverside PUG #${v.matchId}: ${v.campaignName}`,
+      title: `Riverside ${v.unranked ? 'Unranked' : 'PUG'} #${v.matchId}: ${v.campaignName}`,
       url: page.url,
       color: v.state === 'aborted' || v.state === 'finished' ? COLOR.muted : open ? COLOR.accent : COLOR.muted,
-      description: [STATE_LINE[v.state], ...extra].join('\n'),
+      description: [(v.unranked ? UNRANKED_STATE_LINE : STATE_LINE)[v.state], ...extra].join('\n'),
       fields: [
         { name: 'Team A', value: team(v.teamA), inline: true },
         { name: 'Team B', value: team(v.teamB), inline: true },
@@ -423,6 +496,9 @@ export interface ResultView {
   /** The winner's lowest win chance when they came back from under 25%
    *  (src/winProb.ts), else null or absent. */
   comebackFrom?: number | null;
+  /** An Unranked match: players by name alone (no SR, no "not rated") and no
+   *  Endorse, which is a ranked-queue feature. */
+  unranked?: boolean;
 }
 
 function srChange(p: ResultPlayer): string {
@@ -439,16 +515,17 @@ export function renderResult(v: ResultView): MessagePayload {
     : v.abandonedBy ? `Team ${v.winner.toUpperCase()} wins (decided, ${v.abandonedBy} abandoned)`
     : v.forfeit ? `Team ${v.winner.toUpperCase()} wins, Team ${v.forfeit.toUpperCase()} forfeited`
       : `Team ${v.winner.toUpperCase()} wins`;
+  const who = v.unranked ? mentionLabel : srChange;
   return {
     embeds: [{
-      title: `PUG #${v.matchId} result: ${v.campaignName}`,
+      title: `${v.unranked ? 'Unranked' : 'PUG'} #${v.matchId} result: ${v.campaignName}`,
       url: `${v.publicUrl}/match/${v.matchId}`,
       color: COLOR.win,
       description: `**${headline}**, ${v.scoreA} to ${v.scoreB}${
         v.comebackFrom != null ? ` · comeback from ${Math.max(1, Math.round(v.comebackFrom * 100))}% to win` : ''}`,
       fields: [
-        { name: `Team A · ${v.scoreA}`, value: v.teamA.map(srChange).join('\n') || '_nobody_', inline: true },
-        { name: `Team B · ${v.scoreB}`, value: v.teamB.map(srChange).join('\n') || '_nobody_', inline: true },
+        { name: `Team A · ${v.scoreA}`, value: v.teamA.map(who).join('\n') || '_nobody_', inline: true },
+        { name: `Team B · ${v.scoreB}`, value: v.teamB.map(who).join('\n') || '_nobody_', inline: true },
       ],
     }],
     // Endorse rides the card the bot already posts, and everything after the
@@ -456,7 +533,7 @@ export function renderResult(v: ResultView): MessagePayload {
     // never clicks it is never contacted about it.
     components: [[
       link(`${v.publicUrl}/match/${v.matchId}`, 'Match page'),
-      { kind: 'button', customId: `m:${v.matchId}:endorse`, label: 'Endorse', style: 'secondary' },
+      ...(v.unranked ? [] : [{ kind: 'button' as const, customId: `m:${v.matchId}:endorse`, label: 'Endorse', style: 'secondary' as const }]),
     ]],
     mentionUserIds: [],
   };

@@ -315,7 +315,7 @@ export async function statsRoutes(app: FastifyInstance, opts: StatsRouteOpts): P
     const scopeParams = season ? [...vis.params, season.id] : [...vis.params];
     const page = db.prepare(
       `SELECT m.id, m.campaign, m.ended_at AS endedAt, m.team_a_score AS teamAScore, m.team_b_score AS teamBScore, m.winner,
-              m.forfeit_team AS forfeitTeam, m.booking_id AS bookingId, m.season_id AS seasonId,
+              m.forfeit_team AS forfeitTeam, m.booking_id AS bookingId, m.season_id AS seasonId, m.kind AS kind,
               (SELECT GROUP_CONCAT(n, ' and ') FROM (SELECT COALESCE(p.name, a.player_id) AS n FROM match_abandons a
                  LEFT JOIN players p ON p.steamid = a.player_id
                  WHERE a.match_id = m.id AND a.decided IS NOT NULL ORDER BY a.player_id)) AS abandonedBy,

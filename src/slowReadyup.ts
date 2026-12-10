@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import { settingNumber } from './settings.js';
 import { STALE_AFTER_MS } from './liveView.js';
+import { rankedQueueMatch } from './matchKinds.js';
 
 /**
  * A ready-up that one or two players are holding up, told to staff once.
@@ -107,7 +108,7 @@ export function sweepSlowReadyups(db: DB, now = new Date()): SlowReadyup[] {
        JOIN match_live l ON l.match_id = r.match_id
        LEFT JOIN servers s ON s.id = m.server_id
       WHERE r.ended_at IS NULL AND r.staff_pinged_at IS NULL
-        AND m.state = 'live' AND m.kind = 'pug' AND m.booking_id IS NULL AND m.origin = 'queue'
+        AND m.state = 'live' AND m.booking_id IS NULL AND ${rankedQueueMatch('m')}
         AND l.phase = 'readyup'
         AND (r.half IS NULL OR r.half = 1)
         AND NOT EXISTS (
