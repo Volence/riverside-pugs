@@ -149,6 +149,7 @@ import { recordDataFeed, resetRoundFeeds } from './dataFeeds.js';
 import { recordPing } from './serverPick.js';
 import { recordPlayerConnect, reapNoShowMatches } from './noShow.js';
 import { noteMatchAborted, subscribeMatchAborts } from './matchAborts.js';
+import { queueModeOfMatch } from './queueMode.js';
 import { recordPresenceLine, sweepPresence } from './presence.js';
 import { sweepSlowReadyups } from './slowReadyup.js';
 import { recordMatchDemos } from './demos.js';
@@ -1893,12 +1894,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Before the bot starts, so restored lobbies keep their Discord cards.
   matchmaker.restore();
   // Every abort path reports to src/matchAborts.ts; this is where the
-  // blameless go back to the front of the queue. The refresh is for the
+  // blameless go back to the front of the queue the match came from (by its
+  // kind); a match no queue made puts nobody back. The refresh is for the
   // notice, which the abort paths that do not broadcast (the reapers) would
   // otherwise leave unseen until the next unrelated change.
   const offMatchAborts = subscribeMatchAborts((e) => {
     if (e.db !== deps.db) return undefined;
-    const back = matchmaker.requeueAfterAbort(e.requeueIds);
+    const mode = queueModeOfMatch(e.db, e.matchId);
+    if (mode === null) return [];
+    const back = matchmaker.requeueAfterAbort(e.requeueIds, mode);
     hub.broadcast('refresh');
     return back;
   });

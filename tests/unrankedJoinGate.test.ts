@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { DB } from '../src/db.js';
 import type { Matchmaker } from '../src/matchmaker.js';
 import { setSetting } from '../src/settings.js';
+import { setRequeue } from '../src/matchRequeue.js';
 import type { QueueMode } from '../src/queueMode.js';
 import { unrankedFixture, pairDuo, IDS, A, type FakeScheduler } from './unrankedFixture.js';
 
@@ -76,5 +77,21 @@ describe('the Unranked join gate', () => {
     failWithout(IDS[6]);
     expect(queued('ranked')).toEqual([A, BARRED, ...IDS.slice(1, 6)]);
     expect(queued('unranked')).toEqual([]);
+  });
+
+  it('a barred player is not requeued into unranked after a match or an abort', () => {
+    const id = Number(db.prepare(
+      "INSERT INTO matches (season_id, state, campaign, kind, origin, ended_at) VALUES (1, 'completed', 'dead_air', 'unranked', 'queue', datetime('now'))",
+    ).run().lastInsertRowid);
+    const ins = db.prepare('INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, ?)');
+    [BARRED, ...IDS.slice(0, 7)].forEach((p, i) => ins.run(id, p, i < 4 ? 'a' : 'b'));
+    setRequeue(db, id, BARRED, true);
+    setRequeue(db, id, IDS[0], true);
+    const r = mm.requeueAfterMatch(id);
+    expect(r.get(BARRED)).toEqual({ ok: false, error: 'barred from unranked' });
+    expect(r.get(IDS[0])).toEqual({ ok: true });
+    expect(mm.requeueAfterAbort([BARRED, IDS[1]], 'unranked')).toEqual([IDS[1]]);
+    expect(queued('unranked')).toEqual([IDS[1], IDS[0]]);
+    expect(mm.isQueued(BARRED, 'unranked') || mm.isQueued(BARRED, 'ranked')).toBe(false);
   });
 });

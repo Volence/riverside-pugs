@@ -16,7 +16,7 @@ import { ballotMode, createBallot, finishBallot, hasBallot, rollMirror } from '.
 import { spectateFor, type SpectateInfo } from './spectate.js';
 import { activeTimeout, recordPenalty, timeoutCause, type PenaltyKind } from './penalties.js';
 import { QUEUE_BLOCK_MESSAGE, unrankedJoinBlock, type QueueBlock } from './queueGate.js';
-import { matchKindOf, rankedGuardAt, unrankedQueueEnabled, type JoinSource, type QueueMode } from './queueMode.js';
+import { matchKindOf, queueModeOfKind, queueModeOfMatch, rankedGuardAt, unrankedQueueEnabled, type JoinSource, type QueueMode } from './queueMode.js';
 import { READY_BLOCK_MESSAGE, type ReadyBlock } from './readyGate.js';
 import type { Orchestrator } from './orchestrator.js';
 import { inGoodStanding } from './standing.js';
@@ -74,6 +74,42 @@ export const UNRANKED_OFF = 'the unranked queue is off right now';
  *  (unranked_ranked_guard). */
 export function unrankedGuardMessage(rankedCount: number): string {
   return `the ranked queue is at ${rankedCount}/8 and about to pop; you stay in ranked only until it pops or you leave it`;
+}
+
+/** Why a player may not join Unranked, by its own rules (unrankedBlock):
+ *  the switch is off, the Unranked gate bars them, or the ranked guard
+ *  holds them in ranked. The kind is what logic reads; the message is copy. */
+export interface UnrankedBlock {
+  kind: 'off' | 'barred' | 'guard';
+  message: string;
+}
+
+/** A saved lobby: the lobby's own state, plus the players its pop took out
+ *  of the other queue, when there were any. */
+type SavedLobby = PersistedLobby & { alsoQueued?: string[] };
+
+/**
+ * What changed() writes to matchmaker_state. The top level is ranked only,
+ * in the format the previous build reads, so a rollback restores the ranked
+ * queue and its lobbies and ignores everything Unranked (a ranked lobby's
+ * extra alsoQueued is ignored by its restore). Unranked lives under its own
+ * key, which an older save does not have.
+ */
+interface SavedState {
+  queue: string[];
+  queueJoinedAt?: Record<string, number>;
+  queueRequeued?: string[];
+  lobbies: SavedLobby[];
+  sideOptIn?: string[];
+  holdSince?: number | null;
+  unranked?: {
+    queue: string[];
+    queueJoinedAt: Record<string, number>;
+    queueRequeued: string[];
+    holdSince: number | null;
+    sources: Record<string, JoinSource>;
+    lobbies: SavedLobby[];
+  };
 }
 
 export interface DuoView {
@@ -269,20 +305,25 @@ export class Matchmaker {
   private changed(): void {
     this.pruneSources();
     try {
-      // Ranked only, in the format the previous build reads. The Unranked
-      // queue and its lobbies are not saved yet (a restart drops them); an
-      // Unranked lobby saved here would come back as a ranked one.
+      // The top level is ranked only, in the format the previous build
+      // reads (see SavedState); Unranked goes under its own key.
       const ranked = this.queues.ranked;
-      const state = {
+      const unranked = this.queues.unranked;
+      const state: SavedState = {
         queue: ranked.list(),
         queueJoinedAt: ranked.joinTimes(),
         queueRequeued: ranked.requeuedIds(),
-        lobbies: [...this.lobbyMap.values()]
-          .filter((l) => this.modeOf(l.id) === 'ranked')
-          .map((l) => l.persist())
-          .filter((l) => l.phase === 'ready_check' || l.phase === 'map_vote'),
+        lobbies: this.savedLobbies('ranked'),
         sideOptIn: [...this.sideOptIn],
         holdSince: this.holdSince.ranked,
+        unranked: {
+          queue: unranked.list(),
+          queueJoinedAt: unranked.joinTimes(),
+          queueRequeued: unranked.requeuedIds(),
+          holdSince: this.holdSince.unranked,
+          sources: Object.fromEntries(this.sources),
+          lobbies: this.savedLobbies('unranked'),
+        },
       };
       this.db.prepare(
         `INSERT INTO matchmaker_state (id, json, updated_at) VALUES (1, ?, datetime('now'))
@@ -295,22 +336,42 @@ export class Matchmaker {
     this.emit('stateChanged');
   }
 
-  /** Bring back the queue and lobbies saved by the previous process. Call once
-   *  at boot, before any surface starts reading state. */
+  /** One queue's open lobbies (ready check or campaign vote) as saved, each
+   *  with the players its pop took out of the other queue, if any. */
+  private savedLobbies(mode: QueueMode): SavedLobby[] {
+    return [...this.lobbyMap.values()]
+      .filter((l) => this.modeOf(l.id) === mode)
+      .map((l) => l.persist())
+      .filter((l) => l.phase === 'ready_check' || l.phase === 'map_vote')
+      .map((l) => {
+        const also = this.alsoQueued.get(l.id);
+        return also && also.size > 0 ? { ...l, alsoQueued: [...also] } : l;
+      });
+  }
+
+  /** Bring back the queues and lobbies saved by the previous process. Call
+   *  once at boot, before any surface starts reading state. A save from the
+   *  previous build has no Unranked key and restores as ranked only. */
   restore(): void {
     const row = this.db.prepare('SELECT json FROM matchmaker_state WHERE id = 1').get() as { json: string } | undefined;
     if (!row) return;
-    let state: { queue: string[]; queueJoinedAt?: Record<string, number>; queueRequeued?: string[]; lobbies: PersistedLobby[]; sideOptIn?: string[]; holdSince?: number | null };
+    let state: SavedState;
     try {
       state = JSON.parse(row.json);
     } catch {
       return;
     }
-    for (const p of state.lobbies ?? []) {
-      const lobby = Lobby.restore(p, this.lobbyOpts(), this.lobbyEvents(p.id), this.deps.scheduler ?? realScheduler);
-      this.lobbyMap.set(p.id, lobby);
-      this.lobbyMode.set(p.id, 'ranked');
-      for (const player of p.players) this.playerLobby.set(player, p.id);
+    const u = state.unranked;
+    // Every lobby of both queues first, so neither queue takes back a lobby member.
+    const saved: [QueueMode, SavedLobby[]][] = [['ranked', state.lobbies ?? []], ['unranked', u?.lobbies ?? []]];
+    for (const [mode, lobbies] of saved) {
+      for (const p of lobbies) {
+        const lobby = Lobby.restore(p, this.lobbyOpts(), this.lobbyEvents(p.id), this.deps.scheduler ?? realScheduler);
+        this.lobbyMap.set(p.id, lobby);
+        this.lobbyMode.set(p.id, mode);
+        for (const player of p.players) this.playerLobby.set(player, p.id);
+        if (p.alsoQueued?.length) this.alsoQueued.set(p.id, new Set(p.alsoQueued));
+      }
     }
     // Health-run lobby picks for lobbies that did not come back are released
     // (a one-shot "next PUG" pick returns to the toggle).
@@ -322,15 +383,26 @@ export class Matchmaker {
     for (const id of state.queue ?? []) {
       if (!this.playerLobby.has(id)) this.queues.ranked.join(id, state.queueJoinedAt?.[id], state.queueRequeued?.includes(id) ?? false);
     }
+    for (const id of u?.queue ?? []) {
+      if (!this.playerLobby.has(id)) this.queues.unranked.join(id, u?.queueJoinedAt?.[id], u?.queueRequeued?.includes(id) ?? false);
+    }
+    // Anyone no longer in Unranked in any way is pruned at the next change.
+    for (const [id, source] of Object.entries(u?.sources ?? {})) {
+      if (source === 'site' || source === 'discord') this.sources.set(id, source);
+    }
     for (const id of state.sideOptIn ?? []) {
       if (this.queues.ranked.has(id) || this.playerLobby.has(id)) this.sideOptIn.add(id);
     }
     // A held queue restores held, its clock where it was (downtime counts),
     // and the re-check timer picks it up from here.
     this.holdSince.ranked = typeof state.holdSince === 'number' ? state.holdSince : null;
+    this.holdSince.unranked = typeof u?.holdSince === 'number' ? u.holdSince : null;
     this.trackHold('ranked');
-    if (state.queue?.length || state.lobbies?.length) {
-      console.log(`[matchmaker] restored ${state.queue?.length ?? 0} queued and ${state.lobbies?.length ?? 0} lobbies`);
+    this.trackHold('unranked');
+    const queued = (state.queue?.length ?? 0) + (u?.queue?.length ?? 0);
+    const lobbies = (state.lobbies?.length ?? 0) + (u?.lobbies?.length ?? 0);
+    if (queued || lobbies) {
+      console.log(`[matchmaker] restored ${queued} queued and ${lobbies} lobbies (unranked: ${u?.queue?.length ?? 0} queued, ${u?.lobbies?.length ?? 0} lobbies)`);
     }
     this.changed();
   }
@@ -551,22 +623,21 @@ export class Matchmaker {
 
   /**
    * Put the blameless players of an aborted match back at the FRONT of the
-   * queue, the way a failed ready check puts back the ones who readied
-   * (src/matchAborts.ts). Only those who may queue right now: in good
-   * standing (no ban), no queue timeout, the Discord requirement met, and not
-   * already queued, in a pop or on another open match. The ready-time voice
-   * rule is not a queue rule and is left to the ready check, as for anyone.
-   * Returns who went back.
+   * queue the match came from (`mode`, by its kind; the caller reads it),
+   * the way a failed ready check puts back the ones who readied
+   * (src/matchAborts.ts). Only those who may queue there right now: in good
+   * standing (no ban), and every rule join() checks (joinBlock: no queue
+   * timeout, the Discord requirement met, not in a pop or on another open
+   * match; for Unranked also its switch, its gate and the ranked guard), and
+   * not already queued there. The ready-time voice rule is not a queue rule
+   * and is left to the ready check, as for anyone. Returns who went back.
    */
-  requeueAfterAbort(steamids: string[]): string[] {
+  requeueAfterAbort(steamids: string[], mode: QueueMode = 'ranked'): string[] {
     const back = steamids.filter((id) =>
-      !this.queues.ranked.has(id) && !this.playerLobby.has(id) && !this.hasOpenMatch(id)
-      && inGoodStanding(this.db, id)
-      && !this.deps.queueGate?.(id)
-      && !activeTimeout(this.db, id));
-    const kept = this.keepPairs(back, 'ranked');
+      !this.queues[mode].has(id) && inGoodStanding(this.db, id) && this.joinBlock(id, mode) === null);
+    const kept = this.keepPairs(back, mode);
     if (kept.length === 0) return [];
-    this.queues.ranked.requeueFront(kept);
+    this.queues[mode].requeueFront(kept);
     this.settle();
     this.changed();
     return kept;
@@ -574,7 +645,8 @@ export class Matchmaker {
 
   /**
    * Queue again everyone who asked for it on this just-completed match (!rq
-   * or the site toggle, src/matchRequeue.ts). An ordinary join, at the back,
+   * or the site toggle, src/matchRequeue.ts). An ordinary join, at the back
+   * of the queue the match came from (an Unranked match back into Unranked),
    * through every rule join() checks; what each one came to goes into their
    * end-of-match note.
    */
@@ -592,16 +664,19 @@ export class Matchmaker {
    *  at all (a timeout) is still the reason given, as for any join; a banned
    *  partner's duo has already ended, so the one who asked goes back solo. */
   requeueOne(steamid: string, matchId: number): RequeueResult {
-    if (this.queues.ranked.has(steamid) || this.playerLobby.has(steamid)) return { ok: true };
+    // Back into the queue the match came from; a match no queue made has none.
+    const mode = queueModeOfMatch(this.db, matchId);
+    if (mode === null) return { ok: false, error: 'not a queue match' };
+    if (this.queues[mode].has(steamid) || this.playerLobby.has(steamid)) return { ok: true };
     const partner = this.partner(steamid);
     if (partner && !wantsRequeue(this.db, matchId, partner)) {
-      const theirs = this.partnerBlock(partner, 'ranked');
+      const theirs = this.partnerBlock(partner, mode);
       if (theirs) return { ok: false, error: theirs };
-      this.addToNotice(steamid, 'ranked', { duoNoRequeue: partner });
+      this.addToNotice(steamid, mode, { duoNoRequeue: partner });
       this.changed();
       return { ok: false, error: DUO_REQUEUE_NOT_BOTH };
     }
-    const r = this.join(steamid);
+    const r = this.join(steamid, mode);
     return r.ok ? { ok: true } : { ok: false, error: r.error ?? 'could not join the queue' };
   }
 
@@ -772,8 +847,14 @@ export class Matchmaker {
   private joinBlock(steamid: string, mode: QueueMode): string | null {
     if (mode === 'unranked') {
       const own = this.unrankedBlock(steamid);
-      if (own) return own;
+      if (own) return own.message;
     }
+    return this.sharedJoinBlock(steamid);
+  }
+
+  /** The join rules every queue shares: not in a pop or an open match, the
+   *  Discord requirement, no queue timeout. */
+  private sharedJoinBlock(steamid: string): string | null {
     if (this.playerLobby.has(steamid)) return 'already in a lobby';
     if (this.hasOpenMatch(steamid)) return 'already in an active match';
     const block = this.deps.queueGate?.(steamid) ?? null;
@@ -787,13 +868,23 @@ export class Matchmaker {
    *  (unrankedJoinBlock), and the ranked guard (a ranked-queued player may
    *  not join Unranked while ranked is at or above unranked_ranked_guard).
    *  Every way into Unranked passes these, the put-backs included. */
-  private unrankedBlock(steamid: string): string | null {
-    if (!unrankedQueueEnabled(this.db)) return UNRANKED_OFF;
+  private unrankedBlock(steamid: string): UnrankedBlock | null {
+    if (!unrankedQueueEnabled(this.db)) return { kind: 'off', message: UNRANKED_OFF };
     const barred = unrankedJoinBlock(this.db, steamid);
-    if (barred) return barred;
-    const rankedCount = this.queues.ranked.count();
-    if (this.queues.ranked.has(steamid) && rankedCount >= rankedGuardAt(this.db)) return unrankedGuardMessage(rankedCount);
+    if (barred) return { kind: 'barred', message: barred };
+    const rankedCount = this.guardCount();
+    if (this.queues.ranked.has(steamid) && rankedCount >= rankedGuardAt(this.db)) {
+      return { kind: 'guard', message: unrankedGuardMessage(rankedCount) };
+    }
     return null;
+  }
+
+  /** The ranked queue size the guard reads and names. A held ranked queue
+   *  (a duo that does not fit behind 7 solos) can hold more than 8, which is
+   *  said as 8/8: the guard is about a full queue. Every guard setting is at
+   *  most 8, so the clamp never changes whether the guard holds. */
+  private guardCount(): number {
+    return Math.min(this.queues.ranked.count(), QUEUE_SIZE);
   }
 
   /** Why this player's duo partner may not queue right now, as join() words
@@ -835,10 +926,17 @@ export class Matchmaker {
    * at the FRONT of the queue it popped from, in their old order, and at the
    * back of the other queue for those the pop took out of it (spec "Failed
    * pop"). Into Unranked only through its own join rules (unrankedBlock:
-   * the switch, unrankedJoinBlock, the guard), so the guard wins over a
-   * put-back; into the other queue only through every join rule. A duo goes
-   * back whole or not at all, in each queue. Returns who went back to the
-   * front.
+   * the switch, unrankedJoinBlock, the guard); into the other queue only
+   * through every join rule. A duo goes back whole or not at all, in each
+   * queue. Returns who went back to the front.
+   *
+   * The ranked guard for a put-back into the other queue is not decided
+   * here but by the settle() every caller runs next, after ranked has
+   * popped: the put-back can refill ranked past 8, and what counts is where
+   * the player ends up. One the new ranked pop takes is in it (and that pop
+   * remembers them for Unranked), told nothing about the guard; one still
+   * waiting in ranked at the guard leaves Unranked through applyRankedGuard,
+   * with its notice and event, the count as it stands after the pop.
    */
   private putBack(lobbyId: string, mode: QueueMode, ids: string[]): string[] {
     const also = this.alsoQueued.get(lobbyId) ?? new Set<string>();
@@ -848,17 +946,15 @@ export class Matchmaker {
     this.queues[mode].requeueFront(kept);
     if (also.size === 0) return kept;
     const other: QueueMode = mode === 'ranked' ? 'unranked' : 'ranked';
-    // Kept out of Unranked by the ranked guard: told the same way as a
-    // player the guard takes out (spec: everyone it keeps out is told why).
-    const rankedCount = this.queues.ranked.count();
-    const guarded: string[] = [];
     const back = ids.filter((id) => {
       if (!also.has(id)) return false;
-      const block = this.joinBlock(id, other);
-      if (other === 'unranked' && block === unrankedGuardMessage(rankedCount)) guarded.push(id);
-      return block === null;
+      if (other === 'unranked') {
+        // The guard is left to settle() (above); the switch and the gate refuse here.
+        const own = this.unrankedBlock(id);
+        if (own && own.kind !== 'guard') return false;
+      }
+      return this.sharedJoinBlock(id) === null;
     });
-    this.tellGuarded(guarded, rankedCount);
     const coming = new Set(back);
     const whole = back.filter((id) => {
       const p = this.partner(id);
@@ -886,7 +982,7 @@ export class Matchmaker {
    * under the guard again (owner, 12-08); they may join Unranked again.
    */
   private applyRankedGuard(): void {
-    const rankedCount = this.queues.ranked.count();
+    const rankedCount = this.guardCount();
     if (rankedCount < rankedGuardAt(this.db)) return;
     const removed = this.queues.unranked.list().filter((id) => this.queues.ranked.has(id));
     for (const id of removed) this.queues.unranked.leave(id);
@@ -1294,7 +1390,7 @@ export class Matchmaker {
         connect,
         spectate: spectateFor(this.db, matchRow.server_id),
         waitingForServer: matchRow.state === 'configuring' && matchRow.server_id === null,
-        requeue: matchRow.state === 'live' && matchRow.kind === 'pug' && matchRow.booking_id === null && seasonOneLive(this.db)
+        requeue: matchRow.state === 'live' && queueModeOfKind(matchRow.kind) !== null && matchRow.booking_id === null && seasonOneLive(this.db)
           ? wantsRequeue(this.db, matchRow.id, steamid) : null,
         healthRun: plannedScoringRule(this.db, matchRow.id) === 'hr2',
         unranked: matchRow.kind === 'unranked',

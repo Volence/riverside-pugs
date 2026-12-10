@@ -403,8 +403,61 @@ describe('the two queues together', () => {
 
   it('a ranked duoNoRequeue does not keep an older notice\'s unranked mode', () => {
     duoWithUnrankedNotice();
-    expect(mm.requeueOne(B, 999)).toMatchObject({ ok: false });
+    // A ranked PUG B was on, which A did not ask to queue again from.
+    const pug = Number(db.prepare(
+      "INSERT INTO matches (season_id, state, campaign, kind, origin, ended_at) VALUES (1, 'completed', 'dead_air', 'pug', 'queue', datetime('now'))",
+    ).run().lastInsertRowid);
+    expect(mm.requeueOne(B, pug)).toMatchObject({ ok: false });
     expect(mm.stateFor(B).lobbyNotice).toMatchObject({ duoNoRequeue: { steamid: A } });
     expect(mm.stateFor(B).lobbyNotice?.mode).toBeUndefined();
+  });
+
+  it('a put-back while ranked refills past the guard pops the player in ranked and says nothing about the guard', () => {
+    const guarded: unknown[] = [];
+    mm.on({ unrankedGuarded: (r, n) => guarded.push([r, n]) });
+    mm.join(X, 'unranked', 'discord');
+    fill('ranked', IDS.slice(0, 7));                         // ranked 7; X not in ranked yet
+    mm.join(X);                                              // ranked pops with X (in both)
+    const [lob] = mm.lobbies('ranked');
+    fill('ranked', IDS.slice(7, 14));                        // seven more wait in ranked
+    failWithout(lob.id, IDS[6]);                             // 7 back in front: 14, so ranked pops again
+    const [again] = mm.lobbies('ranked');
+    expect(again.snapshot.players).toContain(X);
+    expect(guarded).toEqual([]);
+    expect(mm.stateFor(X).lobbyNotice?.unrankedGuard).toBeUndefined();
+    expect(mm.stateFor(X).lobbyNotice).toMatchObject({ youWereReady: true, notReady: [{ steamid: IDS[6] }] });
+    // X was in both when this pop took them: a failed pop puts them back in unranked too.
+    setSetting(db, 'unranked_ranked_guard', '8');
+    for (const id of IDS.slice(8, 14)) mm.leave(id);        // nobody left to pop with
+    failWithout(again.id, IDS[7]);
+    expect(queued('ranked')).toEqual([...IDS.slice(0, 6), X]);
+    expect(mm.isQueued(X, 'unranked')).toBe(true);
+  });
+
+  it('the guard never says the ranked queue is past 8', () => {
+    const guarded: unknown[] = [];
+    mm.on({ unrankedGuarded: (r, n) => guarded.push([r, n]) });
+    guardOff();
+    pairDuo(db, A, B);
+    mm.join(X, 'unranked');
+    fill('ranked', [X, ...IDS.slice(2, 8)]);                 // 7 solos, X one of them
+    mm.join(A);                                              // + the duo: 9, held, nothing pops
+    expect(mm.lobbies()).toEqual([]);
+    expect(mm.isQueued(X, 'unranked')).toBe(false);
+    expect(guarded).toEqual([[[{ steamid: X, source: 'site' }], 8]]);
+    expect(mm.stateFor(X).lobbyNotice?.unrankedGuard).toEqual({ rankedCount: 8 });
+    expect(mm.join(X, 'unranked')).toEqual({ ok: false, error: unrankedGuardMessage(8) });
+  });
+
+  it('an abort requeue into unranked obeys its switch and the ranked guard', () => {
+    const C = IDS[2];
+    setSetting(db, 'unranked_queue_enabled', '0');
+    expect(mm.requeueAfterAbort([A], 'unranked')).toEqual([]);
+    expect(mm.isQueued(A, 'ranked') || mm.isQueued(A, 'unranked')).toBe(false);
+    setSetting(db, 'unranked_queue_enabled', '1');
+    mm.join(A);
+    fill('ranked', IDS.slice(3, 8));                         // ranked 6 with A: the guard
+    expect(mm.requeueAfterAbort([A, C], 'unranked')).toEqual([C]);
+    expect(queued('unranked')).toEqual([C]);
   });
 });
