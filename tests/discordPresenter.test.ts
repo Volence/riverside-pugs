@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   renderPanel, renderLobby, renderLobbyFailed, renderMatch, renderResult, renderCancelled, playerLabel,
-  renderEndorsePicker, renderEndorseKinds, escapeName,
+  renderEndorsePicker, renderEndorseKinds, escapeName, renderMatchAborted, renderQueueAlert,
 } from '../src/discord/presenter.js';
 import type { MessagePayload } from '../src/discord/transport.js';
 import type { EndorseKind } from '../src/endorsements.js';
@@ -392,4 +392,101 @@ it('numbers duo members on the queue card so each pair can be told apart', () =>
   expect(lines.find((l) => l.includes(' b'))).toMatch(/ · duo 2$/);
   expect(lines.find((l) => l.includes(' e'))).toMatch(/ · duo 2$/);
   expect(lines.find((l) => l.includes(' c'))).not.toMatch(/duo/);
+});
+
+describe('Unranked cards', () => {
+  const ids = (p: MessagePayload) => buttons(p).flatMap((b) => (b.kind === 'button' ? [b.customId] : []));
+
+  it('the unranked card is Unranked 4v4 with its own buttons and no SR', () => {
+    const p = renderPanel({
+      publicUrl: URL_, size: 8, players: [alice, bob], phase: null, mode: 'unranked',
+      alertRoleId: '555000000000000002', sideGamesEnabled: true, sideGame: { phase: 'running', size: 3, players: 6 },
+    });
+    const e = p.embeds[0];
+    expect(e.title).toBe('Unranked 4v4');
+    expect(e.description!.startsWith('**2/8** in the unranked queue')).toBe(true);
+    expect(e.description).toContain('<@111>');
+    expect(e.description).not.toContain('1200');
+    expect(e.description).not.toContain('Side game');
+    expect(e.footer).toBe('Practice games: they never change your rating. Queue here or on the website, it is the same queue.');
+    expect(p.components[0]).toEqual([
+      { kind: 'button', customId: 'q:join:unranked', label: 'Join Unranked', style: 'success' },
+      { kind: 'button', customId: 'q:leave:unranked', label: 'Leave Unranked', style: 'danger' },
+      { kind: 'button', customId: 'q:notify:unranked', label: 'Unranked alerts (on/off)', style: 'secondary' },
+    ]);
+    expect(p.components[1]).toEqual([{ kind: 'link', url: `${URL_}/`, label: 'Website' }]);
+    expect(p.components).toHaveLength(2);
+    // Without a role there is no alerts toggle; the empty card says so.
+    const empty = renderPanel({ publicUrl: URL_, size: 8, players: [], phase: null, mode: 'unranked' });
+    expect(ids(empty)).toEqual(['q:join:unranked', 'q:leave:unranked']);
+    expect(empty.embeds[0].description).toContain('_The unranked queue is empty. Be the first in._');
+  });
+
+  it('the ranked card shows the Unranked line only when given one', () => {
+    const plain = renderPanel({ publicUrl: URL_, size: 8, players: [alice], phase: null });
+    expect(renderPanel({ publicUrl: URL_, size: 8, players: [alice], phase: null, unrankedLine: null })).toEqual(plain);
+    expect(renderPanel({ publicUrl: URL_, size: 8, players: [alice], phase: null, mode: 'ranked' })).toEqual(plain);
+    expect(text(plain)).not.toContain('Unranked');
+    const withLine = renderPanel({
+      publicUrl: URL_, size: 8, players: [alice], phase: null, unrankedLine: { count: 5, size: 8, channelId: '777' },
+    });
+    expect(withLine.embeds[0].description!.startsWith('**1/8** in queue\nUnranked: **5/8**, join in <#777>')).toBe(true);
+    expect(withLine.embeds[0].title).toBe(plain.embeds[0].title);
+    expect(withLine.components).toEqual(plain.components);
+  });
+
+  it('an unranked match card and result say Unranked and carry no SR and no Endorse', () => {
+    const m = renderMatch({
+      matchId: 42, campaignName: 'Dead Air', publicUrl: URL_, teamA: [alice], teamB: [bob], voice: null, unlinked: [],
+      state: 'live', unranked: true,
+    });
+    expect(m.embeds[0].title).toBe('Riverside Unranked #42: Dead Air');
+    expect(text(m)).toContain('<@111>');
+    expect(text(m)).not.toContain('1200');
+    for (const state of ['finished', 'aborted'] as const) {
+      const done = renderMatch({
+        matchId: 42, campaignName: 'Dead Air', publicUrl: URL_, teamA: [alice], teamB: [bob], voice: null, unlinked: [],
+        state, unranked: true,
+      });
+      expect(text(done)).not.toContain('1200');
+      expect(text(done)).not.toContain('rating');
+    }
+
+    const r = renderResult({
+      matchId: 42, campaignName: 'Dead Air', publicUrl: URL_, scoreA: 1053, scoreB: 2548, winner: 'b', unranked: true,
+      teamA: [{ ...alice, srBefore: null, srAfter: null }],
+      teamB: [{ ...bob, srBefore: null, srAfter: null }],
+    });
+    expect(r.embeds[0].title).toBe('Unranked #42 result: Dead Air');
+    const t = text(r);
+    expect(t).toContain('<@111>');
+    expect(t).toContain('b\\\\*o\\\\_b');
+    expect(t).not.toContain('not rated');
+    expect(t).not.toContain('1200');
+    expect(ids(r).some((id) => id.endsWith(':endorse'))).toBe(false);
+    expect(r.components).toEqual([[{ kind: 'link', url: `${URL_}/match/42`, label: 'Match page' }]]);
+
+    expect(renderMatchAborted({ matchId: 42, reason: 'nobody joined', requeued: true, unranked: true }).embeds[0].description)
+      .toBe('Unranked #42 was aborted: nobody joined. Everyone who was not at fault is back at the front of the unranked queue.');
+    expect(renderMatchAborted({ matchId: 42, reason: 'nobody joined', requeued: false, unranked: true }).embeds[0].description)
+      .toBe('Unranked #42 was aborted: nobody joined.');
+    // Ranked keeps its own line.
+    expect(renderMatchAborted({ matchId: 42, reason: 'x', requeued: false }).embeds[0].description).toBe('PUG #42 was aborted: x. Nothing was rated.');
+
+    const lobby = renderLobby({
+      lobbyId: 'L', phase: 'ready_check', deadlineMs: 0, players: [{ ...alice, ready: false }], options: [], unranked: true,
+    });
+    expect(lobby.embeds[0].title).toBe('Unranked queue popped! Ready up');
+    expect(text(lobby)).not.toContain('1200');
+  });
+
+  it('an unranked alert names the unranked queue and joins it', () => {
+    const p = renderQueueAlert({ count: 6, size: 8, roleId: '9', publicUrl: URL_, unranked: true });
+    expect(p.content).toBe('<@&9> **6/8** in the unranked queue, 2 more needed. Join from the button below or on the website.');
+    expect(ids(p)).toEqual(['q:join:unranked']);
+    expect(p.mentionRoleIds).toEqual(['9']);
+    const inChannel = renderQueueAlert({ count: 7, size: 8, roleId: '9', publicUrl: URL_, unranked: true, inQueueChannel: true });
+    expect(inChannel.content).toBe('<@&9> **7/8** in the unranked queue, one more and it pops. Join from the queue panel below or on the website.');
+    expect(inChannel.components).toEqual([]);
+  });
 });
