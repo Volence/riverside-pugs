@@ -48,7 +48,8 @@ export interface QueueAlertConfig {
  *  up; three under (3/8 at the default 6) is a queue that is not about to pop. */
 export const ALERT_DROP_MARGIN = 2;
 
-const DISCORD_ID = /^\d{17,20}$/;
+/** A Discord snowflake: what every channel, role and user id setting must be. */
+export const DISCORD_ID = /^\d{17,20}$/;
 
 /** The alert role, or null when queue alerts are off: no role id, or one
  *  that is not a Discord id (it would post a broken ping, and a toggle for it

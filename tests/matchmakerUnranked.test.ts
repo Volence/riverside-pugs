@@ -330,6 +330,17 @@ describe('the two queues together', () => {
     expect(mm.stateFor(X).lobbyNotice).toMatchObject({ unrankedGuard: { rankedCount: 7 }, mode: 'unranked' });
   });
 
+  it('a ready player guarded out of unranked after a failed ranked pop keeps the ready check failure in their notice', () => {
+    mm.join(X, 'unranked', 'discord');
+    fill('ranked', IDS.slice(0, 7));                         // ranked 7; X not in ranked yet
+    mm.join(X);                                              // ranked pops with X (in both)
+    failWithout(mm.lobbies('ranked')[0].id, IDS[6]);        // X readied; 7 back in ranked, over the guard
+    const n = mm.stateFor(X).lobbyNotice;
+    expect(n?.unrankedGuard).toEqual({ rankedCount: 7 });
+    expect(n?.youWereReady).toBe(true);
+    expect(n?.notReady.map((p) => p.steamid)).toEqual([IDS[6]]);
+  });
+
   it('a put-back keeps where the player joined unranked from, for a later guard', () => {
     guardOff();
     const guarded: unknown[] = [];

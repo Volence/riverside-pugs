@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   renderPanel, renderLobby, renderLobbyFailed, renderMatch, renderResult, renderCancelled, playerLabel,
-  renderEndorsePicker, renderEndorseKinds, escapeName, renderMatchAborted, renderQueueAlert,
+  renderEndorsePicker, renderEndorseKinds, escapeName, renderMatchAborted, renderQueueAlert, renderQueueAlertClosed,
 } from '../src/discord/presenter.js';
 import type { MessagePayload } from '../src/discord/transport.js';
 import type { EndorseKind } from '../src/endorsements.js';
@@ -478,6 +478,24 @@ describe('Unranked cards', () => {
     });
     expect(lobby.embeds[0].title).toBe('Unranked queue popped! Ready up');
     expect(text(lobby)).not.toContain('1200');
+  });
+
+  it('an unranked failed ready check names who missed it without SR', () => {
+    const p = renderLobbyFailed({ ready: [bob], notReady: [alice], unranked: true });
+    expect(p.embeds[0].description).toBe('Not ready: <@111>.\n1 ready player went back to the front of the queue.');
+    expect(text(p)).not.toContain('1200');
+    // Ranked still shows it.
+    expect(text(renderLobbyFailed({ ready: [bob], notReady: [alice] }))).toContain('<@111> (1200)');
+  });
+
+  it('a closed unranked alert says it was the Unranked queue', () => {
+    const u = (why: 'popped' | 'emptied' | 'dropped' | 'off') => renderQueueAlertClosed({ why, count: 3, size: 8, unranked: true }).content;
+    expect(u('popped')).toBe('**Unranked queue popped: match started.** This alert is over; the next one goes out when the queue fills again.');
+    expect(u('emptied')).toBe('**Unranked queue emptied.** This alert is over; the next one goes out when the queue fills again.');
+    expect(u('off')).toBe('**Unranked queue alerts turned off.** This alert is over.');
+    expect(u('dropped')).toBe('**Unranked queue dropped to 3/8.** It is not close to popping any more; the next alert goes out when it fills again.');
+    // Ranked keeps its own words.
+    expect(renderQueueAlertClosed({ why: 'popped', count: 3, size: 8 }).content).toMatch(/^\*\*Queue popped: match started\.\*\*/);
   });
 
   it('an unranked alert names the unranked queue and joins it', () => {

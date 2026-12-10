@@ -991,11 +991,15 @@ export class Matchmaker {
 
   /** The guard's notice for each player it took out of (or kept out of)
    *  Unranked, and one unrankedGuarded event naming them with where they
-   *  joined Unranked from. Nothing when there is nobody. */
+   *  joined Unranked from. Nothing when there is nobody. The guard line is
+   *  added to a notice the player already holds rather than replacing it:
+   *  a ready player whose ranked pop just failed and who is then guarded
+   *  out of Unranked is told both (the site renders both). */
   private tellGuarded(ids: string[], rankedCount: number): void {
     if (ids.length === 0) return;
     for (const id of ids) {
-      this.notices.set(id, { notReady: [], youWereReady: true, unrankedGuard: { rankedCount }, ...this.noticeMode('unranked') });
+      const base: Notice = this.notices.get(id) ?? { notReady: [], youWereReady: true };
+      this.notices.set(id, { ...base, unrankedGuard: { rankedCount }, ...this.noticeMode('unranked') });
     }
     this.emit('unrankedGuarded', ids.map((steamid) => ({ steamid, source: this.sources.get(steamid) ?? 'site' })), rankedCount);
   }

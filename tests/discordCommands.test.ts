@@ -7,6 +7,7 @@ import { COMMAND_DEFS, handleCommand } from '../src/discord/commands.js';
 import type { MessagePayload } from '../src/discord/transport.js';
 import type { Dump } from '../src/dumpParse.js';
 import type { PickedMember } from '../src/discord/transport.js';
+import { setSetting } from '../src/settings.js';
 
 const IDS = Array.from({ length: 8 }, (_, i) => `7656119900000000${i}`);
 const URL_ = 'https://pug.test';
@@ -145,6 +146,19 @@ describe('slash commands', () => {
     expect(text(r)).toContain('2/8');
     expect(text(r)).toContain('player1');
     expect(text(r)).toContain('player0 (Discord: p0)');
+  });
+
+  it('/queue lists the unranked count while it is on', async () => {
+    mm.join(IDS[1]);
+    expect(text(await run('queue'))).not.toContain('Unranked');
+    setSetting(db, 'unranked_queue_enabled', '1');
+    mm.join(IDS[2], 'unranked');
+    mm.join(IDS[3], 'unranked');
+    const t = text(await run('queue'));
+    expect(t).toContain('Queue 1/8');
+    expect(t).toContain('Unranked 2/8');
+    setSetting(db, 'unranked_queue_enabled', '0');
+    expect(text(await run('queue'))).not.toContain('Unranked');
   });
 
   it('/queue escapes a hostile steam or discord name', async () => {

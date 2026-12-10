@@ -5,7 +5,8 @@ import type { Hub } from '../ws.js';
 import type { SidePublicView } from '../sideGames.js';
 import { handleButton, setAlertRole, type ControllerDeps } from './controller.js';
 import { ALERTS_COMMAND } from './commands.js';
-import { DiscordSync, type VoiceHook } from './sync.js';
+import { DiscordSync, unrankedChannel, type VoiceHook } from './sync.js';
+import { dmGuarded } from './unrankedGuardDm.js';
 import type { BotInteraction, BotTransport, InteractionReply, SlashCommandDef } from './transport.js';
 import type { GuildMembership } from './membership.js';
 import type { VoicePresence } from './voicePresence.js';
@@ -46,6 +47,10 @@ export interface BotDeps {
 
 export interface RunningBot {
   sync: DiscordSync;
+  /** The Unranked queue's sync, in its own channel; null when
+   *  discord_unranked_channel_id is not a channel of its own (see
+   *  unrankedChannel). Read at start: a changed channel needs a restart. */
+  unrankedSync: DiscordSync | null;
   transport: BotTransport;
   stop(): Promise<void>;
 }
@@ -112,6 +117,8 @@ export async function startBot(deps: BotDeps): Promise<RunningBot | null> {
   }
   await deps.onConnected?.(transport);
 
+  // One voice hook for both queues' matches; only the ranked sync sweeps it.
+  const voice = deps.voice?.(transport);
   const sync = new DiscordSync({
     db: deps.db,
     matchmaker: deps.matchmaker,
@@ -119,16 +126,45 @@ export async function startBot(deps: BotDeps): Promise<RunningBot | null> {
     transport,
     publicUrl: deps.config.publicUrl,
     channelId,
-    voice: deps.voice?.(transport),
+    voice,
     sideGame: deps.sideGame,
   });
   await sync.start();
 
+  // The Unranked queue's card, pops and alert live in a channel of their own,
+  // never in the ranked queue channel. Started whatever the switch says: with
+  // it off the sync only keeps its card down, and turning it on needs no restart.
+  const uch = unrankedChannel(deps.db, channelId);
+  let unrankedSync: DiscordSync | null = null;
+  if ('id' in uch) {
+    unrankedSync = new DiscordSync({
+      db: deps.db,
+      matchmaker: deps.matchmaker,
+      hub: deps.hub,
+      transport,
+      publicUrl: deps.config.publicUrl,
+      channelId: uch.id,
+      voice,
+      mode: 'unranked',
+    });
+    await unrankedSync.start();
+  } else {
+    console.log(`[discord] the unranked queue sync did not start: ${uch.why}`);
+  }
+
+  // A Discord joiner the ranked guard takes out of Unranked hears why by DM;
+  // a site joiner has the notice on the site.
+  deps.matchmaker.on({
+    unrankedGuarded: (removed, rankedCount) => void dmGuarded(deps.db, (u, p) => transport.dm(u, p), removed, rankedCount),
+  });
+
   return {
     sync,
+    unrankedSync,
     transport,
     async stop() {
       sync.stop();
+      unrankedSync?.stop();
       deps.membership?.reset();
       deps.presence?.reset();
       await transport.destroy?.();

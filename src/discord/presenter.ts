@@ -227,6 +227,8 @@ export interface QueueAlertClosedView {
   why: 'popped' | 'emptied' | 'dropped' | 'off';
   count: number;
   size: number;
+  /** The Unranked queue's alert: says which queue it was. */
+  unranked?: boolean;
 }
 
 /**
@@ -236,13 +238,14 @@ export interface QueueAlertClosedView {
  * (owner 2026-10-24: a channel of "this alert is over" lines is clutter).
  */
 export function renderQueueAlertClosed(v: QueueAlertClosedView): MessagePayload {
+  const q = v.unranked ? 'Unranked queue' : 'Queue';
   const content = v.why === 'popped'
-    ? '**Queue popped: match started.** This alert is over; the next one goes out when the queue fills again.'
+    ? `**${q} popped: match started.** This alert is over; the next one goes out when the queue fills again.`
     : v.why === 'emptied'
-      ? '**Queue emptied.** This alert is over; the next one goes out when the queue fills again.'
+      ? `**${q} emptied.** This alert is over; the next one goes out when the queue fills again.`
       : v.why === 'off'
-        ? '**Queue alerts turned off.** This alert is over.'
-      : `**Queue dropped to ${v.count}/${v.size}.** It is not close to popping any more; the next alert goes out when it fills again.`;
+        ? `**${q} alerts turned off.** This alert is over.`
+      : `**${q} dropped to ${v.count}/${v.size}.** It is not close to popping any more; the next alert goes out when it fills again.`;
   return { content, embeds: [], components: [], mentionUserIds: [], mentionRoleIds: [] };
 }
 
@@ -317,8 +320,9 @@ export function renderLobby(v: LobbyView): MessagePayload {
   };
 }
 
-export function renderLobbyFailed(v: { ready: PlayerView[]; notReady: PlayerView[] }): MessagePayload {
-  const missing = v.notReady.map((p) => playerLabel(p)).join(', ') || 'nobody';
+/** `unranked`: an Unranked pop, whose roster shows no SR (as its other cards). */
+export function renderLobbyFailed(v: { ready: PlayerView[]; notReady: PlayerView[]; unranked?: boolean }): MessagePayload {
+  const missing = v.notReady.map(labelFor(v.unranked)).join(', ') || 'nobody';
   return {
     embeds: [{
       title: 'Ready check failed',
