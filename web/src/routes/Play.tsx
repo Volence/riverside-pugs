@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import {
   api, ApiError, type LiveMatch, type Me, type LobbySnapshot, type NamedPlayer, type PublicQueue, type ReadyBlock, type StateSnapshot, type QueueTimeout, type AbortNotice, type QueueMode,
 } from '../api';
+import { PopVolume } from '../components/PopVolume';
 import { campaignName, campaignVoteName, fmtClock, mapName, timeoutCause, winnerLabel } from '../format';
 import { Countdown, useSecondsLeft } from '../components/Countdown';
 import { QUEUE_SIZE } from '../queueSize';
@@ -719,6 +720,8 @@ export function QueuePanel(
           : sideGame.phase === 'closing' ? 'Side game paused: waiting for more players'
           : `Side game running: ${sideGame.size}v${sideGame.size}, ${sideGame.players} in the game`}</p>
       ))}
+      {/* Once per page: the ranked panel is always shown, unranked only beside it. */}
+      {!unranked && <PopVolume />}
       {error && <p class="error">{error}</p>}
     </Panel>
   );
