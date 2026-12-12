@@ -424,6 +424,66 @@ function decodeValue(c: Cursor, type: string, schema: MapiSchema, depth: number)
 
 const toHex = (b: Uint8Array): string => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
 
+/** Bytes of the file head: the magic and the format word. */
+export const MAPI_RECORD_HEAD_BYTES = 12;
+
+function checkHead(data: Uint8Array): number {
+  if (data.byteLength < MAPI_RECORD_HEAD_BYTES || Buffer.from(data.buffer, data.byteOffset, 8).toString('latin1') !== MAPI_RECORD_MAGIC) {
+    throw new MapiRecordError('magic', 'not a match record (magic)');
+  }
+  const format = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(8, true);
+  if (format !== MAPI_RECORD_FORMAT) throw new MapiRecordError('format', `unknown record format ${format}`);
+  return format;
+}
+
+/** The decoding state shared by the frames of one file: the schema once the
+ *  first frame gave it, the value budget, and the two counters a caller reports. */
+interface FrameState {
+  schema: MapiSchema | null;
+  schemaText: string;
+  budget: { left: number };
+  undecoded: number;
+  valueBudgetHit: boolean;
+}
+
+/**
+ * Decodes the whole frame that starts at `at` in `data` (the caller has
+ * checked that all of it is there): `index` is its position in the file and
+ * `fileOffset` the file offset of data[0]. The one place a frame is decoded,
+ * for the whole-file reader and the incremental one alike.
+ */
+function decodeFrameAt(data: Uint8Array, at: number, index: number, fileOffset: number, st: FrameState): MapiFrame {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const id = view.getUint16(at, true);
+  const len = view.getUint32(at + 2, true);
+  const start = at + 6;
+  const offset = fileOffset + start;
+  const c = new Cursor(new DataView(data.buffer, data.byteOffset + start, len), st.budget);
+
+  if (!st.schema) {
+    const v = decodeValue(c, 'str', parseMapiSchema(''), 0);
+    if (typeof v !== 'string') throw new MapiRecordError('schema', 'first frame is not the schema');
+    const s = parseMapiSchema(v);
+    if (s.records.get(id)?.name !== 'record.schema') throw new MapiRecordError('schema', 'first frame is not the schema');
+    st.schema = s;
+    st.schemaText = v;
+    const value = newStruct();
+    value.text = v;
+    return { index, id, name: 'record.schema', decoded: true, offset, length: len, value, rawHex: '' };
+  }
+
+  const def = st.schema.records.get(id);
+  const raw = () => toHex(new Uint8Array(data.buffer, data.byteOffset + start, Math.min(len, RAW_HEX_BYTES)));
+  if (!def) return { index, id, name: '', decoded: false, offset, length: len, value: null, rawHex: raw() };
+  const v = decodeFields(c, def.fields, st.schema, 0, true);
+  if (v === FAIL) {
+    st.undecoded++;
+    if (st.budget.left <= 0) st.valueBudgetHit = true;
+    return { index, id, name: def.name, decoded: false, offset, length: len, value: null, rawHex: raw() };
+  }
+  return { index, id, name: def.name, decoded: true, offset, length: len, value: v, rawHex: '' };
+}
+
 /**
  * Reads a whole record. Throws MapiRecordError when the file cannot be read
  * at all; a file cut mid-frame returns with `truncated` set.
@@ -432,67 +492,29 @@ export function readMapiRecord(data: Uint8Array, opts: ReadMapiRecordOptions = {
   const size = data.byteLength;
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
   if (size > maxBytes) throw new MapiRecordError('oversize', `record is ${size} bytes, over the ${maxBytes} byte limit`);
-  if (size < 12 || Buffer.from(data.buffer, data.byteOffset, 8).toString('latin1') !== MAPI_RECORD_MAGIC) {
-    throw new MapiRecordError('magic', 'not a match record (magic)');
-  }
+  const format = checkHead(data);
   const view = new DataView(data.buffer, data.byteOffset, size);
-  const format = view.getUint32(8, true);
-  if (format !== MAPI_RECORD_FORMAT) throw new MapiRecordError('format', `unknown record format ${format}`);
 
-  const budget = { left: size * VALUES_PER_BYTE + VALUE_FLOOR };
+  const st: FrameState = { schema: null, schemaText: '', budget: { left: size * VALUES_PER_BYTE + VALUE_FLOOR }, undecoded: 0, valueBudgetHit: false };
   const frames: MapiFrame[] = [];
-  let schema: MapiSchema | null = null;
-  let schemaText = '';
   let truncatedAt: number | null = null;
-  let undecoded = 0;
-  let valueBudgetHit = false;
-  let at = 12;
+  let at = MAPI_RECORD_HEAD_BYTES;
 
   while (at < size) {
     const left = size - at;
     const len = left >= 6 ? view.getUint32(at + 2, true) : 0;
     if (left < 6 || left - 6 < len) {
       // A cut mid-frame: keep what came before it, never the cut frame.
-      if (!schema) throw new MapiRecordError('schema', 'truncated schema frame');
+      if (!st.schema) throw new MapiRecordError('schema', 'truncated schema frame');
       truncatedAt = at;
       break;
     }
-    const id = view.getUint16(at, true);
-    const offset = at + 6;
-    at = offset + len;
-    const payload = new DataView(data.buffer, data.byteOffset + offset, len);
-    const c = new Cursor(payload, budget);
-    const index = frames.length;
-
-    if (!schema) {
-      const v = decodeValue(c, 'str', parseMapiSchema(''), 0);
-      if (typeof v !== 'string') throw new MapiRecordError('schema', 'first frame is not the schema');
-      const s = parseMapiSchema(v);
-      if (s.records.get(id)?.name !== 'record.schema') throw new MapiRecordError('schema', 'first frame is not the schema');
-      schema = s;
-      schemaText = v;
-      const value = newStruct();
-      value.text = v;
-      frames.push({ index, id, name: 'record.schema', decoded: true, offset, length: len, value, rawHex: '' });
-      continue;
-    }
-
-    const def = schema.records.get(id);
-    const raw = () => toHex(new Uint8Array(data.buffer, data.byteOffset + offset, Math.min(len, RAW_HEX_BYTES)));
-    if (!def) {
-      frames.push({ index, id, name: '', decoded: false, offset, length: len, value: null, rawHex: raw() });
-      continue;
-    }
-    const v = decodeFields(c, def.fields, schema, 0, true);
-    if (v === FAIL) {
-      undecoded++;
-      if (budget.left <= 0) valueBudgetHit = true;
-      frames.push({ index, id, name: def.name, decoded: false, offset, length: len, value: null, rawHex: raw() });
-    } else {
-      frames.push({ index, id, name: def.name, decoded: true, offset, length: len, value: v, rawHex: '' });
-    }
+    frames.push(decodeFrameAt(data, at, frames.length, 0, st));
+    at += 6 + len;
   }
+  const schema = st.schema;
   if (!schema) throw new MapiRecordError('no_schema', 'no schema frame');
+  const { schemaText, undecoded, valueBudgetHit } = st;
 
   const truncated = truncatedAt !== null;
   const headerFrame = frames.find((f) => f.decoded && f.name === 'record.header');
@@ -512,6 +534,100 @@ export function readMapiRecord(data: Uint8Array, opts: ReadMapiRecordOptions = {
     header,
     completeness: completenessOf(frames, schema, truncated, header),
   };
+}
+
+/**
+ * Incremental reader for a record that is still being written (the live
+ * feed): bytes are pushed as they arrive, in file order, and every frame that
+ * is whole comes back decoded by the same code readMapiRecord uses. The tail
+ * of a frame that is not whole yet waits for the next push; nothing is ever
+ * built from a cut frame.
+ *
+ * It keeps only the bytes of the unfinished frame, never the file. The value
+ * budget grows with the bytes received (8 values a byte plus the floor, the
+ * whole-file rule), and one frame may not be longer than `maxFrameBytes`, so
+ * a length field that lies cannot make the reader buffer without bound.
+ *
+ * Throws MapiRecordError, as readMapiRecord does, for bad magic, an unknown
+ * format, a first frame that is not the schema, and (code 'oversize') more
+ * than `maxBytes` in all or a frame over `maxFrameBytes`. After a throw the
+ * reader is dead: every later push throws the same error.
+ */
+export class MapiStreamReader {
+  private pending: Buffer = Buffer.alloc(0);
+  private st: FrameState = { schema: null, schemaText: '', budget: { left: VALUE_FLOOR }, undecoded: 0, valueBudgetHit: false };
+  private consumed = 0;
+  private count = 0;
+  private headRead = false;
+  private dead: MapiRecordError | null = null;
+  private hdr: MapiRecordHeader | null = null;
+  private readonly maxBytes: number;
+  private readonly maxFrameBytes: number;
+
+  constructor(opts: { maxBytes?: number; maxFrameBytes?: number } = {}) {
+    this.maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+    this.maxFrameBytes = opts.maxFrameBytes ?? this.maxBytes;
+  }
+
+  /** Bytes received so far (the file offset the next push continues at). */
+  get received(): number { return this.consumed + this.pending.length; }
+  /** Bytes of whole frames decoded so far, the file head included. */
+  get decodedBytes(): number { return this.consumed; }
+  /** Bytes of a frame that is not whole yet. */
+  get pendingBytes(): number { return this.pending.length; }
+  /** Whole frames decoded so far (the schema frame counts). */
+  get frames(): number { return this.count; }
+  get schema(): MapiSchema | null { return this.st.schema; }
+  get schemaText(): string { return this.st.schemaText; }
+  /** record.header once its frame has arrived. */
+  get header(): MapiRecordHeader | null { return this.hdr; }
+  get undecoded(): number { return this.st.undecoded; }
+  get valueBudgetHit(): boolean { return this.st.valueBudgetHit; }
+
+  /** Takes the next bytes of the file and returns the frames they completed, in order. */
+  push(chunk: Uint8Array): MapiFrame[] {
+    if (this.dead) throw this.dead;
+    try {
+      return this.take(chunk);
+    } catch (err) {
+      if (err instanceof MapiRecordError) this.dead = err;
+      throw err;
+    }
+  }
+
+  private take(chunk: Uint8Array): MapiFrame[] {
+    if (this.received + chunk.byteLength > this.maxBytes) {
+      throw new MapiRecordError('oversize', `record is over the ${this.maxBytes} byte limit`);
+    }
+    this.st.budget.left += chunk.byteLength * VALUES_PER_BYTE;
+    const add = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const data = this.pending.length ? Buffer.concat([this.pending, add]) : add;
+    const out: MapiFrame[] = [];
+    let at = 0;
+    if (!this.headRead) {
+      // The magic is judged as soon as its bytes are there: garbage is refused on the first chunk.
+      const have = Math.min(data.length, 8);
+      if (data.toString('latin1', 0, have) !== MAPI_RECORD_MAGIC.slice(0, have)) throw new MapiRecordError('magic', 'not a match record (magic)');
+      if (data.length < MAPI_RECORD_HEAD_BYTES) { this.pending = Buffer.from(data); return out; }
+      checkHead(data);
+      this.headRead = true;
+      at = MAPI_RECORD_HEAD_BYTES;
+    }
+    while (data.length - at >= 6) {
+      const len = data.readUInt32LE(at + 2);
+      if (len > this.maxFrameBytes) throw new MapiRecordError('oversize', `a frame of ${len} bytes is over the ${this.maxFrameBytes} byte limit`);
+      if (data.length - at - 6 < len) break;
+      const f = decodeFrameAt(data, at, this.count, this.consumed, this.st);
+      this.count++;
+      if (!this.hdr && f.decoded && f.name === 'record.header' && f.value) this.hdr = headerOf(f.value);
+      out.push(f);
+      at += 6 + len;
+    }
+    this.consumed += at;
+    // A copy: the caller's chunk is not kept alive, and may be reused by it.
+    this.pending = Buffer.from(data.subarray(at));
+    return out;
+  }
 }
 
 export type ReadMapiRecordResult = { ok: true; record: MapiRecord } | { ok: false; code: MapiRecordErrorCode; error: string };

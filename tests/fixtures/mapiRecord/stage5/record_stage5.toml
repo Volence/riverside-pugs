@@ -1,0 +1,315 @@
+# api/record_stage5.toml : the Stage 5 built-in gameplay stat stream (ruling 685 c1). Typed record frames only: the
+# server writes them itself at the game's own decision sites while a match record runs, no mod and no plugin is
+# asked. Every row is new in API 1.1 (additive; the v1.0 lock is not touched) and source = "core": the game side
+# builds the frame and commits it through the record writer (the record.ledge_grab_judged pattern).
+#
+# Two id blocks in the one range of this file (a file has one id_range):
+#   0x2B00 to 0x2BFF  the 18 gameplay skill frames, one per forward family of l4d2_skill_detect
+#   0x2C00 to 0x2CFF  round and player stat summaries, pin intervals, usercmd window telemetry
+#
+# A live reader (caster feed, ruling 685 c2) sees each frame on the tick the game decided it: the server adds no
+# delay. Fields: the frame layout rules of api/record.toml (append-only, ids and numbers only, ruling 20).
+# Ticks are server ticks (the frame's own tick field is the tick the frame was written on).
+[meta]
+system     = "record_stage5"
+namespaces = ["record"]
+provider   = "server"
+id_range   = [0x2B00, 0x2CFF]
+
+# ---- enums ----
+
+[[enum]]
+name   = "record.skill_weapon"
+id     = 0x2B90
+since  = "1.1"
+doc    = "The weapon family of a skeet (record.skill_skeet, record.skill_skeet_hurt): the split l4d2_skill_detect makes between its skeet forwards. magnum and grenade_launcher never occur on L4D1 and are kept so the split maps one to one."
+values = [ { name = "other", value = 0, text = "other gun" },
+           { name = "shotgun", value = 1, text = "shotgun" },
+           { name = "sniper", value = 2, text = "hunting rifle" },
+           { name = "magnum", value = 3, text = "magnum" },
+           { name = "melee", value = 4, text = "melee" },
+           { name = "grenade_launcher", value = 5, text = "grenade launcher" } ]
+
+[[enum]]
+name   = "record.car_alarm_reason"
+id     = 0x2B91
+since  = "1.1"
+doc    = "Why a car alarm went off (record.skill_car_alarm): the reasons of l4d2_skill_detect's OnCarAlarmTriggered."
+values = [ { name = "unknown", value = 0, text = "unknown" },
+           { name = "hit", value = 1, text = "shot or hit" },
+           { name = "touched", value = 2, text = "touched" },
+           { name = "explosion", value = 3, text = "explosion" },
+           { name = "boomer", value = 4, text = "boomer blast" } ]
+
+[[enum]]
+name   = "record.pin_kind"
+id     = 0x2C90
+since  = "1.1"
+doc    = "What holds a survivor (record.pin_start, record.pin_end)."
+values = [ { name = "pounce", value = 1, text = "hunter pounce" },
+           { name = "tongue", value = 2, text = "smoker tongue" },
+           { name = "incap", value = 3, text = "incapacitated" },
+           { name = "ledge", value = 4, text = "hanging from a ledge" } ]
+
+[[enum]]
+name   = "record.pin_end_reason"
+id     = 0x2C91
+since  = "1.1"
+doc    = "Why a pin interval ended (record.pin_end). The reason is decided at the game's own release site from the hit or shove that is running at that moment."
+values = [ { name = "other", value = 0, text = "other", doc = "The game released the pin and no hit or shove was running: the hunter let go, the tongue broke on range or sight, the ability ended. Also the end of an interval whose victim or pinner handed his body to another player (a bot took a player's place, a player took a bot over): the hold goes on, and a record.pin_start that names the new player follows on the same tick." },
+           { name = "cleared_by_shove", value = 1, text = "cleared by a shove", doc = "A survivor other than the victim shoved the pinner; by is that survivor." },
+           { name = "cleared_by_kill", value = 2, text = "cleared by a kill", doc = "A survivor other than the victim killed the pinner; by is the killer." },
+           { name = "self_clear", value = 3, text = "self clear", doc = "The victim freed himself: he killed or shoved the pinner; by is the victim." },
+           { name = "tongue_cut", value = 4, text = "tongue cut", doc = "A melee slash broke the tongue (never on L4D1: there is no slashing survivor weapon)." },
+           { name = "victim_died", value = 5, text = "the victim died" },
+           { name = "attacker_died", value = 6, text = "the pinner died another way", doc = "The pinner died and no survivor is the killer (fire left burning, the world, a team change)." },
+           { name = "revived", value = 7, text = "revived", doc = "incap and ledge: a teammate helped him up; by is the reviver." },
+           { name = "round_end", value = 8, text = "the round or the record ended", doc = "The hold was still open when its round ended, when the next round began (a hold begun between two rounds) or when the record stopped." },
+           { name = "cleared_by_damage", value = 9, text = "cleared by damage", doc = "A survivor other than the victim hurt the pinner enough to break the hold without killing him (a tongue breaks on damage); by is that survivor." } ]
+
+[[enum]]
+name   = "record.stats_cause"
+id     = 0x2C92
+since  = "1.1"
+doc    = "Why a stat summary was written (record.player_round_stats, record.round_stats)."
+values = [ { name = "round_end", value = 1, text = "round end" },
+           { name = "checkpoint", value = 2, text = "live checkpoint", doc = "The running totals of the round so far, written about every 30 seconds while the round is live, so a reader that joins late or loses the end still has them. A later frame of the same round replaces it." },
+           { name = "player_left", value = 3, text = "the player left the server", doc = "Another player has his client slot now (a reconnect is a new player). Written once, when the slot's new player is first counted; what he counted stays in the round's record.round_stats totals. A player who left and whose slot stayed free is written with the round's other rows instead." },
+           { name = "record_stop", value = 4, text = "the record stopped" } ]
+
+[[enum]]
+name   = "record.usercmd_window_flag"
+id     = 0x2C93
+since  = "1.1"
+doc    = "Bits of record.usercmd_window flags: what the window saw. A bit is a fact about the window, not a verdict about the player."
+values = [ { name = "sequence_jump", value = 1, text = "fake loss over the sequence jump threshold" },
+           { name = "burst", value = 2, text = "a packet carried more commands than the burst limit" },
+           { name = "stall", value = 4, text = "a gap between packets longer than the stall limit" },
+           { name = "tick_window", value = 8, text = "a command's tick count lay outside the allowed window" },
+           { name = "angle_snap", value = 16, text = "a view angle step over the snap limit" },
+           { name = "pitch_range", value = 32, text = "a pitch outside -89 to 89 degrees" },
+           { name = "over_budget", value = 64, text = "more commands than the window's tick budget" },
+           { name = "rebased", value = 128, text = "the window began again (new player in the slot, a long silence or a command number reset)" } ]
+
+# ---- 0x2B00: the 18 gameplay skill frames ----
+
+[[record]]
+name    = "record.skill_skeet"
+id      = 0x2B01
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor killed a pouncing hunter in the air. shooter did the killing blow; weapon is record.skill_weapon; damage is the shooter's own on this pounce, shots his shots that hit the pouncing hunter in this life of the hunter (one per shotgun blast, as the plugin counts them); team = 1 when teammates' damage on the same pounce was needed (each helper also gets a record.skill_skeet_assist); headshot = 1 when the killing hit was to the head; lagcomp = 1 when the hunter counted as pouncing only by the lag compensated judgement (record.hunter_lagcomp_pounce) of the same tick. (l4d2_skill_detect OnSkeet, OnSkeetMelee, OnSkeetSniper, OnSkeetGL)"
+fields  = ["tick:u32", "seq:u32", "shooter:handle", "hunter:handle", "weapon:u8", "shots:u16", "damage:u16", "team:u8", "headshot:u8", "lagcomp:u8"]
+
+[[record]]
+name    = "record.skill_skeet_hurt"
+id      = 0x2B02
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor killed a pouncing hunter that was already hurt: the pounce did not take the full interrupt damage (z_pounce_damage_interrupt) from him or from the team. damage is the pounce's damage that counted (the team's when the kill overshot his health, else the shooter's own), overkill = 1 when the blast would have been a full skeet on a healthy hunter, team = 1 when teammates' damage counted. (OnSkeetHurt, OnSkeetMeleeHurt, OnSkeetSniperHurt)"
+fields  = ["tick:u32", "seq:u32", "shooter:handle", "hunter:handle", "weapon:u8", "shots:u16", "damage:u16", "team:u8", "overkill:u8", "headshot:u8", "lagcomp:u8"]
+
+[[record]]
+name    = "record.skill_skeet_assist"
+id      = 0x2B03
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "One frame per teammate who damaged the hunter on the pounce that ended in a team skeet (written right after the record.skill_skeet with team = 1). (HandleSkeetAssist)"
+fields  = ["tick:u32", "seq:u32", "hunter:handle", "helper:handle", "shooter:handle", "shots:u16", "damage:u16"]
+
+[[record]]
+name    = "record.skill_deadstop"
+id      = 0x2B04
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor's shove stopped a hunter that was in the middle of a pounce. (OnHunterDeadstop)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "hunter:handle"]
+
+[[record]]
+name    = "record.skill_special_shoved"
+id      = 0x2B05
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor shoved a special infected; special_class is player.class_kind. (OnSpecialShoved)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "special:handle", "special_class:u8"]
+
+[[record]]
+name    = "record.skill_boomer_pop"
+id      = 0x2B06
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor killed a boomer that had put bile on nobody: neither his vomit nor his blast. shoves is how often he was shoved this life, alive_ticks the ticks since he spawned. (OnBoomerPop)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "boomer:handle", "shoves:u8", "alive_ticks:u32"]
+
+[[record]]
+name    = "record.skill_boomer_pop_stop"
+id      = 0x2B07
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor's shove cut a boomer's vomit short. already_hit is how many survivors the vomit had covered by then, vomit_ticks the ticks since the vomit began. (OnBoomerPopStop)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "boomer:handle", "already_hit:u8", "vomit_ticks:u32"]
+
+[[record]]
+name    = "record.skill_witch_crown"
+id      = 0x2B08
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A witch that was not startled and had hurt nobody died to one shotgun blast. damage is the blast's damage on her. (OnWitchCrown)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "witch:handle", "damage:u16"]
+
+[[record]]
+name    = "record.skill_witch_draw_crown"
+id      = 0x2B09
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A witch that had hurt nobody died to a shotgun blast after she was startled or chipped. final_damage is the last blast's damage that counted (her health before it when the blast was larger), chip the damage she had taken before it. (OnWitchDrawCrown)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "witch:handle", "final_damage:u16", "chip:u16"]
+
+[[record]]
+name    = "record.skill_tongue_cut"
+id      = 0x2B0A
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor cut the tongue that held him with a melee slash. Kept for the taxonomy: L4D1 has no slashing survivor weapon, so the stock game never writes it. (OnTongueCut)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "smoker:handle"]
+
+[[record]]
+name    = "record.skill_smoker_self_clear"
+id      = 0x2B0B
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A pulled survivor freed himself: he killed the smoker (after doing at least the self clear damage to him) or shoved him (shove = 1). (OnSmokerSelfClear)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "smoker:handle", "shove:u8", "damage:u16"]
+
+[[record]]
+name    = "record.skill_special_clear"
+id      = 0x2B0C
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor freed a pinned teammate: he killed or shoved the pinner, or hurt a smoker enough to break the tongue (the record.pin_end before it says which: cleared_by_kill, cleared_by_shove, cleared_by_damage). pinner_class is player.class_kind. since_pin_ticks: ticks since the pounce landed or the choke began (-1 when the smoker never started to choke); since_grab_ticks: ticks since the tongue grabbed (-1 for a hunter); instant = 1 when the clear came within the insta-clear time (0.75 s) of the pin. Written right after the record.pin_end it belongs to. (OnSpecialClear)"
+fields  = ["tick:u32", "seq:u32", "clearer:handle", "pinner:handle", "victim:handle", "pinner_class:u8", "since_pin_ticks:i32", "since_grab_ticks:i32", "shove:u8", "instant:u8"]
+
+[[record]]
+name    = "record.skill_hunter_high_pounce"
+id      = 0x2B0D
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A hunter's pounce landed on a survivor. Written for every landed pounce, as the forward is: damage is the bonus damage the game dealt, calc_damage the distance formula's uncapped value, distance the flight from the lunge start, height the drop from the lunge start to the victim, high = 1 when height reached the high pounce threshold (400). (OnHunterHighPounce)"
+fields  = ["tick:u32", "seq:u32", "hunter:handle", "survivor:handle", "damage:u16", "calc_damage:f32", "distance:f32", "height:f32", "high:u8"]
+
+[[record]]
+name    = "record.skill_rock_skeeted"
+id      = 0x2B0E
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor destroyed a tank rock in the air. fold = 1 when the Batch G rock skeet fold decided it (record.tank_rock_skeet is that fold's own audit frame), 0 when game damage broke the rock; melee = 1 for a melee hit. One frame per destroyed rock. (OnTankRockSkeeted)"
+fields  = ["tick:u32", "seq:u32", "attacker:handle", "tank:handle", "melee:u8", "fold:u8"]
+
+[[record]]
+name    = "record.skill_rock_eaten"
+id      = 0x2B0F
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A tank rock hit a survivor. (OnTankRockEaten)"
+fields  = ["tick:u32", "seq:u32", "tank:handle", "survivor:handle"]
+
+[[record]]
+name    = "record.skill_vomit_landed"
+id      = 0x2B10
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "How many survivors one boomer vomit covered. Written once per vomit when its window (2.25 s from start_tick) is over, or earlier when the boomer dies or vomits again; never for a vomit that hit nobody. (OnBoomerVomitLanded)"
+fields  = ["tick:u32", "seq:u32", "boomer:handle", "survivors:u8", "start_tick:u32"]
+
+[[record]]
+name    = "record.skill_bhop_streak"
+id      = 0x2B11
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A player chained bunny hops: streak jumps in a row that each kept or gained speed, top_speed the highest ground speed at a jump, start_tick the first jump. Written when the streak ends and it reached the report length (3). (OnBunnyHopStreak)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "streak:u16", "top_speed:f32", "start_tick:u32"]
+
+[[record]]
+name    = "record.skill_car_alarm"
+id      = 0x2B12
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A car alarm went off. survivor is who set it off (none when unknown), infected the special responsible when there is one (the boomer whose blast did it, the pinner that carried the survivor into it), reason is record.car_alarm_reason. (OnCarAlarmTriggered)"
+fields  = ["tick:u32", "seq:u32", "survivor:handle", "infected:handle", "reason:u8", "car:handle"]
+
+# ---- 0x2C00: stat summaries, pin intervals, usercmd windows ----
+
+[[record]]
+name    = "record.player_round_stats"
+id      = 0x2C01
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "One player's gameplay totals for the round so far (the l4dcompstats set and pug-match's damage keys), counted by the server at the damage and kill decision sites. cause is record.stats_cause; a later frame of the same round and player replaces an earlier one. slot is the client index (1 to 32); team is the team at writing (for a player who is gone, the team he was last counted on). Damage is applied health damage. Survivor side: special_damage (to smoker, boomer, hunter), special_kills (of those three), common_kills, tank_damage, witch_damage, ff_damage (dealt to teammates), ff_taken, ff_incaps, headshot_kills, common_damage_taken, special_damage_taken (tank included), incaps, deaths, revives_given, pounces_eaten, dps_eaten, boomed_by_vomit, boomed_by_proxy, skeets, team_skeets, skeet_assists, deadstops, boomer_pops, clears, pinned_ticks. Infected side: damage_as_infected, pounces_landed, dps_landed, boom_attempts (vomits begun), boom_successes (vomits that covered at least one survivor), skeeted, deadstopped, pin_ticks, rocks_landed."
+fields  = ["tick:u32", "seq:u32", "player:handle", "slot:u8", "team:u8", "cause:u8", "special_damage:u32", "special_kills:u16",
+           "common_kills:u16", "tank_damage:u32", "witch_damage:u32", "ff_damage:u32", "ff_taken:u32", "ff_incaps:u16",
+           "headshot_kills:u16", "common_damage_taken:u32", "special_damage_taken:u32", "incaps:u16", "deaths:u16",
+           "revives_given:u16", "pounces_eaten:u16", "dps_eaten:u16", "boomed_by_vomit:u16", "boomed_by_proxy:u16",
+           "skeets:u16", "team_skeets:u16", "skeet_assists:u16", "deadstops:u16", "boomer_pops:u16", "clears:u16",
+           "pinned_ticks:u32", "damage_as_infected:u32", "pounces_landed:u16", "dps_landed:u16", "boom_attempts:u16",
+           "boom_successes:u16", "skeeted:u16", "deadstopped:u16", "pin_ticks:u32", "rocks_landed:u16"]
+
+[[record]]
+name    = "record.round_stats"
+id      = 0x2C02
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "The round's totals, written after the record.player_round_stats frames of the same cause (record.stats_cause): players is how many of those frames came before it, round_ticks the ticks since the stat round began, then the sums over every player counted in the round (those frames and the players written earlier in the round with cause player_left) and the pin count."
+fields  = ["tick:u32", "seq:u32", "cause:u8", "players:u8", "round_ticks:u32", "special_kills:u16", "common_kills:u16",
+           "special_damage:u32", "tank_damage:u32", "witch_damage:u32", "ff_damage:u32", "damage_as_infected:u32", "incaps:u16",
+           "deaths:u16", "pins:u16"]
+
+[[record]]
+name    = "record.pin_start"
+id      = 0x2C10
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "A survivor became held: kind is record.pin_kind. attacker is the hunter or the smoker; for incap the attacker of the hit that put him down when there is one (a player or not), for ledge none. attacker_class is player.class_kind (0 for none and for a common)."
+fields  = ["tick:u32", "seq:u32", "kind:u8", "attacker:handle", "victim:handle", "attacker_class:u8"]
+
+[[record]]
+name    = "record.pin_end"
+id      = 0x2C11
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "The hold ended: the same kind, attacker and victim as its record.pin_start, reason (record.pin_end_reason), by (who ended it, none when nobody), start_tick (the tick of the pin_start), length_ticks (this tick minus start_tick) and for a tongue choke_ticks, the ticks since the smoker began to choke him (0 when he never did). Exactly one pin_end follows each pin_start; a hold still open when the round ends, when the next round begins or when the record stops gets reason round_end. A hold that was already running when the record began has no pin_start and gets no pin_end."
+fields  = ["tick:u32", "seq:u32", "kind:u8", "attacker:handle", "victim:handle", "attacker_class:u8", "reason:u8", "by:handle", "start_tick:u32", "length_ticks:u32", "choke_ticks:u32"]
+
+[[record]]
+name    = "record.usercmd_window"
+id      = 0x2C20
+since   = "1.1"
+profile = "both"
+source  = "core"
+doc     = "One human player's command stream over one window (128 ticks, about 1 s at tick 128; a window with no packet is not written). A window cut short is written too: at the record's stop, and when the stream breaks (another player in the slot, a silence of more than a second, a command number reset); it ends after its last packet, names the player who sent it, and carries ping, loss, choke and lerp 0 when that player is no longer in the slot. The one frame that takes over the log duties of l4d_tickstats (client samples), l4d_inputstats, l4d_lilac_report and l4d_cmd_budget in log mode. window_ticks: server ticks the window covered. packets and cmds: packets and new commands received. cmds_over_budget: commands beyond one per tick plus the budget slack. max_burst: most new commands in one packet. longest_stall_ticks: longest gap between two packets. dropped: packets the client reported dropped; fake_loss: of those, the part the sequence check found to be made up. missed_cmdnums: command numbers skipped. tickcount_off_min and tickcount_off_max: smallest and largest (command tick_count minus server tick); tickcount_repeats: commands that repeated the tick_count before them. angle_delta_max: largest view angle step between two commands in degrees; angle_snaps: steps over the snap limit; pitch_out_of_range: commands with a pitch outside -89 to 89. attack_presses and jump_presses: rising edges of the buttons. ping_ms, loss, choke: the net channel's averages at the window's end (loss and choke 0 to 1, incoming). lerp_ms: the player's interpolation time. jitter_ms: the standard deviation of the packet arrival gaps. flags: record.usercmd_window_flag bits. No address is written."
+fields  = ["tick:u32", "seq:u32", "player:handle", "window_ticks:u16", "packets:u16", "cmds:u16", "cmds_over_budget:u16",
+           "max_burst:u16", "longest_stall_ticks:u16", "dropped:u16", "fake_loss:u16", "missed_cmdnums:u16",
+           "tickcount_off_min:i32", "tickcount_off_max:i32", "tickcount_repeats:u16", "angle_delta_max:f32",
+           "angle_snaps:u16", "pitch_out_of_range:u16", "attack_presses:u16", "jump_presses:u16", "ping_ms:u16",
+           "loss:f32", "choke:f32", "lerp_ms:f32", "jitter_ms:f32", "flags:u32"]
