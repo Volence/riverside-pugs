@@ -220,6 +220,8 @@ import { EndWatch } from './endWatch.js';
 import { opsReportRoutes } from './opsReport.js';
 import { mapiShadowRoutes } from './mapiShadowIngest.js';
 import { boxKeyringFromEnv } from './mapiBoxKeys.js';
+import { LIVE_DEFAULT_DELAY_MS, LIVE_MAX_DELAY_MS, MapiLiveFeed } from './mapiLiveFeed.js';
+import { mapiLiveRoutes } from './mapiLiveIngest.js';
 import { SqliteShadowStore, shadowRetentionFromEnv } from './mapiShadowStore.js';
 import { makePugShadowContext } from './mapiShadowPugContext.js';
 
@@ -2529,11 +2531,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // any live table.
   const shadowToken = (process.env.MAPI_SHADOW_TOKEN ?? '').trim();
   const shadowOn = process.env.MAPI_SHADOW_INGEST === '1' && shadowToken !== '';
-  const mapiKeys = shadowOn ? boxKeyringFromEnv(process.env) : null;
+  const liveToken = (process.env.MAPI_LIVE_TOKEN ?? '').trim();
+  const liveOn = process.env.MAPI_LIVE_INGEST === '1' && liveToken !== '';
+  // The box secrets are read only when one of the two is on, once for both.
+  const mapiKeys = shadowOn || liveOn ? boxKeyringFromEnv(process.env) : null;
   for (const w of mapiKeys?.warnings ?? []) app.log.warn(`mapi box secrets: ${w}`);
   for (const e of mapiKeys?.errors ?? []) app.log.error(`mapi box secrets: ${e}`);
-  if (shadowOn && !mapiKeys?.keyring) app.log.error('mapi box secrets: the configuration has errors, so the record upload is NOT registered');
-  const mapiPugContext = shadowOn
+  if ((shadowOn || liveOn) && !mapiKeys?.keyring) app.log.error('mapi box secrets: the configuration has errors, so the record upload and the live feed are NOT registered');
+  const mapiPugContext = shadowOn || liveOn
     ? makePugShadowContext(deps.db, { plannedMaps: (campaign) => campaignRegistry(deps.db).get(campaign)?.maps })
     : null;
   if (shadowOn && mapiKeys?.keyring && mapiPugContext) {
@@ -2555,6 +2560,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       store: shadowStore,
       pugContext: mapiPugContext,
     });
+  }
+  // Mod API live feed (docs/mapi-shadow-ingest.md, "Live feed"). OFF unless
+  // MAPI_LIVE_INGEST is exactly '1', MAPI_LIVE_TOKEN is not empty AND a box
+  // secret is configured: a live chunk is always signed. The feed is memory
+  // only and reads PUG through the same read-only lookup. Delay: 0 ms by
+  // default (Ruling 685 c2); MAPI_LIVE_DELAY_MS may set one, and a value
+  // that is not a whole number of ms from 0 to 600000 keeps the feed off
+  // rather than guessing a delay.
+  if (liveOn && mapiKeys?.keyring && mapiPugContext) {
+    const rawDelay = (process.env.MAPI_LIVE_DELAY_MS ?? '').trim();
+    const delayMs = rawDelay === '' ? LIVE_DEFAULT_DELAY_MS : /^\d{1,6}$/.test(rawDelay) ? Number(rawDelay) : NaN;
+    if (mapiKeys.keyring.mode === 'none') {
+      app.log.error('mapi live feed: no box secret is configured (MAPI_BOX_HMAC_SECRETS), so the live feed is NOT registered');
+    } else if (!(delayMs >= 0 && delayMs <= LIVE_MAX_DELAY_MS)) {
+      app.log.error(`mapi live feed: MAPI_LIVE_DELAY_MS=${JSON.stringify(rawDelay)} is not 0 to ${LIVE_MAX_DELAY_MS}, so the live feed is NOT registered`);
+    } else {
+      const liveFeed = new MapiLiveFeed({ delayMs });
+      app.addHook('onClose', async () => { liveFeed.close(); });
+      await app.register(mapiLiveRoutes, { enabled: true, token: liveToken, boxKeys: mapiKeys.keyring, feed: liveFeed, pugContext: mapiPugContext });
+    }
   }
   await app.register(balancePublicRoutes, { db: deps.db, knobsPath: deps.balanceKnobsPath });
   // The balance suggestion reads the whole watch list (knobs.json plus the
