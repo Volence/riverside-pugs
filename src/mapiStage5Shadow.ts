@@ -805,3 +805,57 @@ function usercmdAdd(m: Map<string, Stage5UsercmdSummary & { pingSum: number; los
   for (const name of usercmdFlagNames(v.flags)) u.flagWindows[name] = (u.flagWindows[name] ?? 0) + 1;
   u.firstTick = Math.min(u.firstTick, v.tick); u.lastTick = Math.max(u.lastTick, v.tick);
 }
+
+/**
+ * The projection in the form the shadow store keeps with an upload's report
+ * (JSON: plain objects, no Map). It is what a soak reads back: how many
+ * frames of each row, the rounds and how they closed, the counts per person,
+ * the pin intervals in sum, the usercmd sums, and the stream's own findings.
+ */
+export interface Stage5ReportSection {
+  whole: boolean;
+  cutoff: Stage5Cutoff | null;
+  frames: number;
+  frameCounts: Record<string, number>;
+  phaseKnown: boolean;
+  players: Record<string, { name: string; bot: boolean }>;
+  rounds: {
+    index: number; half: number | null; startTick: number | null; closeTick: number | null; counted: boolean;
+    closed: Stage5RoundClose; totalsCause: string | null; rows: number; departedRows: number; pinsBegun: number;
+    totals: Stage5TotalFields | null;
+  }[];
+  skill: Record<'all' | 'round' | 'live', Record<string, Stage5Counters>>;
+  rowTotals: Record<string, Stage5Counters>;
+  pins: { intervals: number; open: number; byKind: Record<string, { count: number; ticks: number }>; faults: string[] };
+  usercmd: Record<string, Stage5UsercmdSummary>;
+  problems: string[];
+}
+
+export function stage5ReportSection(p: Stage5Summary): Stage5ReportSection {
+  const obj = <T>(m: Map<string, T>): Record<string, T> => Object.fromEntries([...m].sort(([a], [b]) => a.localeCompare(b)));
+  const byKind: Record<string, { count: number; ticks: number }> = {};
+  let open = 0;
+  for (const pin of p.pins) {
+    const k = (byKind[pin.kindName] ??= { count: 0, ticks: 0 });
+    k.count++;
+    if (pin.lengthTicks === null) open++; else k.ticks += pin.lengthTicks;
+  }
+  return {
+    whole: p.whole,
+    cutoff: p.cutoff,
+    frames: p.frames,
+    frameCounts: { ...p.frameCounts },
+    phaseKnown: p.phaseKnown,
+    players: Object.fromEntries([...p.players].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, { name: v.name, bot: v.bot }])),
+    rounds: p.rounds.map((r) => ({
+      index: r.index, half: r.half, startTick: r.startTick, closeTick: r.closeTick, counted: r.counted, closed: r.closed,
+      totalsCause: r.totalsCause, rows: r.rows.length, departedRows: r.rows.filter((x) => x.departed).length, pinsBegun: r.pinsBegun,
+      totals: r.totals ? { ...r.totals } : null,
+    })),
+    skill: { all: obj(p.skill.all), round: obj(p.skill.round), live: obj(p.skill.live) },
+    rowTotals: obj(p.rowTotals),
+    pins: { intervals: p.pins.length, open, byKind, faults: [...p.pinFaults] },
+    usercmd: obj(p.usercmd),
+    problems: [...p.problems],
+  };
+}

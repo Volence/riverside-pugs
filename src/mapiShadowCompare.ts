@@ -1,5 +1,6 @@
 import type { Dump } from './dumpParse.js';
 import { framesNamed, type MapiFrame, type MapiRecord } from './mapiRecord.js';
+import { projectStage5, stage5ReportSection, type Stage5ReportSection } from './mapiStage5Shadow.js';
 
 /**
  * Shadow comparison of one decoded Mod API match record (src/mapiRecord.ts)
@@ -92,6 +93,13 @@ export interface ShadowReport {
    *  file from before API 0.8), so mismatches may be missing data; disagree:
    *  a complete file with at least one mismatch. */
   verdict: 'agree' | 'disagree' | 'incomplete';
+  /** The Stage 5 stat stream of the record (API 1.1), projected: rounds,
+   *  skill counts, rows, pins, usercmd sums and the stream's own findings.
+   *  Absent for a record whose schema has no Stage 5 rows. It is kept beside
+   *  the comparison and does not enter the verdict: PUG holds no per-slot
+   *  skill numbers to compare it with (src/mapiStage5Parity.ts compares it
+   *  with the legacy stat lines). */
+  stage5?: Stage5ReportSection;
 }
 
 /** A build label that names a commit: 7 to 40 hex digits as a word. */
@@ -323,6 +331,7 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
   const pugPluginsWithoutMod = pluginKeys.filter((k) => !modStems.has(lower(stem(pluginFileOf(k))))).map(pluginFileOf).sort();
 
   const verdict = rec.completeness.status !== 'complete' ? 'incomplete' : mismatched.length ? 'disagree' : 'agree';
+  const stage5 = projectStage5(rec);
   return {
     authority: 'pug-dump',
     matchId: ctx.matchId,
@@ -352,5 +361,6 @@ export function compareRecordWithPug(rec: MapiRecord, ctx: ShadowContext): Shado
     pugPluginsWithoutMod,
     warnings,
     verdict,
+    ...(stage5.present ? { stage5: stage5ReportSection(stage5) } : {}),
   };
 }

@@ -1,9 +1,14 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { HANDLE_NONE, parseMapiSchema, readMapiRecord } from '../src/mapiRecord.js';
 import { CLASS_KIND, PIN_END_REASON, PIN_KIND, SKILL_WEAPON, STATS_CAUSE, USERCMD_FLAG, checkStage5Schema, type Stage5Fields } from '../src/mapiStage5.js';
-import { projectStage5, stage5RowCounters, stage5SkillCredits, type Stage5Summary } from '../src/mapiStage5Shadow.js';
+import { compareRecordWithPug } from '../src/mapiShadowCompare.js';
+import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes } from '../src/mapiShadowIngest.js';
+import { SqliteShadowStore } from '../src/mapiShadowStore.js';
+import { projectStage5, stage5ReportSection, stage5RowCounters, stage5SkillCredits, type Stage5Summary } from '../src/mapiStage5Shadow.js';
 import { playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
 import { STAGE5_TEST_SCHEMA, buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
 
@@ -689,5 +694,56 @@ describe('record.overflow and record.end in the projection', () => {
     const p = projectStage5(readMapiRecord(buildStage5Record({ frames: [s5('record.skill_skeet', 300, { shooter: 1, hunter: 2 })], schema })));
     expect(p.problems.some((x) => x.startsWith('schema: record.skill_skeet'))).toBe(true);
     expect(p.skillEvents).toEqual([]);
+  });
+});
+
+describe('the shadow ingest keeps the projection with the upload', () => {
+  const body = buildStage5Record({ header: { matchId: '4242' }, frames: [...ROSTER, ...storyFrames()] });
+  const ctx = { matchId: 4242, attempt: 1, mapOrdinal: 0, half: 1 as const, expectedMap: 'l4d_vs_hospital01_apartment', inventory: null };
+
+  it('the report of a record with Stage 5 rows has a stage5 section, in plain JSON', () => {
+    const report = compareRecordWithPug(readMapiRecord(body), ctx);
+    const s = report.stage5!;
+    expect(s).toEqual(stage5ReportSection(projectStage5(readMapiRecord(body))));
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s);
+    expect(s).toMatchObject({ whole: true, cutoff: null, frames: 26, phaseKnown: true, problems: [] });
+    expect(s.frameCounts['record.player_round_stats']).toBe(8);
+    expect(s.rounds).toEqual([
+      { index: 0, half: 0, startTick: 1000, closeTick: 3000, counted: true, closed: 'round_end', totalsCause: 'round_end', rows: 4, departedRows: 0, pinsBegun: 1, totals: expect.objectContaining({ common_kills: 34, players: 4 }) },
+      { index: 1, half: null, startTick: null, closeTick: null, counted: false, closed: 'quiet', totalsCause: null, rows: 0, departedRows: 0, pinsBegun: 0, totals: null },
+    ]);
+    expect(s.players[SID.alice]).toEqual({ name: 'Alice', bot: false });
+    expect(s.skill.live[SID.alice]).toMatchObject({ skeets: 1, deadstops: 1 });
+    expect(s.skill.round[SID.alice].skeets).toBe(2);
+    expect(s.rowTotals[SID.bob]).toMatchObject({ ck: 9, sidmg: 190 });
+    expect(s.pins).toEqual({ intervals: 1, open: 0, byKind: { pounce: { count: 1, ticks: 100 } }, faults: [] });
+    // the section is beside the comparison: it does not move the verdict
+    expect(report.verdict).toBe('agree');
+  });
+
+  it('a record from before API 1.1 has no such section', () => {
+    const old = buildStage5Record({ header: { matchId: '4242' }, frames: [], schema: STAGE5_TEST_SCHEMA.split('\n').filter((l) => !/ 0x2[BC]/.test(l)).join('\n') });
+    expect('stage5' in compareRecordWithPug(readMapiRecord(old), ctx)).toBe(false);
+  });
+
+  it('an upload stores it, in memory and in the SQLite store', async () => {
+    for (const store of [new MemoryShadowStore(), new SqliteShadowStore(':memory:')]) {
+      const app = Fastify();
+      await app.register(mapiShadowRoutes, { enabled: true, token: 't', store, pugContext: () => ({ expectedMap: 'l4d_vs_hospital01_apartment', inventory: null }) });
+      const res = await app.inject({
+        method: 'POST', url: SHADOW_ROUTE, payload: body,
+        headers: {
+          'content-type': 'application/octet-stream', 'x-mapi-shadow-token': 't', 'x-mapi-match': '4242', 'x-mapi-attempt': '1', 'x-mapi-map': '0',
+          'x-mapi-half': '1', 'x-mapi-final': 'complete', 'x-mapi-sha256': createHash('sha256').update(body).digest('hex'),
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const kept = store.get({ matchId: 4242, attempt: 1, mapOrdinal: 0, half: 1 })!.report.stage5!;
+      expect(kept.rounds[0]).toMatchObject({ closed: 'round_end', rows: 4 });
+      expect(kept.skill.all[SID.bob].deadstops).toBe(1);
+      expect(kept.usercmd).toEqual({});
+      await app.close();
+      if (store instanceof SqliteShadowStore) store.close();
+    }
   });
 });
