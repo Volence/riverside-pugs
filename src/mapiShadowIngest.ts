@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { BOX_HEADER, BoxKeyring, isBoxId, type BoxVerify } from './mapiBoxKeys.js';
 import { readMapiRecord, MapiRecordError, type MapiRecord } from './mapiRecord.js';
 import { compareRecordWithPug, recordIdentity, type ShadowContext, type ShadowReport } from './mapiShadowCompare.js';
 
@@ -23,10 +24,18 @@ import { compareRecordWithPug, recordIdentity, type ShadowContext, type ShadowRe
  * From API 0.8 the record header also carries attempt and map_ordinal; the
  * shadow report compares them, the route does not refuse on them.
  *
- * Signing (optional, `hmacSecret`, MAPI_SHADOW_HMAC_SECRET): x-mapi-signature
- * is HMAC-SHA256 over shadowSigningString() (the slot, the final tag and the
- * body sha256), checked before the body is read; missing or wrong is a 401.
- * Unset, the route is token-only exactly as before.
+ * Signing (optional): x-mapi-signature is HMAC-SHA256 over the slot, the
+ * final tag and the body sha256, checked before the body is read; missing or
+ * wrong is a 401. Two forms (src/mapiBoxKeys.ts, Ruling 686 c):
+ *   one secret per server box (`boxKeys` with a box map,
+ *     MAPI_BOX_HMAC_SECRETS): the upload names its box in x-mapi-server and
+ *     signs shadowBoxSigningString() with that box's own secret. A box the
+ *     map does not know and a wrong signature get the same 401. The box that
+ *     first wrote a slot owns it: another box is refused (409).
+ *   one secret for all (`hmacSecret`, MAPI_SHADOW_HMAC_SECRET): the older
+ *     form, shadowSigningString(), unchanged. With both configured (a fleet
+ *     moving over) only an upload that names no box is checked this way.
+ * Neither set, the route is token-only exactly as before.
  *
  * Idempotency, per slot:
  *   same bytes again              -> 200, duplicate: true (nothing changes)
@@ -63,6 +72,8 @@ export interface ShadowUpload {
   bytes: Uint8Array;
   receivedAt: string;
   report: ShadowReport;
+  /** The server box whose own secret signed the upload (per-box signing), else null or absent. */
+  box?: string | null;
 }
 
 export interface ShadowStore {
@@ -94,6 +105,13 @@ export interface ShadowRouteOptions {
    *  must carry x-mapi-signature: sha256=<hex of shadowSignature()>, checked
    *  before the body is read; missing or wrong is a 401. Unset: token only. */
   hmacSecret?: string | null;
+  /** One secret per server box (src/mapiBoxKeys.ts). Given, it decides the
+   *  signing and `hmacSecret` is not read: build the keyring with the single
+   *  secret inside it (boxKeyringFromEnv does). */
+  boxKeys?: BoxKeyring | null;
+  /** The box PUG booked this slot's match on, when PUG knows one. A verified
+   *  upload from another box is refused (403). Null or absent: not checked. */
+  expectedBox?: (key: ShadowSlotKey) => string | null | undefined;
   pugContext: (key: ShadowSlotKey) => Omit<ShadowContext, 'matchId' | 'attempt' | 'mapOrdinal' | 'half'> | null;
   now?: () => Date;
 }
@@ -158,13 +176,26 @@ export function shadowSignature(secret: string, key: ShadowSlotKey, final: Shado
   return createHmac('sha256', secret.trim()).update(shadowSigningString(key, final, bodySha256Hex)).digest('hex');
 }
 
-/** True when `got` is `sha256=<64 hex>` equal to the expected signature. Never throws. */
-function signatureOk(got: string | string[] | undefined, want: string): boolean {
-  if (typeof got !== 'string') return false;
-  const m = /^sha256=([0-9a-fA-F]{64})$/.exec(got.trim());
-  if (!m) return false;
-  return timingSafeEqual(Buffer.from(m[1].toLowerCase(), 'hex'), Buffer.from(want, 'hex'));
+/**
+ * The string a server box signs with its own secret (per-box signing):
+ *
+ *   mapi-shadow-v2\n<box>\n<match>\n<attempt>\n<map>\n<half>\n<final>\n<sha256>
+ *
+ * the older string with the box id on its second line, so a signature made
+ * as one box is no signature as another even if two boxes were given the
+ * same secret, and no v1 signature is a v2 signature.
+ */
+export function shadowBoxSigningString(box: string, key: ShadowSlotKey, final: ShadowFinal, bodySha256Hex: string): string {
+  return ['mapi-shadow-v2', box, key.matchId, key.attempt, key.mapOrdinal, key.half, final, bodySha256Hex.toLowerCase()].join('\n');
 }
+
+/** HMAC-SHA256(the box's secret, shadowBoxSigningString(...)) in lowercase hex. */
+export function shadowBoxSignature(secret: string, box: string, key: ShadowSlotKey, final: ShadowFinal, bodySha256Hex: string): string {
+  return createHmac('sha256', secret.trim()).update(shadowBoxSigningString(box, key, final, bodySha256Hex)).digest('hex');
+}
+
+/** The verified box of each request (null: signed the older way, or not signed). */
+const verifiedBox = new WeakMap<object, string | null>();
 
 export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOptions): Promise<void> {
   const token = opts.token?.trim() ?? '';
@@ -172,7 +203,7 @@ export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOp
   const store = opts.store ?? new MemoryShadowStore();
   const now = opts.now ?? (() => new Date());
   const want = sha256(token);
-  const hmacSecret = opts.hmacSecret?.trim() ?? '';
+  const keys = opts.boxKeys ?? new BoxKeyring({ singleSecret: opts.hmacSecret });
 
   await app.register(async (r) => {
     r.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: SHADOW_BODY_LIMIT }, (_req, body, done) => done(null, body));
@@ -180,14 +211,27 @@ export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOp
     r.addHook('onRequest', async (req, reply) => {
       const got = req.headers['x-mapi-shadow-token'];
       if (typeof got !== 'string' || !timingSafeEqual(sha256(got), want)) return reply.code(404).send({ error: 'not found' });
-      if (!hmacSecret) return;
+      if (keys.mode === 'none') return;
       // Signed uploads: the signature covers the slot headers and the body's
       // sha256, so it is checked here too, before the body is read.
       const sh = slotHeaders(req.headers);
       if (typeof sh === 'string') return reply.code(400).send({ error: sh });
-      if (!signatureOk(req.headers[SHADOW_SIGNATURE_HEADER], shadowSignature(hmacSecret, sh.key, sh.final, sh.bodySha))) {
-        return reply.code(401).send({ error: `missing or invalid ${SHADOW_SIGNATURE_HEADER}` });
+      const sig = req.headers[SHADOW_SIGNATURE_HEADER];
+      const box = header(req.headers, BOX_HEADER);
+      let v: BoxVerify;
+      if (keys.mode === 'single') {
+        v = keys.verifySingle(shadowSigningString(sh.key, sh.final, sh.bodySha), sig);
+      } else if (box) {
+        // A request that names its box is checked with that box's secret and no other.
+        v = keys.verify(box, isBoxId(box) ? shadowBoxSigningString(box, sh.key, sh.final, sh.bodySha) : '', sig);
+      } else if (keys.legacySingle) {
+        v = keys.verifySingle(shadowSigningString(sh.key, sh.final, sh.bodySha), sig);
+      } else {
+        return reply.code(401).send({ error: `${BOX_HEADER} is required: this site checks one secret per server box` });
       }
+      // One answer for an unknown box and a wrong signature: the reply does not say which boxes exist.
+      if (!v.ok) return reply.code(401).send({ error: `missing or invalid ${SHADOW_SIGNATURE_HEADER}` });
+      verifiedBox.set(req, v.mode === 'per-box' ? v.box : null);
     });
 
     r.post(SHADOW_ROUTE, { bodyLimit: SHADOW_BODY_LIMIT }, async (req, reply) => {
@@ -200,9 +244,15 @@ export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOp
       const digest = sha256(body).toString('hex');
       if (digest !== bodySha) return reply.code(400).send({ error: 'body does not match x-mapi-sha256' });
 
+      const box = verifiedBox.get(req) ?? null;
+      const booked = opts.expectedBox?.(key) ?? null;
+      if (booked !== null && box !== null && booked !== box) return reply.code(403).send({ error: 'this match is not booked on the signing server box' });
+
       const prev = store.get(key);
+      // The box that first wrote a slot owns it, a duplicate included.
+      if (prev && (prev.box ?? null) !== null && prev.box !== box) return reply.code(409).send({ error: 'this slot belongs to another server box' });
       if (prev && prev.sha256 === digest) {
-        return reply.send({ ok: true, slot: slotId(key), duplicate: true, superseded: false, final: prev.final, verdict: prev.report.verdict });
+        return reply.send({ ok: true, slot: slotId(key), duplicate: true, superseded: false, final: prev.final, verdict: prev.report.verdict, box: prev.box ?? null });
       }
 
       let rec: MapiRecord;
@@ -246,10 +296,10 @@ export async function mapiShadowRoutes(app: FastifyInstance, opts: ShadowRouteOp
       const stored: ShadowUpload = {
         key, sha256: digest, size: body.byteLength,
         final: final === 'complete' ? 'complete' : 'partial',
-        bytes: new Uint8Array(body), receivedAt: now().toISOString(), report,
+        bytes: new Uint8Array(body), receivedAt: now().toISOString(), report, box,
       };
       store.put(stored);
-      return reply.send({ ok: true, slot: slotId(key), duplicate: false, superseded, final: stored.final, verdict: report.verdict });
+      return reply.send({ ok: true, slot: slotId(key), duplicate: false, superseded, final: stored.final, verdict: report.verdict, box });
     });
   });
 }

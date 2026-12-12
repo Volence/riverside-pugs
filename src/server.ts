@@ -219,6 +219,7 @@ import { ServerLostWatch } from './serverLost.js';
 import { EndWatch } from './endWatch.js';
 import { opsReportRoutes } from './opsReport.js';
 import { mapiShadowRoutes } from './mapiShadowIngest.js';
+import { boxKeyringFromEnv } from './mapiBoxKeys.js';
 import { SqliteShadowStore, shadowRetentionFromEnv } from './mapiShadowStore.js';
 import { makePugShadowContext } from './mapiShadowPugContext.js';
 
@@ -2527,10 +2528,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // read-only, so nothing here can write matches, match_rounds, ratings or
   // any live table.
   const shadowToken = (process.env.MAPI_SHADOW_TOKEN ?? '').trim();
-  if (process.env.MAPI_SHADOW_INGEST === '1' && shadowToken) {
+  const shadowOn = process.env.MAPI_SHADOW_INGEST === '1' && shadowToken !== '';
+  const mapiKeys = shadowOn ? boxKeyringFromEnv(process.env) : null;
+  for (const w of mapiKeys?.warnings ?? []) app.log.warn(`mapi box secrets: ${w}`);
+  for (const e of mapiKeys?.errors ?? []) app.log.error(`mapi box secrets: ${e}`);
+  if (shadowOn && !mapiKeys?.keyring) app.log.error('mapi box secrets: the configuration has errors, so the record upload is NOT registered');
+  const mapiPugContext = shadowOn
+    ? makePugShadowContext(deps.db, { plannedMaps: (campaign) => campaignRegistry(deps.db).get(campaign)?.maps })
+    : null;
+  if (shadowOn && mapiKeys?.keyring && mapiPugContext) {
     // Retention: MAPI_SHADOW_MAX_AGE_DAYS (default 30) and MAPI_SHADOW_MAX_BYTES
-    // (default 512 MiB), 0 turns a cap off. Optional record signing:
-    // MAPI_SHADOW_HMAC_SECRET (unset: token only).
+    // (default 512 MiB), 0 turns a cap off. Optional record signing: one
+    // secret per server box (MAPI_BOX_HMAC_SECRETS or
+    // MAPI_BOX_HMAC_SECRETS_FILE, src/mapiBoxKeys.ts), or the older single
+    // MAPI_SHADOW_HMAC_SECRET; none set: token only. A box map that cannot be
+    // read is fatal for the ingest: the route is not registered with half a
+    // map, and never falls back to token only.
     const { retention, warnings: retentionWarnings } = shadowRetentionFromEnv(process.env);
     for (const w of retentionWarnings) app.log.warn(`mapi shadow ingest: ${w}`);
     const shadowStore = new SqliteShadowStore(process.env.MAPI_SHADOW_DB?.trim() || join(dirname(deps.config.dbPath), 'mapi-shadow.db'), retention);
@@ -2538,9 +2551,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     await app.register(mapiShadowRoutes, {
       enabled: true,
       token: shadowToken,
-      hmacSecret: process.env.MAPI_SHADOW_HMAC_SECRET,
+      boxKeys: mapiKeys.keyring,
       store: shadowStore,
-      pugContext: makePugShadowContext(deps.db, { plannedMaps: (campaign) => campaignRegistry(deps.db).get(campaign)?.maps }),
+      pugContext: mapiPugContext,
     });
   }
   await app.register(balancePublicRoutes, { db: deps.db, knobsPath: deps.balanceKnobsPath });

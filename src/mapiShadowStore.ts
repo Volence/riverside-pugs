@@ -43,17 +43,20 @@ CREATE TABLE IF NOT EXISTS ${SHADOW_STORE_TABLE} (
   verdict     TEXT    NOT NULL,
   report_json TEXT    NOT NULL,
   bytes       BLOB    NOT NULL,
+  box         TEXT,
   PRIMARY KEY (match_id, attempt, map_ordinal, half)
 );
 `;
 
 interface Row {
   match_id: number; attempt: number; map_ordinal: number; half: number;
-  sha256: string; size: number; final: string; received_at: string; report_json: string; bytes: Buffer;
+  sha256: string; size: number; final: string; received_at: string; report_json: string; bytes: Buffer; box: string | null;
 }
 
 export interface ShadowSlotSummary {
   key: ShadowSlotKey; sha256: string; size: number; final: ShadowFinal; receivedAt: string; verdict: string;
+  /** The server box whose own secret signed the upload, or null. */
+  box: string | null;
 }
 
 export const DEFAULT_SHADOW_MAX_AGE_DAYS = 30;
@@ -123,16 +126,19 @@ export class SqliteShadowStore implements ShadowStore {
     this.db = new Database(path);
     this.db.pragma('journal_mode = WAL');
     this.db.exec(SCHEMA);
+    // A store file made before per-box signing has no box column: add it (NULL for the rows it holds).
+    const cols = this.db.prepare(`PRAGMA table_info(${SHADOW_STORE_TABLE})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'box')) this.db.exec(`ALTER TABLE ${SHADOW_STORE_TABLE} ADD COLUMN box TEXT`);
     this.getStmt = this.db.prepare(`SELECT * FROM ${SHADOW_STORE_TABLE} WHERE match_id = ? AND attempt = ? AND map_ordinal = ? AND half = ?`);
     // One slot, one row: a superseding upload (a later flush of the same
     // partial file) replaces the row. Whether it may is the route's rule,
     // checked before put() is called; the store keeps what it is given.
     this.putStmt = this.db.prepare(`INSERT INTO ${SHADOW_STORE_TABLE}
-        (match_id, attempt, map_ordinal, half, sha256, size, final, received_at, verdict, report_json, bytes)
-      VALUES (@match_id, @attempt, @map_ordinal, @half, @sha256, @size, @final, @received_at, @verdict, @report_json, @bytes)
+        (match_id, attempt, map_ordinal, half, sha256, size, final, received_at, verdict, report_json, bytes, box)
+      VALUES (@match_id, @attempt, @map_ordinal, @half, @sha256, @size, @final, @received_at, @verdict, @report_json, @bytes, @box)
       ON CONFLICT (match_id, attempt, map_ordinal, half) DO UPDATE SET
         sha256 = excluded.sha256, size = excluded.size, final = excluded.final, received_at = excluded.received_at,
-        verdict = excluded.verdict, report_json = excluded.report_json, bytes = excluded.bytes`);
+        verdict = excluded.verdict, report_json = excluded.report_json, bytes = excluded.bytes, box = excluded.box`);
   }
 
   get(key: ShadowSlotKey): ShadowUpload | undefined {
@@ -146,6 +152,7 @@ export class SqliteShadowStore implements ShadowStore {
       bytes: new Uint8Array(r.bytes),
       receivedAt: r.received_at,
       report: JSON.parse(r.report_json) as ShadowReport,
+      box: r.box ?? null,
     };
   }
 
@@ -209,17 +216,18 @@ export class SqliteShadowStore implements ShadowStore {
       sha256: u.sha256, size: u.size, final: u.final, received_at: u.receivedAt,
       verdict: u.report.verdict, report_json: JSON.stringify(u.report),
       bytes: Buffer.from(u.bytes.buffer, u.bytes.byteOffset, u.bytes.byteLength),
+      box: u.box ?? null,
     });
   }
 
   /** Slots held, without their bytes or reports (an operator listing). */
   list(matchId?: number): ShadowSlotSummary[] {
-    const rows = this.db.prepare(`SELECT match_id, attempt, map_ordinal, half, sha256, size, final, received_at, verdict
+    const rows = this.db.prepare(`SELECT match_id, attempt, map_ordinal, half, sha256, size, final, received_at, verdict, box
       FROM ${SHADOW_STORE_TABLE} ${matchId === undefined ? '' : 'WHERE match_id = ?'}
       ORDER BY match_id, attempt, map_ordinal, half`).all(...(matchId === undefined ? [] : [matchId])) as (Row & { verdict: string })[];
     return rows.map((r) => ({
       key: { matchId: r.match_id, attempt: r.attempt, mapOrdinal: r.map_ordinal, half: r.half as 1 | 2 },
-      sha256: r.sha256, size: r.size, final: r.final as ShadowFinal, receivedAt: r.received_at, verdict: r.verdict,
+      sha256: r.sha256, size: r.size, final: r.final as ShadowFinal, receivedAt: r.received_at, verdict: r.verdict, box: r.box ?? null,
     }));
   }
 
