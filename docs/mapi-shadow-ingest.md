@@ -2,7 +2,10 @@
 
 Status: reader and comparison built and tested; upload endpoint built, wired into `src/server.ts` behind a flag
 that is OFF by default, with a durable store in a file of its own (with retention caps), a read-only PUG lookup and
-optional HMAC-SHA256 signing. Proven end to end on the four real Match 1441 records. Not enabled anywhere.
+optional HMAC-SHA256 signing (one secret per server box, Ruling 686 c). Proven end to end on the four real Match
+1441 records. Since API 1.1: the Stage 5 stat stream (23 rows) is decoded and projected, a live feed takes a record
+as it is written (0 s delay, Ruling 685 c2), and a comparator checks the stream against the legacy `SKILL` and
+`LIVESTAT` lines. Not enabled anywhere.
 Plan: `analysis/mod-api-roundtable-2026-12-05/MOD-API-PLAYBOOK.md`, owner decision 4 and "TypeScript reader and
 shadow ingest". Rule that governs all of it: **the signed PUG feed and the sm_pug_dump stay the authority.** Nothing
 here writes to `matches`, `match_rounds`, ratings or any live table, and nothing a report says is read by a result.
@@ -16,6 +19,14 @@ here writes to `matches`, `match_rounds`, ratings or any live table, and nothing
 | `src/mapiShadowIngest.ts` | The upload route (`mapiShadowRoutes`), disabled by default. |
 | `src/mapiShadowStore.ts` | `SqliteShadowStore`: the durable store, one table in a SQLite file of its own. |
 | `src/mapiShadowPugContext.ts` | `makePugShadowContext`: the read-only lookup of what PUG knows for a slot. |
+| `src/mapiBoxKeys.ts` | `BoxKeyring`: one HMAC secret per server box, its configuration and the constant time check. |
+| `src/mapiStage5.ts` | The 23 Stage 5 rows and 6 value lists (API 1.1), pinned from `api/record_stage5.toml`: typed decode, encode, schema check. |
+| `src/mapiStage5Shadow.ts` | `projectStage5`: stat rounds, skill counts, player rows (departed ones included), totals, pin intervals, usercmd sums. |
+| `src/mapiStage5Parity.ts` | `compareStage5Parity`: the stream against the legacy `SKILL` / `STAT` / `LIVESTAT` / `ROUND_STAT` lines. |
+| `scripts/mapi-stage5-parity.ts` | The comparator from the command line. |
+| `src/mapiLiveFeed.ts`, `src/mapiLiveIngest.ts` | The live feed of a growing record and its routes, disabled by default. |
+| `tests/mapiStage5*.test.ts`, `tests/mapiBoxKeys.test.ts`, `tests/mapiLiveFeed.test.ts` | Their tests. |
+| `tests/fixtures/mapiRecord/stage5/` | Two records written by the game's own `RecordWriter` (every Stage 5 row twice; one cut by `record.overflow`), their generator `gen_stage5.cpp`, and a byte copy of `api/record_stage5.toml`. |
 | `tests/mapiRecord*.test.ts`, `tests/mapiShadow*.test.ts` | Unit, negative and parity tests. |
 | `tests/mapiShadow1441.real.test.ts` | The real Match 1441 proof: the four closed records and the match console, read from the analysis folder at run time (never copied into git; skipped when absent; `MAPI_1441_DIR` overrides the folder, `MAPI_1441_OUT` writes the reports as JSON), posted through the server wiring with signing on into a temp store, against a PUG database built from that console's dump, ROUND_END and BALANCE lines. |
 | `tests/fixtures/mapiRecord/` | A real wave 3b record (API 0.6), mapi-tools' decoding of it (gzip JSON), and the Python and C++ normalisers the parity test runs. |
@@ -113,7 +124,9 @@ changes PUG.
 | `MAPI_SHADOW_INGEST` | exactly `1` (anything else, `true` and ` 1` included, is off) |
 | `MAPI_SHADOW_TOKEN` | not empty after trimming |
 | `MAPI_SHADOW_DB` | optional: the store's file. Default `mapi-shadow.db` beside the PUG database. |
-| `MAPI_SHADOW_HMAC_SECRET` | optional: turns on record signing (below). Unset or blank: token only. |
+| `MAPI_BOX_HMAC_SECRETS` | optional: record signing with one secret per server box (below): a JSON object of box id to secret. |
+| `MAPI_BOX_HMAC_SECRETS_FILE` | optional: a file holding the same JSON object. Both may be set; they are merged. |
+| `MAPI_SHADOW_HMAC_SECRET` | optional: the older single secret (below). None of the three set: token only. |
 | `MAPI_SHADOW_MAX_AGE_DAYS` | optional retention: default 30, `0` off, fractions allowed. |
 | `MAPI_SHADOW_MAX_BYTES` | optional retention: default 536870912 (512 MiB), `0` off. |
 
@@ -197,11 +210,63 @@ One slot per (match, attempt, map, half).
 | slot holds a complete file, or a partial one the new bytes do not extend | 409 |
 | otherwise | 200, stored with its shadow report |
 
-Answer body on 200: `{ ok, slot: "match:attempt:map:half", duplicate, superseded, final, verdict }`.
+Answer body on 200: `{ ok, slot: "match:attempt:map:half", duplicate, superseded, final, verdict, box }` (`box`:
+the server box whose own secret signed the upload, else null).
 
-### Signing (optional)
+### Signing: one secret per server box (Ruling 686 c)
 
-With `MAPI_SHADOW_HMAC_SECRET` set (not empty after trimming), every upload carries
+Each game server box signs with a secret of its own, so a secret that leaks from one box signs nothing for another
+and a box is retired by removing its line. The site's map of box id to secret is configured as a JSON object:
+
+    MAPI_BOX_HMAC_SECRETS='{"riverside-1":"<secret>","dallas-2":"<secret>"}'
+    MAPI_BOX_HMAC_SECRETS_FILE=/etc/pug/mapi-box-secrets.json     (a file with the same object; mode 0600)
+
+- A box id is 1 to 64 characters of `a-z 0-9 . _ -` and begins with a letter or digit.
+- A secret is its UTF-8 text, trimmed. Shorter than 32 characters is accepted with a warning; so is one secret
+  given to two boxes. Messages name the box, never the secret.
+- Both variables may be set: the file is read first and the variable adds to it. A box named in both with
+  different secrets is an error.
+- An error (a file that cannot be read, not a JSON object, a bad box id, an empty secret) is fatal for the signed
+  routes: the server logs it and registers neither the upload route nor the live feed. It never falls back to
+  token only, or to the single secret.
+
+With a box map, every upload carries
+
+    x-mapi-server:    <box id>
+    x-mapi-signature: sha256=<hex of HMAC-SHA256(that box's secret, S2)>
+    S2 = "mapi-shadow-v2\n" + box + "\n" + match + "\n" + attempt + "\n" + map + "\n" + half + "\n" + final + "\n" + sha256
+
+`shadowBoxSigningString()` and `shadowBoxSignature()` in `src/mapiShadowIngest.ts` are the reference. The box id is
+inside the signed string, so a signature made as one box is no signature as another even if two boxes were given
+the same secret, and no v1 signature is a v2 signature. The checks, before the body is read:
+
+| Case | Answer |
+| --- | --- |
+| no `x-mapi-server` | 401, the message says the header is required |
+| a box the map does not know, a wrong, missing or malformed signature, another box's secret, a changed slot, final tag or body digest | 401 `missing or invalid x-mapi-signature`, the same body for all of them |
+| a valid signature, but the slot was first written by another box | 409 `this slot belongs to another server box` |
+| a valid signature, but `expectedBox` names another box for the match | 403 |
+
+The check is constant time (`BoxKeyring.verify`): one HMAC and one `timingSafeEqual` whatever the outcome, and a
+box the map does not know is run through an HMAC with a throwaway key, so neither the answer nor its timing says
+which boxes exist. The store keeps the box of each slot (a `box` column; an older store file gets the column when
+it is opened). `expectedBox` is an option of the route (the box PUG booked the match on); `src/server.ts` does not
+set it, because PUG's `servers` table has no box column yet.
+
+Backwards compatibility:
+
+- Only `MAPI_SHADOW_HMAC_SECRET` set (a test harness, or the fleet before it moves): the older v1 signing below,
+  unchanged. `x-mapi-server` is not needed and not read.
+- Both set (a fleet moving over): an upload that names its box is checked with that box's secret and never with
+  the single secret. Only an upload that names no box (an uploader not yet updated) is checked the v1 way. The
+  server logs a warning for as long as the single secret is still accepted; remove it once every box signs as
+  itself.
+- For the live feed (below) a single secret means every box is checked with the one secret; that is for a test
+  harness only.
+
+### Signing with a single secret (the older form)
+
+With `MAPI_SHADOW_HMAC_SECRET` set (not empty after trimming) and no box map, every upload carries
 
     x-mapi-signature: sha256=<hex of HMAC-SHA256(secret, S)>
     S = "mapi-shadow-v1\n" + match + "\n" + attempt + "\n" + map + "\n" + half + "\n" + final + "\n" + sha256
@@ -226,9 +291,9 @@ route alone.
 
 Open before it goes live:
 
-- Signing is built (above) but its secret is not provisioned anywhere, and it is a separate secret from the log-line
-  HMAC (`src/logAuth.ts`, HMAC-SHA1 truncated to 32 bits per server). Whether boxes get one shared secret or one per
-  server (as the log lines do) is the owner's call when the uploader is built.
+- Signing is built (above) but no secret is provisioned anywhere, and it is a separate secret from the log-line
+  HMAC (`src/logAuth.ts`, HMAC-SHA1 truncated to 32 bits per server). Ruling 686 c settled the form: one secret per
+  server box. The box ids and their secrets still have to be made and put on the boxes and the site.
 - Nothing uploads yet. The box side (who posts the `.mapirec` and `.part` files, and when) is not built.
 - Match 1441 (the first live 8-human 0.8 canary) shows the match id named on every map: in the header on maps 2 to 4,
   and through `record.match_identity` on map 1, where it was set mid ready-up. A map whose id is never named still
@@ -239,3 +304,174 @@ Open before it goes live:
   no record number (the record carries only numbers the Mod API delivers), and 231 running plugins are not Mod API
   mods. These are listed, not mismatched.
 - No page reads the store. `SqliteShadowStore.list()` is there for an operator listing; no route serves it.
+
+## Stage 5 stat stream (API 1.1)
+
+The record carries 23 Stage 5 rows from API 1.1 (`api/record_stage5.toml` in l4d-source): the 18 skill events
+(`0x2B01` to `0x2B12`), `record.player_round_stats` (`0x2C01`), `record.round_stats` (`0x2C02`), `record.pin_start`
+(`0x2C10`), `record.pin_end` (`0x2C11`) and `record.usercmd_window` (`0x2C20`), with six value lists
+(`record.skill_weapon`, `record.car_alarm_reason`, `record.pin_kind`, `record.pin_end_reason`, `record.stats_cause`,
+`record.usercmd_window_flag`). Every field is a fixed width little-endian scalar; every row begins `tick:u32 seq:u32`.
+
+`src/mapiStage5.ts` pins the rows and lists. The file's own schema still does the decoding (`src/mapiRecord.ts`);
+the pinned table types the result and judges the schema:
+
+- a row whose schema line equals the pinned one, or appends fields to it (a later API), is read;
+- a row whose schema line disagrees (a field renamed, retyped, reordered or removed) is refused by name and its
+  frames are not typed (`checkStage5Schema`, `stage5Frames`);
+- a record from before API 1.1 simply has no Stage 5 rows (`present: false`).
+
+The layout is proved against the writer, not against a second copy of the table: `tests/fixtures/mapiRecord/stage5/`
+holds two records written by the game's own `RecordWriter` and generated row structs (`gen_stage5.cpp`), one with
+every row twice (hashed values, then the extremes of every field) and one cut at its size limit. A test rebuilds
+both from an l4d-source checkout when one is present (`MAPI_STAGE5_SOURCE_DIR`) and compares the bytes; another
+compares the pinned tables with the IDL copy field by field.
+
+`record.overflow` is a clean cut: the writer stops at its size limit, writes one `record.overflow`, then at the end a
+second one with the dropped totals and `record.end`. Such a file reads `complete` (it is whole on disk) with a note,
+and the projection marks it `cutoff` and not `whole`: a round or a hold that was open at the cut has no end in the
+file, and that is no fault.
+
+`MapiStreamReader` (`src/mapiRecord.ts`) reads a record as its bytes arrive, with the same frame decoder as the
+whole-file reader; a test feeds a file one byte at a time and gets the same frames.
+
+### The projection: `projectStage5`
+
+`src/mapiStage5Shadow.ts` turns one record's Stage 5 frames into what PUG keeps today from `SKILL` and `LIVESTAT`
+lines. It follows the writer's rules (`stage5_round_rules.h`, `mapi_stage5_stats.cpp`):
+
+- **Stat rounds.** The stat book opens at the record's start and at every `record.round_start`, and closes at the
+  round's end (player rows, then `record.round_stats`, then `record.round_end`) or at the record's stop (cause
+  `record_stop`). A round restarted without an end is closed just after the new `record.round_start`, on the same
+  tick. Between a close and the next start nothing is counted, but skill and pin frames are still written; they
+  form an uncounted stretch.
+- **Rows.** A later row of a player in a round replaces the earlier one (a checkpoint every 30 s, then the closing
+  row), so a checkpoint is never added to the final numbers.
+- **Departed players.** When a player leaves and another takes the client slot, the leaver's row is written once
+  with cause `player_left`, and its counts stay in the round's totals. Rows are kept per entity handle and summed
+  per SteamID, so the new player in the slot is a new handle (never double counted), and a person who reconnects
+  has two handles whose rows add up.
+- **Totals.** `record.round_stats` is checked against the rows in force: the row count and nine sums, saturating
+  as the writer's do.
+- **Skill counts** per person in the legacy stat keys, in three scopes: every frame (`all`), frames inside a stat
+  round (`round`), frames while `record.match_phase_change` says live (`live`).
+- **Pins.** Each `record.pin_start` is paired with its `record.pin_end` (by kind and victim), with the duration,
+  the reason and who ended it. A body that changes hands is one hold in two intervals. A `pin_end` without a
+  start, a start tick or length that does not fit, or (in a whole file) a start without an end is a fault.
+- **Usercmd windows** summed per player: packets, commands, bursts, stalls, tick offsets, angle and button counts,
+  net samples, flags. The short windows flushed when a player leaves and when the record stops are included
+  (`partialWindows`).
+- **Problems.** Anything in the stream that disagrees with itself (rows against totals, pins against rows, skill
+  frames against rows) is listed in `problems`; nothing is repaired.
+
+The shadow upload stores the projection with its report: `report.stage5` (`stage5ReportSection`, plain JSON). It
+is kept beside the comparison and does not enter the verdict.
+
+### Stage 5 parity with the legacy lines
+
+Before `l4d2_skill_detect`'s detectors and the four telemetry plugins are retired, the stream must be shown to say
+what they say. `compareStage5Parity` (`src/mapiStage5Parity.ts`) compares the projection of one or more records
+with legacy lines of the same span, per player and stat key:
+
+    npx tsx scripts/mapi-stage5-parity.ts --record map1-half1.mapirec --record map1-half2.mapirec ... \
+        --legacy match-console.log [--baseline lines-at-the-start.txt] [--round-stat <n>] \
+        [--scope live|round|all] [--no-skill-detect] [--json]
+
+- `--legacy` is any text with the lines in it (a dump, a log, or both): `SKILL`, `STAT` and `LIVESTAT` lines are
+  match totals (the latest value of each key wins), `ROUND_STAT` lines are one half's own counts, kept as blocks.
+  Lines of another kind are skipped. The lines' HMAC is not checked here.
+- The span must be the same on both sides. Match totals: give every record of the match, or subtract a
+  `--baseline` taken where the records begin. One half: `--round-stat <n>` picks the n-th `ROUND_STAT` block.
+- Scope: pug-match counts only while the match is live, the record writes a frame whenever the event happens. The
+  default scope is `live` when every record has phase frames, else `round`. When a key differs but another scope
+  equals the legacy number, the finding says so.
+- Exit status: 0 parity, 1 mismatch, 2 incomplete or empty, 64 bad usage.
+
+Keys are compared by class:
+
+| Class | Keys | A difference is |
+| --- | --- | --- |
+| exact | the 24 skill keys counted from skill frames (`skeets`, `team_skeets`, `skeets_hurt`, `skeet_assists`, the three weapon keys, `deadstops`, `boomer_pops`, `crowns`, `draw_crowns`, `tongue_cuts`, `self_clears`, `rock_skeets`, `clears`, `insta_clears`, `dps_landed`, `pounce_damage_high`, `biles_landed`, `survivors_biled`, `tank_rocks_landed`, `times_skeeted`, `times_deadstopped`, `tongue_clears`) and `sikill`, `ck`, `rev`, `tank_damage` from the rows | a mismatch |
+| bounded | `sidmg` (legacy adds the overkill of the killing hit), `ff` (legacy counts self damage), `damage_as_si` (legacy includes damage to incapacitated survivors) | a known difference when legacy is larger, a mismatch when the record is larger |
+| loose | `boom_successes` (once per boomer life against once per vomit) | a known difference |
+| absent | `boomed_vomit`, `boomed_proxy` (the row credits the survivor, legacy the boomer: only the sums are stated), `tank_punches`, `boomer_spawns`, `dmg_as_*`, `dmg_to_incapped`, `quad_caps`, `times_quadded` | not comparable, listed |
+
+Verdict: `mismatch` if any exact or bounded key is wrong; `incomplete` if nothing is wrong but a record is partial
+or was cut by `record.overflow` (agreement then proves nothing); `empty` if nothing was compared; else `parity`.
+The report also lists what only the record counts (`special_shoves`, `boomer_pop_stops`, `bhop_streaks`,
+`car_alarms`), record credit that has no SteamID (bots), players on one side only, and the projection's own
+problems.
+
+## Live feed (off by default)
+
+A record can be read while it is written. A sidecar on the game box sends the growing `.mapirec.part` in chunks;
+the site decodes each chunk as it arrives and hands every whole frame to the viewers of the match as one JSON
+event.
+
+**Delay: 0 s** (Ruling 685 c2: no artificial server or feed delay). An event reaches its listeners inside the
+request that brought its bytes; there is no timer and no queue. `MAPI_LIVE_DELAY_MS` may set a delay (whole ms, 0 to
+600000); it is optional and 0 by default. With a delay a public event is released when its arrival time plus the
+delay has passed and, while the file still grows, its tick is that far behind the newest tick received.
+
+Switching it on:
+
+| Variable | Value |
+| --- | --- |
+| `MAPI_LIVE_INGEST` | exactly `1` |
+| `MAPI_LIVE_TOKEN` | not empty after trimming (the sidecar's transport secret) |
+| `MAPI_BOX_HMAC_SECRETS` / `MAPI_BOX_HMAC_SECRETS_FILE` | the box secrets (above). A live chunk is always signed: with no secret configured the feed stays off. |
+| `MAPI_LIVE_DELAY_MS` | optional, default `0`. A value that is not 0 to 600000 keeps the feed off. |
+
+`POST /api/mapi/live-chunk` (protocol `mapi-live-v1`), body = the next bytes of the file, at most 256 KiB:
+
+| Header | Value |
+| --- | --- |
+| `x-mapi-live-token` | the transport secret; wrong or missing is a 404 |
+| `x-mapi-server` | the box id |
+| `x-mapi-match`, `x-mapi-attempt`, `x-mapi-map`, `x-mapi-half` | the slot, as for the upload |
+| `x-mapi-file-started` | the `<unix>` of the `.part` name (a restarted round is a new file) |
+| `x-mapi-offset` | byte offset of this chunk in the file |
+| `x-mapi-sha256` | sha256 of the body |
+| `x-mapi-sent-ms` | the sender's wall clock, ms |
+| `x-mapi-signature` | `sha256=` HMAC-SHA256(the box's secret, S) |
+
+    S = "mapi-live-v1\n" + server + "\n" + match + "\n" + attempt + "\n" + map + "\n" + half + "\n" + file_started
+        + "\n" + offset + "\n" + length + "\n" + sha256 + "\n" + sent_ms
+
+Checks, in order: token (404), headers (400), size (413), signature with the box's own secret (401; an unknown
+box gets the same answer), the sender's clock within 60 s of the site's (401), all before the body is read; then
+the offset against the stored length (409 with `stored`, where the sidecar resumes; a chunk the site already has
+is `200 duplicate: true`), the body against its sha256 (400), the decode (422: the first bytes must be a `MAPIREC1`
+record with a schema frame), the identity (409: the record names another match or map; 404: PUG does not know the
+match). One file a slot: a later `x-mapi-file-started` takes the slot over, an earlier one and another box are 409.
+Nothing follows `record.end` (409). Answer on 200: `{ ok, duplicate, stored, frames, ended, feed }`.
+
+Viewers (public audience only):
+
+| Route | What |
+| --- | --- |
+| `GET /api/mapi/live` | the feeds being written: public id, match, map, files, cursor; and `delayMs` |
+| `GET /api/mapi/live/:publicId/events?after=<cursor>` | the newest events as JSON |
+| `GET /api/mapi/live/:publicId/stream` | Server-Sent Events as they arrive; resumes from `Last-Event-ID` |
+
+An event is `{ n, attempt, mapOrdinal, half, fileStarted, index, id, name, tick, at, v, names }`: `n` is the cursor,
+`v` the frame's fields (a 64 bit number is a decimal string), `names` the names of a Stage 5 row's enum fields. A
+late joiner first gets the kept frames (header, round start, each player's identity) and the newest 4096 events.
+
+With no delay the content rule is the only anti-ghosting control, so the public audience is an allow-list
+(`LIVE_PUBLIC_ROWS`): round start and end, match phase, player identity, match identity, the 18 skill events, the
+round stat rows and totals, pin start and end, `record.overflow`, `record.end`, and of `record.header` only the
+API version, the map, the match id and the tick interval. A row the list does not name is not public, whatever a
+later API adds. `record.usercmd_window` and every other row go to the `admin` audience, which is never delayed and
+which no route serves: it belongs behind the site login.
+
+The feed is memory only (at most 16 matches, a feed nothing feeds for 15 minutes is dropped). After a site restart
+the sidecar's next chunk gets 409 with `stored: 0` and starts over. It writes nothing to PUG.
+
+Open before it goes live:
+
+- The sidecar (`mapi-live-push` in mapi-tools) is not built; nothing sends chunks.
+- No page reads the feed, and the admin audience has no route.
+- The box ids and secrets are not provisioned.
+- The public allow-list was drawn for a feed with no delay. It should be read again by the owner before the first
+  public match: a row is public only if both teams already see the event happen.
