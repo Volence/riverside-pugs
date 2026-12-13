@@ -314,11 +314,72 @@ const WEAPON_KEY: Readonly<Record<number, string>> = {
 };
 
 /**
+ * The actualDamage l4d2_skill_detect hands to OnHunterHighPounce for a
+ * landed pounce, which pug-match adds to pounce_damage_high whatever the
+ * height was: the distance formula ((distance - min) / (max - min)) *
+ * maxBonus + 1, held to [0, maxBonus + 1] and floored. The frame's
+ * calc_damage is that formula before the floor (stage5_skill_rules.h
+ * PounceJudge), so the legacy number is its floor.
+ *
+ * It is NOT the frame's `damage`. The game deals at least 1 damage for any
+ * landed pounce, while the formula gives 0 for a lunge shorter than the
+ * minimum range (300): a point blank pounce has damage 1, calc_damage 0 and
+ * adds nothing to the legacy key. From the range's minimum up the two agree
+ * (canary match 1480: damage 23, calc_damage 23.63, legacy 23).
+ */
+export function stage5LegacyPounceDamage(calcDamage: number): number {
+  return Number.isFinite(calcDamage) && calcDamage > 0 ? Math.floor(calcDamage) : 0;
+}
+
+/** sm_skill_instaclear_time's default, which pug-match reads (plugin/pug-stats.inc InstaClearTime). */
+export const STAGE5_INSTA_CLEAR_SECONDS = 0.75;
+
+/** What a skill frame's legacy credit depends on beside the frame itself. */
+export interface Stage5CreditContext {
+  /** Seconds a server tick lasts (the record header's); null or absent when not known. */
+  tickInterval?: number | null;
+  /** The record.pin_end the frame was written right after (a record.skill_special_clear follows the end of its hold). */
+  pinEnd?: Stage5Fields<'record.pin_end'> | null;
+}
+
+/**
+ * pug-match's insta_clears (OnSpecialClear): `timeA > 0 && timeA < 0.75`,
+ * where timeA is the time since the pounce landed or since the CHOKE began
+ * (-1 when the smoker never choked). That is since_pin_ticks. The frame's
+ * `instant` is another rule and is not used: for a tongue the writer
+ * measures it from the grab (skill detect's own chat report), so a tongue
+ * cleared before the choke has instant 1 and is no insta clear to
+ * pug-match, and a choke cleared at once after a long drag is one with
+ * instant 0. With no tick interval the flag is the fallback, for a pin
+ * that had begun.
+ */
+export function stage5LegacyInstaClear(f: Stage5Fields<'record.skill_special_clear'>, tickInterval?: number | null): boolean {
+  if (f.since_pin_ticks <= 0) return false;
+  if (typeof tickInterval === 'number' && tickInterval > 0) return f.since_pin_ticks * tickInterval < STAGE5_INSTA_CLEAR_SECONDS;
+  return f.instant === 1;
+}
+
+/**
+ * pug-match's own tongue_clears (Event_PlayerDeath): the KILLER of a smoker
+ * is credited when the smoker held a teammate with the tongue and the choke
+ * had not begun. A tongue broken by a shove or by damage that left the
+ * smoker alive is a clear (skill detect) and no tongue clear. On the record
+ * side that is a record.skill_special_clear of a smoker with
+ * since_pin_ticks -1 whose record.pin_end, written right before it, has
+ * reason cleared_by_kill. Without that pin_end nothing is credited.
+ */
+export function stage5LegacyTongueClear(f: Stage5Fields<'record.skill_special_clear'>, pinEnd?: Stage5Fields<'record.pin_end'> | null): boolean {
+  return f.pinner_class === CLASS_KIND.smoker && f.since_pin_ticks < 0 && !!pinEnd && pinEnd.kind === PIN_KIND.tongue &&
+    pinEnd.reason === PIN_END_REASON.cleared_by_kill && pinEnd.tick === f.tick && pinEnd.victim === f.victim && pinEnd.attacker === f.pinner;
+}
+
+/**
  * What one skill frame adds, as (handle, legacy key, amount): the counting
  * plugin/pug-stats.inc does from the l4d2_skill_detect forwards, frame for
- * forward.
+ * forward. `ctx` carries what two of the keys need beside the frame
+ * (insta_clears the tick interval, tongue_clears the pin_end before it).
  */
-export function stage5SkillCredits(f: Stage5AnyFrame): { handle: number; key: string; n: number }[] {
+export function stage5SkillCredits(f: Stage5AnyFrame, ctx: Stage5CreditContext = {}): { handle: number; key: string; n: number }[] {
   const out: { handle: number; key: string; n: number }[] = [];
   const add = (handle: number, key: string, n = 1) => { if (n !== 0) out.push({ handle, key, n }); };
   switch (f.name) {
@@ -343,13 +404,14 @@ export function stage5SkillCredits(f: Stage5AnyFrame): { handle: number; key: st
     case 'record.skill_smoker_self_clear': add(f.v.survivor, 'self_clears'); break;
     case 'record.skill_special_clear':
       add(f.v.clearer, 'clears');
-      if (f.v.instant) add(f.v.clearer, 'insta_clears');
-      // pug-match's own tongue_clears: a tongue ended by a teammate before the choke began.
-      if (f.v.pinner_class === CLASS_KIND.smoker && f.v.since_pin_ticks < 0) add(f.v.clearer, 'tongue_clears');
+      if (stage5LegacyInstaClear(f.v, ctx.tickInterval)) add(f.v.clearer, 'insta_clears');
+      if (stage5LegacyTongueClear(f.v, ctx.pinEnd)) add(f.v.clearer, 'tongue_clears');
       break;
     case 'record.skill_hunter_high_pounce':
+      // OnHunterHighPounce: dps_landed only for a high one; pounce_damage_high adds the forward's actualDamage of
+      // EVERY landed pounce, which is the distance formula floored (stage5LegacyPounceDamage), not the game's damage.
       if (f.v.high) add(f.v.hunter, 'dps_landed');
-      add(f.v.hunter, 'pounce_damage_high', f.v.damage);
+      add(f.v.hunter, 'pounce_damage_high', stage5LegacyPounceDamage(f.v.calc_damage));
       break;
     case 'record.skill_rock_skeeted': add(f.v.attacker, 'rock_skeets'); break;
     case 'record.skill_rock_eaten': add(f.v.tank, 'tank_rocks_landed'); break;
@@ -489,6 +551,9 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
   let livePhase = false;
   let phaseKnown = false;
   let frames = 0;
+  const tickInterval = rec.header?.tickInterval ?? null;
+  /** The latest record.pin_end: a record.skill_special_clear is written right after the end of its hold. */
+  let lastPinEnd: Stage5Fields<'record.pin_end'> | null = null;
 
   const finish = (r: OpenRound, how: Stage5RoundClose) => { r.closed = how; };
   const roll = (counted: boolean, start: OpenRound['nextStart']) => {
@@ -605,6 +670,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
       }
       case 'record.pin_end': {
         place(tick);
+        lastPinEnd = s5.v;
         const key = `${s5.v.kind}:${s5.v.victim}`;
         const p = openPins.get(key);
         if (!p) {
@@ -633,7 +699,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
       default: {
         place(tick);
         const live = phaseKnown ? livePhase : null;
-        const credits = stage5SkillCredits(s5).flatMap((c) => {
+        const credits = stage5SkillCredits(s5, { tickInterval, pinEnd: lastPinEnd }).flatMap((c) => {
           const player = ids.resolve(c.handle, s5.index);
           return player ? [{ player, key: c.key, n: c.n }] : [];
         });
@@ -687,7 +753,8 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
       }
     }
     crossCheck(r);
-    for (const p of r.problems) problems.push(`round ${r.index}${r.half === null ? '' : ` (half ${r.half + 1})`}: ${p}`);
+    // Named by the index the round has in the summary (kept.length), not by its place among the dropped stretches.
+    for (const p of r.problems) problems.push(roundProblemText(kept.length, r.half, p));
     const { byHandle: _b, nextStart: _n, block: _k, blockCause: _c, hasFrames: _h, pinned: _p, pinning: _q, frameRows: _s, ...pub } = r;
     kept.push({ ...pub, index: kept.length });
   }
@@ -727,6 +794,49 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
     rowTotals,
     problems: [...problems, ...pinFaults.map((p) => `pins: ${p}`)],
   };
+}
+
+const roundProblemText = (index: number, half: number | null, p: string) => `round ${index}${half === null ? '' : ` (half ${half + 1})`}: ${p}`;
+
+/**
+ * The summary of some of a record's rounds only: what a comparison with one
+ * half's legacy block needs when the record holds several rounds (a map's
+ * record has both halves; a restarted round adds more). `rounds` are indexes
+ * into `p.rounds`.
+ *
+ * Kept from the whole record: the players, the usercmd telemetry (it belongs
+ * to the connection, not to a round), the frame counts, the schema, the
+ * completeness, and the problems that name no round (schema, decoding,
+ * pins). Restricted to the chosen rounds: the rounds themselves, the skill
+ * events and the three skill scopes counted from them, the pins that began
+ * in them, the row totals, and the rounds' own problems. The rounds keep the
+ * index they have in the whole record.
+ */
+export function stage5RoundSlice(p: Stage5Summary, rounds: readonly number[]): Stage5Summary {
+  const want = new Set(rounds);
+  const chosen = p.rounds.filter((r) => want.has(r.index));
+  const skillEvents = p.skillEvents.filter((e) => want.has(e.round));
+  const skill = { all: new Map<string, Stage5Counters>(), round: new Map<string, Stage5Counters>(), live: new Map<string, Stage5Counters>() };
+  for (const e of skillEvents) {
+    for (const c of e.credits) {
+      bump(skill.all, c.player.key, c.key, c.n);
+      if (e.inRound) bump(skill.round, c.player.key, c.key, c.n);
+      if (e.inRound && e.live === true) bump(skill.live, c.player.key, c.key, c.n);
+    }
+  }
+  const rowTotals = new Map<string, Stage5Counters>();
+  for (const r of chosen) {
+    if (!r.counted) continue;
+    for (const [who, e] of r.byPlayer) {
+      const c = stage5RowCounters(e.fields);
+      for (const k of Object.keys(c)) bump(rowTotals, who, k, c[k]);
+    }
+  }
+  const ofAnyRound = new Set<string>();
+  for (const r of p.rounds) for (const x of r.problems) ofAnyRound.add(roundProblemText(r.index, r.half, x));
+  const problems = p.problems.filter((x) => !ofAnyRound.has(x));
+  for (const r of chosen) for (const x of r.problems) problems.push(roundProblemText(r.index, r.half, x));
+  return { ...p, rounds: chosen, skillEvents, pins: p.pins.filter((x) => want.has(x.round)), skill, rowTotals, problems };
 }
 
 /** record.round_stats against the rows in force when it was written: the block's size and the nine sums. */

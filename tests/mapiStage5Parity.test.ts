@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readMapiRecord } from '../src/mapiRecord.js';
-import { CLASS_KIND, SKILL_WEAPON, STATS_CAUSE, type Stage5Fields } from '../src/mapiStage5.js';
+import { CLASS_KIND, PIN_END_REASON, PIN_KIND, SKILL_WEAPON, STATS_CAUSE, type Stage5Fields } from '../src/mapiStage5.js';
 import {
-  PARITY_KEYS, PARITY_RECORD_ONLY_KEYS, compareStage5Parity, formatStage5Parity, legacyDelta, parseLegacyStatLines, type LegacyCounters,
+  PARITY_KEYS, PARITY_RECORD_ONLY_KEYS, compareStage5Parity, formatStage5Parity, legacyBlockSum, legacyDelta, parseLegacyStatLines,
+  selectRoundStat, stage5CountedRounds, type LegacyCounters, type RoundStatSelection,
 } from '../src/mapiStage5Parity.js';
 import { projectStage5, type Stage5Summary } from '../src/mapiStage5Shadow.js';
 import { STAT_DEFS, statDef } from '../src/statKeys.js';
@@ -40,8 +41,9 @@ function half1(o: { end?: boolean | number; tail?: Buffer[] } = {}): Buffer {
       s5('record.skill_skeet_assist', 1400, { hunter: DAVE, helper: ALICE, shooter: BOB, shots: 2, damage: 60 }),
       s5('record.skill_deadstop', 1500, { survivor: ALICE, hunter: DAVE }),
       s5('record.skill_special_shoved', 1500, { survivor: ALICE, special: DAVE, special_class: CLASS_KIND.hunter }),
-      s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 20, calc_damage: 24.5, distance: 900, height: 450, high: 1 }),
-      s5('record.skill_special_clear', 1700, { clearer: ALICE, pinner: CAROL, victim: BOB, pinner_class: CLASS_KIND.hunter, since_pin_ticks: 100, since_grab_ticks: -1, shove: 1, instant: 1 }),
+      s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 20, calc_damage: 20.6, distance: 900, height: 450, high: 1 }),
+      // 12 ticks at the fixture's 30 ticks a second: 0.4 s after the landing, an insta clear
+      s5('record.skill_special_clear', 1612, { clearer: ALICE, pinner: CAROL, victim: BOB, pinner_class: CLASS_KIND.hunter, since_pin_ticks: 12, since_grab_ticks: -1, shove: 1, instant: 1 }),
       s5('record.skill_boomer_pop', 1800, { survivor: BOB, boomer: DAVE, shoves: 1, alive_ticks: 400 }),
       s5('record.skill_vomit_landed', 1900, { boomer: DAVE, survivors: 3, start_tick: 1600 }),
       s5('record.skill_witch_crown', 1950, { survivor: ALICE, witch: 0x300, damage: 1000 }),
@@ -68,12 +70,15 @@ function half2(): Buffer {
       roundStart(1000, 1), phase(1000, 4, 7),
       s5('record.skill_deadstop', 1500, { survivor: CAROL, hunter: ALICE }),
       s5('record.skill_tongue_cut', 1600, { survivor: DAVE, smoker: BOB }),
+      // Carol kills the smoker before the choke: the tongue clear pug-match counts for the killer
+      s5('record.pin_start', 1670, { kind: PIN_KIND.tongue, attacker: BOB, victim: DAVE, attacker_class: CLASS_KIND.smoker }),
+      s5('record.pin_end', 1700, { kind: PIN_KIND.tongue, attacker: BOB, victim: DAVE, attacker_class: CLASS_KIND.smoker, reason: PIN_END_REASON.cleared_by_kill, by: CAROL, start_tick: 1670, length_ticks: 30 }),
       s5('record.skill_special_clear', 1700, { clearer: CAROL, pinner: BOB, victim: DAVE, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 30, shove: 0, instant: 0 }),
       row(3000, CAROL, 2, { common_kills: 12, special_damage: 300, special_kills: 1, deadstops: 1, clears: 1 }),
-      row(3000, DAVE, 2, { common_kills: 5, revives_given: 2 }),
+      row(3000, DAVE, 2, { common_kills: 5, revives_given: 2, pinned_ticks: 30 }),
       row(3000, ALICE, 3, { damage_as_infected: 30, deadstopped: 1 }),
-      row(3000, BOB, 3, { damage_as_infected: 10 }),
-      s5('record.round_stats', 3000, { cause: STATS_CAUSE.round_end, players: 4, round_ticks: 2001, common_kills: 17, special_damage: 300, special_kills: 1, damage_as_infected: 40 }),
+      row(3000, BOB, 3, { damage_as_infected: 10, pin_ticks: 30 }),
+      s5('record.round_stats', 3000, { cause: STATS_CAUSE.round_end, players: 4, round_ticks: 2001, common_kills: 17, special_damage: 300, special_kills: 1, damage_as_infected: 40, pins: 1 }),
       roundEnd(3000), phase(3000, 7, 4),
     ],
   });
@@ -245,7 +250,7 @@ describe('compareStage5Parity: injected discrepancies', () => {
 
   it('every exact key is caught in both directions, for every player', () => {
     const exact = PARITY_KEYS.filter((k) => k.cls === 'exact');
-    expect(exact.length).toBeGreaterThanOrEqual(28);
+    expect(exact.length).toBeGreaterThanOrEqual(26);
     for (const k of exact) {
       for (const id of [A, D]) {
         const up = run(bump(id, k.key, 1));
@@ -289,10 +294,13 @@ describe('compareStage5Parity: injected discrepancies', () => {
     const less = run(bump(A, 'ff', -5));
     expect(less.verdict).toBe('mismatch');
     expect(less.mismatched[0]).toMatchObject({ key: 'ff', legacy: 7, record: 12, note: expect.stringMatching(/^the record is larger, which the known rule cannot explain/) });
-    for (const key of ['sidmg', 'damage_as_si']) {
+    // tank_damage: legacy adds reported damage (the overkill on the tank's last hit), the row applied damage
+    for (const key of ['sidmg', 'damage_as_si', 'tank_damage']) {
       expect(run(bump(A, key, 3)).knownDifferences.map((i) => i.key), key).toEqual([key]);
       expect(run(bump(A, key, -3)).mismatched.map((i) => i.key), key).toEqual([key]);
     }
+    expect(PARITY_KEYS.filter((k) => k.cls === 'bounded').map((k) => k.key).sort()).toEqual(['damage_as_si', 'ff', 'sidmg', 'tank_damage', 'tongue_clears']);
+    expect(PARITY_KEYS.filter((k) => k.cls === 'bounded').every((k) => (k.note ?? '').length > 20)).toBe(true);
     // loose: either direction is listed, never a mismatch
     for (const by of [1, -1]) {
       const r = run(bump(D, 'boom_successes', by));
@@ -442,4 +450,282 @@ describe('the report as text, and scripts/mapi-stage5-parity.ts', () => {
     expect(run('--legacy', join(dir, 'dump.txt')).status).toBe(64);
     expect(run('--record', join(dir, 'h1.mapirec'), '--legacy', join(dir, 'round1.txt'), '--round-stat', '2').status).toBe(64);
   }, 60_000);
+});
+
+/**
+ * Canary hotfix (matches 1479 and 1480 on Riverside #5, 2026-12-13). A map's
+ * record holds BOTH halves, the legacy ROUND_STAT block one: the block is set
+ * against the round of its half only. And the keys the first real 8 player
+ * records showed to be read by another rule than pug-match's.
+ */
+describe('canary hotfix: one record with both halves against ROUND_STAT blocks', () => {
+  const tongue = (start: number, end: number, attacker: number, victim: number, reason: number, by: number) => [
+    s5('record.pin_start', start, { kind: PIN_KIND.tongue, attacker, victim, attacker_class: CLASS_KIND.smoker }),
+    s5('record.pin_end', end, { kind: PIN_KIND.tongue, attacker, victim, attacker_class: CLASS_KIND.smoker, reason, by, start_tick: start, length_ticks: end - start }),
+  ];
+  const lowPounce = (tick: number, hunter: number, survivor: number) =>
+    s5('record.skill_hunter_high_pounce', tick, { hunter, survivor, damage: 1, calc_damage: 0, distance: 80, height: -14, high: 0 });
+  /** Half 1: Alice and Bob survive. Carol lands one high pounce (23) and five point blank ones (1 damage each, as match 1480's hunter did). */
+  const firstHalf = (): Buffer[] => [
+    roundStart(1000, 0), phase(1000, 4),
+    lowPounce(1100, CAROL, BOB), lowPounce(1200, CAROL, ALICE), lowPounce(1300, CAROL, BOB), lowPounce(1400, CAROL, ALICE), lowPounce(1500, CAROL, BOB),
+    s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 23, calc_damage: 23.629, distance: 1085.4, height: 778.7, high: 1 }),
+    lowPounce(1700, DAVE, ALICE), lowPounce(1800, DAVE, BOB),
+    s5('record.skill_boomer_pop', 1900, { survivor: ALICE, boomer: DAVE, shoves: 0, alive_ticks: 300 }),
+    row(3000, ALICE, 2, { common_kills: 37, special_damage: 1270, special_kills: 5, ff_damage: 8, revives_given: 2, tank_damage: 7356, boomer_pops: 1, pounces_eaten: 3 }),
+    row(3000, BOB, 2, { common_kills: 40, special_damage: 1747, special_kills: 9, tank_damage: 671, pounces_eaten: 5, dps_eaten: 1 }),
+    row(3000, CAROL, 3, { damage_as_infected: 77, pounces_landed: 6, dps_landed: 1 }),
+    row(3000, DAVE, 3, { damage_as_infected: 223, pounces_landed: 2 }),
+    s5('record.round_stats', 3000, { cause: STATS_CAUSE.round_end, players: 4, round_ticks: 2001, common_kills: 77, special_damage: 3017, special_kills: 14, ff_damage: 8, tank_damage: 8027, damage_as_infected: 300 }),
+    roundEnd(3000), phase(3000, 7, 4),
+    // between the halves: written, counted in no half
+    s5('record.skill_special_shoved', 3500, { survivor: BOB, special: CAROL, special_class: CLASS_KIND.hunter }),
+  ];
+  /** Half 2: the sides swap. One tongue killed off before the choke, one broken by damage 0.5 s after the grab. */
+  const secondHalf = (): Buffer[] => [
+    who(ALICE, A, 3, 'Alice'), who(BOB, B, 3, 'Bob'), who(CAROL, C, 2, 'Carol'), who(DAVE, D, 2, 'Dave'),
+    roundStart(5000, 1), phase(5000, 4, 7),
+    lowPounce(5100, ALICE, CAROL),
+    ...tongue(5200, 5215, BOB, DAVE, PIN_END_REASON.cleared_by_kill, CAROL),
+    s5('record.skill_special_clear', 5215, { clearer: CAROL, pinner: BOB, victim: DAVE, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 15, shove: 0, instant: 1 }),
+    ...tongue(5300, 5316, BOB, CAROL, PIN_END_REASON.cleared_by_damage, DAVE),
+    s5('record.skill_special_clear', 5316, { clearer: DAVE, pinner: BOB, victim: CAROL, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 16, shove: 0, instant: 1 }),
+    s5('record.skill_boomer_pop', 5400, { survivor: CAROL, boomer: ALICE, shoves: 0, alive_ticks: 900 }),
+    s5('record.skill_boomer_pop', 5500, { survivor: CAROL, boomer: ALICE, shoves: 0, alive_ticks: 400 }),
+    s5('record.skill_rock_eaten', 5600, { tank: ALICE, survivor: DAVE }),
+    row(7000, CAROL, 2, { common_kills: 15, special_damage: 1231, special_kills: 5, revives_given: 1, tank_damage: 1488, boomer_pops: 2, clears: 1, pounces_eaten: 1, pinned_ticks: 16 }),
+    row(7000, DAVE, 2, { common_kills: 41, special_damage: 496, special_kills: 4, ff_damage: 1, tank_damage: 1456, clears: 1, pinned_ticks: 15 }),
+    row(7000, ALICE, 3, { damage_as_infected: 193, pounces_landed: 1, rocks_landed: 1 }),
+    row(7000, BOB, 3, { damage_as_infected: 35, pin_ticks: 31 }),
+    s5('record.round_stats', 7000, { cause: STATS_CAUSE.round_end, players: 4, round_ticks: 2001, common_kills: 56, special_damage: 1727, special_kills: 9, ff_damage: 1, tank_damage: 2944, damage_as_infected: 228, pins: 2 }),
+    roundEnd(7000), phase(7000, 7, 4),
+  ];
+  const roster = () => [who(ALICE, A, 2, 'Alice'), who(BOB, B, 2, 'Bob'), who(CAROL, C, 3, 'Carol'), who(DAVE, D, 3, 'Dave')];
+  const mapBuffer = () => buildStage5Record({ frames: [...roster(), ...firstHalf(), ...secondHalf()] });
+  const MAP = project(mapBuffer());
+
+  /** What pug-match wrote for the two halves: nonzero keys only, the per weapon keys among them. */
+  const BLOCK1 = `
+L 12/13/2026 - 06:09:14: PUG 4ec500744248e22bb8015ba25c93409a ROUND_STAT half=1 steamid=${A} ck=37 sidmg=1270 sikill=5 ff=8 rev=2 boomer_pops=1 tank_damage=7426 w_pistol_tankdmg=5101 w_pumpshotgun_sidmg=1270 w_pumpshotgun_tankdmg=2325 w_pumpshotgun_sikill=5 w_pumpshotgun_cikill=37 lseq=1.881 mac=4d62955c
+L 12/13/2026 - 06:09:14: PUG 4ec500744248e22bb8015ba25c93409a ROUND_STAT half=1 steamid=${B} ck=40 sidmg=1747 sikill=9 tank_damage=671 w_pistol_sidmg=489 w_pistol_tankdmg=671 w_pumpshotgun_sidmg=1258 w_pumpshotgun_sikill=9 w_pumpshotgun_cikill=40 lseq=1.883 mac=d76a70bb
+L 12/13/2026 - 06:09:14: PUG 4ec500744248e22bb8015ba25c93409a ROUND_STAT half=1 steamid=${C} dps_landed=1 pounce_damage_high=23 damage_as_si=77 dmg_as_hunter=4 dmg_to_incapped=73 lseq=1.889 mac=a93e1181
+L 12/13/2026 - 06:09:14: PUG 4ec500744248e22bb8015ba25c93409a ROUND_STAT half=1 steamid=${D} damage_as_si=223 tank_punches=9 dmg_as_hunter=7 dmg_as_tank=216 lseq=1.891 mac=6ae099e8
+L 12/13/2026 - 06:09:14: PUG 4ec500744248e22bb8015ba25c93409a ROUND_STATS_END half=1 players=4 sd=1 lseq=1.895 mac=6d1a0fe6
+`;
+  const BLOCK2 = `
+ROUND_STAT half=2 steamid=${C} ck=15 sidmg=1231 sikill=5 rev=1 boomer_pops=2 clears=1 tongue_clears=1 tank_damage=1488
+ROUND_STAT half=2 steamid=${D} ck=41 sidmg=496 sikill=4 ff=1 clears=1 tank_damage=1456
+ROUND_STAT half=2 steamid=${A} tank_rocks_landed=1 damage_as_si=193 tank_punches=7 dmg_as_tank=192 dmg_as_hunter=1
+ROUND_STAT half=2 steamid=${B} damage_as_si=35 dmg_as_smoker=35
+ROUND_STATS_END half=2 players=4 sd=1
+`;
+  const LEGACY = parseLegacyStatLines(BLOCK1 + BLOCK2);
+  const pick = (block: number | 'all', recordRound?: number, records: Stage5Summary[] = [MAP]): RoundStatSelection => {
+    const sel = selectRoundStat(records, LEGACY.rounds, block, recordRound);
+    if ('error' in sel) throw new Error(sel.error);
+    return sel;
+  };
+  const cmp = (sel: RoundStatSelection) => compareStage5Parity({ records: sel.records, legacy: sel.legacy, skillDetect: sel.skillDetect ?? true });
+
+  it('the record has two counted rounds, one a half, and the stretch between them', () => {
+    expect(MAP.problems).toEqual([]);
+    expect(MAP.rounds.map((r) => [r.index, r.half, r.counted, r.closed])).toEqual([[0, 0, true, 'round_end'], [1, null, false, 'quiet'], [2, 1, true, 'round_end']]);
+    expect(stage5CountedRounds([MAP])).toEqual([{ record: 0, round: 0, half: 0, closed: 'round_end' }, { record: 0, round: 2, half: 1, closed: 'round_end' }]);
+    expect(LEGACY.rounds.map((b) => [b.half, b.players.size, b.closed])).toEqual([[1, 4, true], [2, 4, true]]);
+  });
+
+  it('THE BUG: block 1 against the whole record sets one half against two', () => {
+    const r = compareStage5Parity({ records: [MAP], legacy: LEGACY.rounds[0].players });
+    expect(r.verdict).toBe('mismatch');
+    // every half 2 survivor is mismatched from a legacy 0
+    expect(r.mismatched.filter((i) => i.legacy === 0).map((i) => `${i.name} ${i.key}=${i.record}`)).toEqual(expect.arrayContaining(['Carol ck=15', 'Carol sidmg=1231', 'Dave ck=41', 'Dave tank_damage=1456', 'Alice damage_as_si=193']));
+    expect(r.mismatched.length).toBeGreaterThan(15);
+  });
+
+  it('--round-stat 1: block 1 against the round of half 1 only', () => {
+    const sel = pick(1);
+    expect(sel.rounds).toEqual([{ record: 0, round: 0, half: 0, closed: 'round_end' }]);
+    expect(sel.records).toHaveLength(1);
+    expect(sel.records[0].rounds.map((r) => r.index)).toEqual([0]);
+    expect(sel.notes).toEqual(['compared: ROUND_STAT block 1 (half 1) with round 0 (half 1, round_end)']);
+    const r = cmp(sel);
+    expect(r.mismatched).toEqual([]);
+    expect(r.verdict).toBe('parity');
+    expect(r.parityPercent).toBe(100);
+    // nobody of half 2 leaks in: Carol and Dave have their infected numbers only
+    expect(r.matched.filter((i) => i.steamid === C).map((i) => `${i.key}=${i.record}`).sort()).toEqual(['damage_as_si=77', 'dps_landed=1', 'pounce_damage_high=23']);
+    expect(r.matched.filter((i) => i.steamid === D).map((i) => `${i.key}=${i.record}`)).toEqual(['damage_as_si=223']);
+    // tank_damage: the killer's overkill is legacy only, a known difference and no mismatch
+    expect(r.knownDifferences.map((i) => `${i.name} ${i.key} ${i.legacy}/${i.record}`)).toEqual(['Alice tank_damage 7426/7356']);
+    // the per weapon keys are four sums beside the key they split, not nine unknown keys
+    expect(r.notComparable.filter((n) => n.key.startsWith('w_'))).toEqual([
+      { key: 'w_*_sidmg', legacy: 3017, record: null, note: expect.stringMatching(/per weapon split of legacy sidmg .* Legacy sidmg is 3017 in all: the split adds up to it$/) },
+      { key: 'w_*_tankdmg', legacy: 8097, record: null, note: expect.stringMatching(/Legacy tank_damage is 8097 in all: the split adds up to it$/) },
+      { key: 'w_*_sikill', legacy: 14, record: null, note: expect.stringMatching(/Legacy sikill is 14 in all: the split adds up to it$/) },
+      { key: 'w_*_cikill', legacy: 77, record: null, note: expect.stringMatching(/Legacy ck is 77 in all: the split adds up to it$/) },
+    ]);
+    expect(r.notComparable.some((n) => /does not know/.test(n.note))).toBe(false);
+    // the shove between the halves is in neither half
+    expect(r.recordOnly).toEqual([]);
+  });
+
+  it('--round-stat 2: block 2 against the round of half 2 only', () => {
+    const sel = pick(2);
+    expect(sel.rounds).toEqual([{ record: 0, round: 2, half: 1, closed: 'round_end' }]);
+    expect(sel.notes).toEqual(['compared: ROUND_STAT block 2 (half 2) with round 2 (half 2, round_end)']);
+    const r = cmp(sel);
+    expect(r.mismatched).toEqual([]);
+    expect(r.knownDifferences).toEqual([]);
+    expect(r.verdict).toBe('parity');
+    expect(r.matched.filter((i) => i.steamid === C).map((i) => `${i.key}=${i.record}`).sort())
+      .toEqual(['boomer_pops=2', 'ck=15', 'clears=1', 'rev=1', 'sidmg=1231', 'sikill=5', 'tank_damage=1488', 'tongue_clears=1']);
+    // Dave broke the tongue by damage: a clear, no tongue clear, and no insta clear though the frame says instant
+    expect(r.matched.filter((i) => i.steamid === D).map((i) => i.key).sort()).toEqual(['ck', 'clears', 'ff', 'sidmg', 'sikill', 'tank_damage']);
+    // half 1's high pounce is not in half 2; the point blank pounce of half 2 adds 0
+    expect(r.matched.some((i) => i.key === 'pounce_damage_high' || i.key === 'dps_landed')).toBe(false);
+  });
+
+  it('--round-stat all: the blocks added up against every counted round', () => {
+    expect(legacyBlockSum(LEGACY.rounds).get(A)).toMatchObject({ ck: 37, tank_damage: 7426, damage_as_si: 193, tank_rocks_landed: 1 });
+    const sel = pick('all');
+    expect(sel.rounds.map((r) => r.round)).toEqual([0, 2]);
+    expect(sel.notes).toEqual(['compared: all 2 ROUND_STAT block(s) added up, with 2 counted round(s)']);
+    const r = cmp(sel);
+    expect(r.mismatched).toEqual([]);
+    expect(r.verdict).toBe('parity');
+    expect(r.matched.find((i) => i.steamid === A && i.key === 'damage_as_si')).toMatchObject({ legacy: 193, record: 193 });
+    expect(r.matched.find((i) => i.steamid === C && i.key === 'pounce_damage_high')).toMatchObject({ legacy: 23, record: 23 });
+    // one block only against both rounds: the halves do not line up, and it is said
+    const one = selectRoundStat([MAP], LEGACY.rounds.slice(0, 1), 'all');
+    expect('error' in one ? [] : one.notes).toEqual([
+      'the 1 ROUND_STAT block(s) name halves 1, the 2 counted round(s) of the record side are halves 1,2: the two sides may not cover the same span',
+      'compared: all 1 ROUND_STAT block(s) added up, with 2 counted round(s)',
+    ]);
+  });
+
+  it('a block with no end is said, sd=0 is carried, and a named record round overrides the half', () => {
+    const open = parseLegacyStatLines(`ROUND_STAT half=2 steamid=${C} ck=15\n`);
+    const sel = selectRoundStat([MAP], open.rounds, 1);
+    expect('error' in sel ? null : sel.notes).toEqual(['ROUND_STAT block 1 has no ROUND_STATS_END: it may be cut short', 'compared: ROUND_STAT block 1 (half 2) with round 2 (half 2, round_end)']);
+    const off = selectRoundStat([MAP], parseLegacyStatLines(`ROUND_STAT half=1 steamid=${A} ck=37\nROUND_STATS_END half=1 players=1 sd=0\n`).rounds, 1);
+    expect('error' in off ? null : off.skillDetect).toBe(false);
+    // block 1 against the second counted round, because it was asked for: compared, with a note, and it mismatches
+    const forced = pick(1, 2);
+    expect(forced.rounds).toEqual([{ record: 0, round: 2, half: 1, closed: 'round_end' }]);
+    expect(forced.notes[0]).toBe('ROUND_STAT block 1 names half 1, the chosen round 2 (half 2, round_end) does not: compared as asked');
+    expect(cmp(forced).verdict).toBe('mismatch');
+  });
+
+  it('refuses what it cannot pair, and names the rounds there are', () => {
+    const err = (...a: Parameters<typeof selectRoundStat>) => { const x = selectRoundStat(...a); return 'error' in x ? x.error : 'no error'; };
+    expect(err([MAP], LEGACY.rounds, 3)).toBe('the legacy text has 2 ROUND_STAT block(s), no block 3');
+    expect(err([MAP], LEGACY.rounds, 1, 3)).toBe('no counted round 3; counted rounds: 1 = round 0 (half 1, round_end); 2 = round 2 (half 2, round_end)');
+    expect(err([MAP], [], 'all')).toBe('the legacy text has no ROUND_STAT block');
+    expect(err([MAP], LEGACY.rounds, 'all', 1)).toBe('a record round goes with one block, not with all of them');
+    // a record of half 1 only has no round for block 2
+    expect(err([R1], LEGACY.rounds, 2)).toBe('ROUND_STAT block 2 is half 2, and no counted round of the record side is that half; counted rounds: 1 = round 0 (half 1, round_end)');
+    // two maps' records and one map's blocks: two rounds of half 1, one block of half 1
+    expect(err([MAP, MAP], LEGACY.rounds, 1)).toMatch(/^ROUND_STAT block 1 is half 1; 2 counted rounds are that half and the legacy text has 1 block\(s\) of it, so the pairing is not clear: name the round \(record round\); counted rounds: 1 = record 1 round 0 /);
+  });
+
+  it('several maps: the blocks of a half pair with the rounds of that half in order', () => {
+    const two = parseLegacyStatLines(BLOCK1 + BLOCK2 + BLOCK1 + BLOCK2);
+    expect(two.rounds.map((b) => b.half)).toEqual([1, 2, 1, 2]);
+    const sel = selectRoundStat([MAP, MAP], two.rounds, 4);
+    if ('error' in sel) throw new Error(sel.error);
+    expect(sel.rounds).toEqual([{ record: 1, round: 2, half: 1, closed: 'round_end' }]);
+    expect(sel.notes).toEqual([
+      '2 counted rounds are half 2: block 4 is number 2 among the blocks of that half and was paired with number 2 among those rounds',
+      'compared: ROUND_STAT block 4 (half 2) with record 2 round 2 (half 2, round_end)',
+    ]);
+    expect(sel.records).toHaveLength(1);
+    expect(compareStage5Parity({ records: sel.records, legacy: sel.legacy }).verdict).toBe('parity');
+  });
+
+  it('pounce_damage_high is the floored distance formula of every pounce: a point blank one adds 0, not its 1 damage', () => {
+    const r1 = MAP.rounds[0];
+    // one high pounce of 23 and five point blank ones: 23, not 28 (and Dave's two: nothing, not 2)
+    expect(r1.skill.get(C)).toEqual({ dps_landed: 1, pounce_damage_high: 23 });
+    expect(r1.skill.get(D)).toBeUndefined();
+    expect(MAP.rounds[2].skill.get(A)).toEqual({ tank_rocks_landed: 1 });
+    // the row still counts every landed pounce
+    expect(r1.byPlayer.get(C)?.fields.pounces_landed).toBe(6);
+  });
+
+  it('LIVESTAT totals of a map cut short: a key no line carries is not stated, not a zero', () => {
+    // the 10 second line's subset: no clears, insta_clears, pounce_damage_high or tongue_clears (match 1479)
+    const live = [C, D].map((id) => `L 12/13/2026 - 05:58:40: PUG 6400cd5d65812f501459437c55f346eb LIVESTAT steamid=${id} hp=80 ck=${id === C ? 15 : 41} sidmg=${id === C ? 1231 : 496} sikill=${id === C ? 5 : 4} ff=${id === C ? 0 : 1} rev=${id === C ? 1 : 0} tank_damage=${id === C ? 1488 : 1456} damage_as_si=0 tank_punches=0 boomer_spawns=0 boom_successes=0 boomed_vomit=0 boomed_proxy=0 skeets=0 team_skeets=0 skeets_hurt=0 skeet_assists=0 boomer_pops=${id === C ? 2 : 0} crowns=0 rock_skeets=0 dps_landed=0 biles_landed=0 survivors_biled=0 lseq=1.9 mac=ab12cd34`)
+      .concat([A, B].map((id) => `LIVESTAT steamid=${id} hp=-1 ck=0 sidmg=0 sikill=0 ff=0 rev=0 tank_damage=0 damage_as_si=${id === A ? 193 : 35} tank_punches=0 boomer_spawns=0 boom_successes=0 boomed_vomit=0 boomed_proxy=0 skeets=0 team_skeets=0 skeets_hurt=0 skeet_assists=0 boomer_pops=0 crowns=0 rock_skeets=0 dps_landed=0 biles_landed=0 survivors_biled=0`));
+    const parsed = parseLegacyStatLines(live);
+    expect(parsed.totalsKeys.has('clears')).toBe(false);
+    expect(parsed.totalsKeys.has('boomer_pops')).toBe(true);
+    const half2 = pick(2).records;
+    // read as zeros, the unstated keys are mismatches from 0: the fault this fixes
+    const asZero = compareStage5Parity({ records: half2, legacy: parsed.totals });
+    expect(asZero.mismatched.map((i) => `${i.name} ${i.key}`).sort()).toEqual(['Alice tank_rocks_landed', 'Carol clears', 'Carol tongue_clears', 'Dave clears']);
+    const r = compareStage5Parity({ records: half2, legacy: parsed.totals, stated: parsed.totalsKeys });
+    expect(r.mismatched).toEqual([]);
+    expect(r.verdict).toBe('parity');
+    expect(r.notComparable.filter((n) => /not stated/.test(n.note)).map((n) => [n.key, n.legacy, n.record])).toEqual([['clears', null, 2], ['tank_rocks_landed', null, 1], ['tongue_clears', null, 1]]);
+    expect(formatStage5Parity(r)).toContain('  clears: legacy not stated, record total 2  [no legacy line given carries this key');
+    // a stated key is still compared, and a difference in it still found
+    const wrong = new Map(parsed.totals);
+    wrong.set(C, { ...wrong.get(C), boomer_pops: 0 });
+    expect(compareStage5Parity({ records: half2, legacy: wrong, stated: parsed.totalsKeys }).mismatched.map((i) => `${i.name} ${i.key}`)).toEqual(['Carol boomer_pops']);
+    // ROUND_STAT lines carry nonzero keys only and are never read through `stated`
+    expect(parseLegacyStatLines(BLOCK2).totalsKeys.size).toBe(0);
+  });
+
+  it('tongue_clears is bounded: a kill within the release grace is a legacy credit the record cannot see', () => {
+    const sel = pick(2);
+    const more = new Map(sel.legacy);
+    more.set(D, { ...more.get(D), tongue_clears: 1 }); // Dave killed the smoker a moment after his damage broke the tongue
+    const r = compareStage5Parity({ records: sel.records, legacy: more });
+    expect(r.verdict).toBe('parity');
+    expect(r.knownDifferences).toEqual([{ steamid: D, name: 'Dave', key: 'tongue_clears', legacy: 1, record: 0, source: 'skill_frames', note: expect.stringMatching(/^legacy also credits whoever kills the smoker within 2 seconds/) }]);
+    const less = new Map(sel.legacy);
+    less.set(C, { ...less.get(C), tongue_clears: 0 });
+    expect(compareStage5Parity({ records: sel.records, legacy: less }).mismatched.map((i) => `${i.name} ${i.key}`)).toEqual(['Carol tongue_clears']);
+  });
+
+  describe('scripts/mapi-stage5-parity.ts on the record of both halves', () => {
+    let dir = '';
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), 'mapi-parity-map-'));
+      writeFileSync(join(dir, 'map.mapirec'), mapBuffer());
+      writeFileSync(join(dir, 'log.txt'), BLOCK1 + BLOCK2);
+    });
+    afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+    const run = (...a: string[]) => spawnSync('npx', ['tsx', 'scripts/mapi-stage5-parity.ts', '--record', join(dir, 'map.mapirec'), '--legacy', join(dir, 'log.txt'), ...a], { encoding: 'utf8', cwd: join(__dirname, '..') });
+
+    it('--round-stat 1, 2 and all are parity; the round compared is named', () => {
+      const one = run('--round-stat', '1');
+      expect(one.stderr).toBe('');
+      expect(one.stdout).toContain('legacy lines: SKILL 0, STAT 0, LIVESTAT 0, ROUND_STAT 8 in 2 block(s)\nverdict: parity\n');
+      expect(one.stdout).toContain('  compared: ROUND_STAT block 1 (half 1) with round 0 (half 1, round_end)');
+      expect(one.stdout).toContain('known differences: 1');
+      expect(one.status).toBe(0);
+      const two = run('--round-stat', '2');
+      expect(two.stdout).toContain('verdict: parity');
+      expect(two.stdout).toContain('  compared: ROUND_STAT block 2 (half 2) with round 2 (half 2, round_end)');
+      expect(two.status).toBe(0);
+      const all = run('--round-stat', 'all');
+      expect(all.stdout).toContain('verdict: parity');
+      expect(all.stdout).toContain('  compared: all 2 ROUND_STAT block(s) added up, with 2 counted round(s)');
+      expect(all.status).toBe(0);
+    }, 60_000);
+
+    it('--record-round forces a round; bad choices are usage errors', () => {
+      const forced = run('--round-stat', '1', '--record-round', '2', '--json');
+      expect(forced.status).toBe(1);
+      expect(JSON.parse(forced.stdout).warnings[0]).toBe('ROUND_STAT block 1 names half 1, the chosen round 2 (half 2, round_end) does not: compared as asked');
+      const none = run('--round-stat', '3');
+      expect(none.status).toBe(64);
+      expect(none.stderr).toContain('the legacy text has 2 ROUND_STAT block(s), no block 3');
+      expect(run('--record-round', '1').status).toBe(64);
+      expect(run('--round-stat', 'all', '--record-round', '1').status).toBe(64);
+      expect(run('--round-stat', '0').status).toBe(64);
+      expect(run('--round-stat', '1', '--record-round', '9').stderr).toContain('no counted round 9; counted rounds: 1 = round 0 (half 1, round_end); 2 = round 2 (half 2, round_end)');
+    }, 60_000);
+  });
 });

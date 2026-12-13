@@ -4,11 +4,16 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { HANDLE_NONE, parseMapiSchema, readMapiRecord } from '../src/mapiRecord.js';
-import { CLASS_KIND, PIN_END_REASON, PIN_KIND, SKILL_WEAPON, STATS_CAUSE, USERCMD_FLAG, checkStage5Schema, type Stage5Fields } from '../src/mapiStage5.js';
+import {
+  CLASS_KIND, PIN_END_REASON, PIN_KIND, SKILL_WEAPON, STATS_CAUSE, USERCMD_FLAG, checkStage5Schema, type Stage5AnyFrame, type Stage5Fields,
+} from '../src/mapiStage5.js';
 import { compareRecordWithPug } from '../src/mapiShadowCompare.js';
 import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes } from '../src/mapiShadowIngest.js';
 import { SqliteShadowStore } from '../src/mapiShadowStore.js';
-import { projectStage5, stage5ReportSection, stage5RowCounters, stage5SkillCredits, type Stage5Summary } from '../src/mapiStage5Shadow.js';
+import {
+  STAGE5_INSTA_CLEAR_SECONDS, projectStage5, stage5LegacyInstaClear, stage5LegacyPounceDamage, stage5LegacyTongueClear, stage5ReportSection,
+  stage5RoundSlice, stage5RowCounters, stage5SkillCredits, type Stage5Summary,
+} from '../src/mapiStage5Shadow.js';
 import { playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
 import { STAGE5_TEST_SCHEMA, buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
 
@@ -54,7 +59,7 @@ function storyFrames(): Buffer[] {
     s5('record.skill_deadstop', 1500, { survivor: ALICE, hunter: DAVE }),
     s5('record.skill_special_shoved', 1500, { survivor: ALICE, special: DAVE, special_class: CLASS_KIND.hunter }),
     pinStart(1600, PIN_KIND.pounce, CAROL, BOB),
-    s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 20, calc_damage: 24.5, distance: 900, height: 450, high: 1 }),
+    s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 20, calc_damage: 20.6, distance: 900, height: 450, high: 1 }),
     pinEnd(1700, PIN_KIND.pounce, CAROL, BOB, 1600, PIN_END_REASON.cleared_by_shove, ALICE),
     s5('record.skill_special_clear', 1700, { clearer: ALICE, pinner: CAROL, victim: BOB, pinner_class: CLASS_KIND.hunter, since_pin_ticks: 100, since_grab_ticks: -1, shove: 1, instant: 0 }),
     s5('record.skill_boomer_pop', 1800, { survivor: BOB, boomer: DAVE, shoves: 1, alive_ticks: 400 }),
@@ -146,15 +151,26 @@ describe('a whole half: skill counts, rows and totals', () => {
     expect(counters(q.skill.round)).toEqual(counters(p.skill.round));
   });
 
-  it('the tongue cases: a clear before the choke is a tongue clear, a self clear, an instant clear', () => {
+  it('the tongue cases: a kill before the choke is a tongue clear, a choke cleared at once an insta clear, a self clear', () => {
+    const tongue = (start: number, end: number, reason: number, by: number) => [
+      pinStart(start, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      pinEnd(end, PIN_KIND.tongue, DAVE, BOB, start, reason, by, { attacker_class: CLASS_KIND.smoker }),
+    ];
     const q = project([
       roundStart(1000, 0),
-      s5('record.skill_special_clear', 1100, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 40, shove: 0, instant: 0 }),
-      s5('record.skill_special_clear', 1200, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: 30, since_grab_ticks: 90, shove: 1, instant: 1 }),
+      // killed before the choke, 0.4 s after the grab: a tongue clear; the writer's instant (from the grab) is no insta clear
+      ...tongue(1088, 1100, PIN_END_REASON.cleared_by_kill, ALICE),
+      s5('record.skill_special_clear', 1100, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 12, shove: 0, instant: 1 }),
+      // shoved off 10 ticks (0.33 s) into the choke after a 3 s drag: an insta clear though instant is 0, and no tongue clear
+      ...tongue(1110, 1200, PIN_END_REASON.cleared_by_shove, ALICE),
+      s5('record.skill_special_clear', 1200, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: 10, since_grab_ticks: 90, shove: 1, instant: 0 }),
+      // the tongue broke from damage before the choke and the smoker lived: a clear, no tongue clear
+      ...tongue(1210, 1250, PIN_END_REASON.cleared_by_damage, ALICE),
+      s5('record.skill_special_clear', 1250, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 40, shove: 0, instant: 0 }),
       s5('record.skill_smoker_self_clear', 1300, { survivor: BOB, smoker: DAVE, shove: 1, damage: 0 }),
       s5('record.skill_tongue_cut', 1400, { survivor: BOB, smoker: DAVE }),
       s5('record.skill_witch_draw_crown', 1500, { survivor: BOB, witch: 0x300, final_damage: 600, chip: 400 }),
-      s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 3, high: 0 }),
+      s5('record.skill_hunter_high_pounce', 1600, { hunter: CAROL, survivor: BOB, damage: 3, calc_damage: 3.4, distance: 370, height: 20, high: 0 }),
       s5('record.skill_vomit_landed', 1700, { boomer: DAVE, survivors: 0 }),
       s5('record.skill_boomer_pop_stop', 1800, { survivor: ALICE, boomer: DAVE, already_hit: 1, vomit_ticks: 20 }),
       s5('record.skill_bhop_streak', 1900, { survivor: ALICE, streak: 4, top_speed: 310.5, start_tick: 1850 }),
@@ -164,9 +180,9 @@ describe('a whole half: skill counts, rows and totals', () => {
       s5('record.skill_skeet', 2200, { shooter: BOB, hunter: BOT, weapon: SKILL_WEAPON.other }),
     ], false);
     expect(counters(q.skill.all)).toEqual({
-      [SID.alice]: { clears: 2, tongue_clears: 1, insta_clears: 1, boomer_pop_stops: 1, bhop_streaks: 1 },
+      [SID.alice]: { clears: 3, tongue_clears: 1, insta_clears: 1, boomer_pop_stops: 1, bhop_streaks: 1 },
       [SID.bob]: { self_clears: 1, tongue_cuts: 1, draw_crowns: 1, car_alarms: 1, skeets: 2, skeets_melee: 1 },
-      // a low pounce still adds its damage, a vomit that hit nobody adds nothing
+      // a low pounce from inside the damage range still adds its formula damage, a vomit that hit nobody adds nothing
       [SID.carol]: { pounce_damage_high: 3 },
       'bot:0x00100005': { times_skeeted: 2 },
     });
@@ -745,5 +761,213 @@ describe('the shadow ingest keeps the projection with the upload', () => {
       await app.close();
       if (store instanceof SqliteShadowStore) store.close();
     }
+  });
+});
+
+/**
+ * Canary hotfix (matches 1479 and 1480 on Riverside #5, 2026-12-13): the
+ * keys the first real 8 player records showed to be read by another rule
+ * than pug-match's, and the cut of a record to some of its rounds.
+ */
+describe('canary hotfix: the legacy rules of pounce_damage_high, insta_clears and tongue_clears', () => {
+  const pounce = (tick: number, f: Partial<Stage5Fields<'record.skill_hunter_high_pounce'>>) => s5('record.skill_hunter_high_pounce', tick, { hunter: CAROL, survivor: BOB, ...f });
+  const frameOf = <N extends Stage5AnyFrame['name']>(name: N, v: Partial<Extract<Stage5AnyFrame, { name: N }>['v']>) => ({ id: 0, name, index: 1, v: { tick: 100, seq: 1, ...v } }) as unknown as Stage5AnyFrame;
+
+  it('the legacy pounce damage is the floor of calc_damage, never under 0', () => {
+    expect([0, 0.31, 0.999, 1, 1.5, 23.629, 25, -3, Number.NaN, Number.POSITIVE_INFINITY].map(stage5LegacyPounceDamage)).toEqual([0, 0, 0, 1, 1, 23, 25, 0, 0, 0]);
+  });
+
+  it('high 0 with damage 1 adds nothing (match 1479: two hunters, three point blank pounces, legacy 0)', () => {
+    const q = project([
+      roundStart(1000, 0),
+      // the three frames of match 1479, as the record has them
+      pounce(1100, { hunter: DAVE, damage: 1, calc_damage: 0, distance: 121.10407257080078, height: -63.1871337890625, high: 0 }),
+      pounce(1200, { damage: 1, calc_damage: 0, distance: 52.94593048095703, height: -27.0496826171875, high: 0 }),
+      pounce(1300, { hunter: DAVE, damage: 1, calc_damage: 0, distance: 22.970836639404297, height: -21.318603515625, high: 0 }),
+    ], false);
+    expect(q.skill.all.get(SID.carol)).toBeUndefined();
+    expect(q.skill.all.get(SID.dave)).toBeUndefined();
+    // the frames are still events, with no credit
+    expect(q.skillEvents.map((e) => e.credits)).toEqual([[], [], []]);
+  });
+
+  it('high 1 adds its damage and a damage pounce; with five point blank ones the sum is 23, not 28 (match 1480 round 1)', () => {
+    const q = project([
+      roundStart(1000, 0),
+      pounce(1100, { damage: 1, calc_damage: 0, distance: 40.3, height: -6.1, high: 0 }),
+      pounce(1200, { damage: 1, calc_damage: 0, distance: 95.3, height: -29.6, high: 0 }),
+      pounce(1300, { damage: 1, calc_damage: 0, distance: 67, height: -20.7, high: 0 }),
+      pounce(1400, { damage: 1, calc_damage: 0, distance: 180.3, height: -29.1, high: 0 }),
+      pounce(1500, { damage: 1, calc_damage: 0, distance: 27.4, height: -14.8, high: 0 }),
+      pounce(1600, { damage: 23, calc_damage: 23.62929344177246, distance: 1085.36962890625, height: 778.7232666015625, high: 1 }),
+    ], false);
+    expect(q.skill.all.get(SID.carol)).toEqual({ dps_landed: 1, pounce_damage_high: 23 });
+  });
+
+  it('the height does not gate the damage: a long low pounce adds its formula damage and no damage pounce', () => {
+    // OnHunterHighPounce: AddStat(PS_PounceDamageHigh, actualDamage) runs for every forward, bReportedHigh or not
+    expect(stage5SkillCredits(frameOf('record.skill_hunter_high_pounce', { hunter: 7, survivor: 8, damage: 11, calc_damage: 11.97, distance: 620, height: 120, high: 0 })))
+      .toEqual([{ handle: 7, key: 'pounce_damage_high', n: 11 }]);
+    expect(stage5SkillCredits(frameOf('record.skill_hunter_high_pounce', { hunter: 7, survivor: 8, damage: 25, calc_damage: 25, distance: 1400, height: 500, high: 1 })))
+      .toEqual([{ handle: 7, key: 'dps_landed', n: 1 }, { handle: 7, key: 'pounce_damage_high', n: 25 }]);
+    // a high pounce from inside the minimum range: a damage pounce that adds 0
+    expect(stage5SkillCredits(frameOf('record.skill_hunter_high_pounce', { hunter: 7, survivor: 8, damage: 1, calc_damage: 0.4, distance: 280, height: 410, high: 1 })))
+      .toEqual([{ handle: 7, key: 'dps_landed', n: 1 }]);
+  });
+
+  const clear = (f: Partial<Stage5Fields<'record.skill_special_clear'>>) =>
+    ({ tick: 100, seq: 1, clearer: 1, pinner: 2, victim: 3, pinner_class: CLASS_KIND.hunter, since_pin_ticks: 0, since_grab_ticks: -1, shove: 0, instant: 0, ...f });
+  const T = 1 / 128;
+
+  it('insta_clears: under 0.75 s since the landing or since the choke, whatever the frame says is instant', () => {
+    expect(STAGE5_INSTA_CLEAR_SECONDS).toBe(0.75);
+    // a hunter cleared 66 ticks (0.52 s) after the landing (match 1480, tick 44577)
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 66, instant: 1 }), T)).toBe(true);
+    // 96 ticks is 0.75 s: the writer says instant (at most 0.75), pug-match wants under 0.75
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 96, instant: 1 }), T)).toBe(false);
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 95, instant: 1 }), T)).toBe(true);
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 0, instant: 1 }), T)).toBe(false);
+    // a tongue cleared 70 ticks after the grab, before any choke: instant 1 from the grab, no insta clear (match 1480, tick 84984)
+    expect(stage5LegacyInstaClear(clear({ pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 70, instant: 1 }), T)).toBe(false);
+    // a choke cleared 0.3 s after it began, 3 s after the grab: instant 0 from the grab, an insta clear
+    expect(stage5LegacyInstaClear(clear({ pinner_class: CLASS_KIND.smoker, since_pin_ticks: 38, since_grab_ticks: 384, instant: 0 }), T)).toBe(true);
+    // no tick interval: the frame's flag, for a pin that had begun
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 66, instant: 1 }))).toBe(true);
+    expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 66, instant: 0 }), null)).toBe(false);
+    expect(stage5LegacyInstaClear(clear({ pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, instant: 1 }))).toBe(false);
+  });
+
+  it('tongue_clears: the kill of the smoker before the choke, told by the pin_end before the clear', () => {
+    const smoker = clear({ pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 70 });
+    const end = (f: Partial<Stage5Fields<'record.pin_end'>> = {}) =>
+      ({ tick: 100, seq: 1, kind: PIN_KIND.tongue, attacker: 2, victim: 3, attacker_class: CLASS_KIND.smoker, reason: PIN_END_REASON.cleared_by_kill, by: 1, start_tick: 30, length_ticks: 70, choke_ticks: 0, ...f });
+    expect(stage5LegacyTongueClear(smoker, end())).toBe(true);
+    // broken by damage or by a shove: the smoker lived, pug-match's death hook gave nothing
+    expect(stage5LegacyTongueClear(smoker, end({ reason: PIN_END_REASON.cleared_by_damage }))).toBe(false);
+    expect(stage5LegacyTongueClear(smoker, end({ reason: PIN_END_REASON.cleared_by_shove }))).toBe(false);
+    // the choke had begun
+    expect(stage5LegacyTongueClear({ ...smoker, since_pin_ticks: 12 }, end({ choke_ticks: 12 }))).toBe(false);
+    // not the end of this hold: another victim, another smoker, another tick, a pounce
+    expect(stage5LegacyTongueClear(smoker, end({ victim: 9 }))).toBe(false);
+    expect(stage5LegacyTongueClear(smoker, end({ attacker: 9 }))).toBe(false);
+    expect(stage5LegacyTongueClear(smoker, end({ tick: 99 }))).toBe(false);
+    expect(stage5LegacyTongueClear(smoker, end({ kind: PIN_KIND.pounce }))).toBe(false);
+    expect(stage5LegacyTongueClear({ ...smoker, pinner_class: CLASS_KIND.hunter }, end())).toBe(false);
+    // no pin_end known: nothing is guessed
+    expect(stage5LegacyTongueClear(smoker)).toBe(false);
+    expect(stage5LegacyTongueClear(smoker, null)).toBe(false);
+    expect(stage5SkillCredits(frameOf('record.skill_special_clear', smoker))).toEqual([{ handle: 1, key: 'clears', n: 1 }]);
+    expect(stage5SkillCredits(frameOf('record.skill_special_clear', smoker), { tickInterval: T, pinEnd: end() }))
+      .toEqual([{ handle: 1, key: 'clears', n: 1 }, { handle: 1, key: 'tongue_clears', n: 1 }]);
+  });
+
+  it('the projection hands each clear the pin_end before it and the record tick interval', () => {
+    // the three smoker clears of match 1480 map 1 round 2 and the last of round 1, at the fixture's 30 ticks a second
+    const q = project([
+      roundStart(1000, 0),
+      pinStart(1100, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      pinEnd(1116, PIN_KIND.tongue, DAVE, BOB, 1100, PIN_END_REASON.cleared_by_kill, ALICE, { attacker_class: CLASS_KIND.smoker }),
+      s5('record.skill_special_clear', 1116, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 16, shove: 0, instant: 1 }),
+      pinStart(1200, PIN_KIND.tongue, DAVE, ALICE, CLASS_KIND.smoker),
+      pinEnd(1219, PIN_KIND.tongue, DAVE, ALICE, 1200, PIN_END_REASON.cleared_by_damage, BOB, { attacker_class: CLASS_KIND.smoker }),
+      s5('record.skill_special_clear', 1219, { clearer: BOB, pinner: DAVE, victim: ALICE, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 19, shove: 0, instant: 1 }),
+      // a hunter hold ended by a kill right before: its pin_end is no tongue end
+      pinStart(1300, PIN_KIND.pounce, CAROL, BOB),
+      pinEnd(1310, PIN_KIND.pounce, CAROL, BOB, 1300, PIN_END_REASON.cleared_by_kill, ALICE),
+      s5('record.skill_special_clear', 1310, { clearer: ALICE, pinner: CAROL, victim: BOB, pinner_class: CLASS_KIND.hunter, since_pin_ticks: 10, since_grab_ticks: -1, shove: 0, instant: 1 }),
+    ], false);
+    expect(counters(q.skill.all)).toEqual({
+      [SID.alice]: { clears: 2, tongue_clears: 1, insta_clears: 1 },
+      [SID.bob]: { clears: 1 },
+    });
+    expect(q.pinFaults).toEqual([]);
+  });
+});
+
+describe('canary hotfix: stage5RoundSlice, a record cut to some of its rounds', () => {
+  /** One record, both halves (as a map's record is), a shove in the stretch between them, a row fault in half 2. */
+  const both = project([
+    roundStart(1000, 0), phase(1000, 2),
+    s5('record.skill_deadstop', 1100, { survivor: ALICE, hunter: CAROL }), // ready-up: in the round, not live
+    phase(1200, 4, 2),
+    s5('record.skill_boomer_pop', 1300, { survivor: ALICE, boomer: DAVE, shoves: 0, alive_ticks: 90 }),
+    pinStart(1400, PIN_KIND.pounce, CAROL, BOB),
+    pinEnd(1500, PIN_KIND.pounce, CAROL, BOB, 1400, PIN_END_REASON.other),
+    row(3000, ALICE, STATS_CAUSE.round_end, { common_kills: 25, special_damage: 700, deadstops: 1, boomer_pops: 1 }),
+    row(3000, BOB, STATS_CAUSE.round_end, { common_kills: 9, pinned_ticks: 100 }),
+    row(3000, CAROL, STATS_CAUSE.round_end, { damage_as_infected: 75, deadstopped: 1, pin_ticks: 100 }),
+    totals(3000, STATS_CAUSE.round_end, 3, { common_kills: 34, special_damage: 700, damage_as_infected: 75, pins: 1 }),
+    roundEnd(3000), phase(3000, 7, 4),
+    s5('record.skill_special_shoved', 3500, { survivor: BOB, special: CAROL, special_class: CLASS_KIND.hunter }),
+    roundStart(5000, 1), phase(5000, 4, 7),
+    s5('record.skill_boomer_pop', 5300, { survivor: CAROL, boomer: ALICE, shoves: 0, alive_ticks: 90 }),
+    s5('record.skill_boomer_pop', 5400, { survivor: CAROL, boomer: ALICE, shoves: 0, alive_ticks: 90 }),
+    pinStart(5500, PIN_KIND.tongue, BOB, DAVE, CLASS_KIND.smoker),
+    pinEnd(5530, PIN_KIND.tongue, BOB, DAVE, 5500, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+    row(7000, CAROL, STATS_CAUSE.round_end, { common_kills: 12, special_damage: 300, boomer_pops: 2 }),
+    row(7000, DAVE, STATS_CAUSE.round_end, { common_kills: 5, pinned_ticks: 30 }),
+    row(7000, ALICE, STATS_CAUSE.round_end, { damage_as_infected: 30 }),
+    row(7000, BOB, STATS_CAUSE.round_end, { damage_as_infected: 10, pin_ticks: 30 }),
+    // the totals say 18 commons, the rows 17: a fault of half 2 alone
+    totals(7000, STATS_CAUSE.round_end, 4, { common_kills: 18, special_damage: 300, damage_as_infected: 40, pins: 1 }),
+    roundEnd(7000), phase(7000, 7, 4),
+  ]);
+
+  it('the whole record: two counted rounds, the stretch between, every half added together', () => {
+    expect(both.rounds.map((r) => [r.index, r.half, r.counted, r.closed])).toEqual([[0, 0, true, 'round_end'], [1, null, false, 'quiet'], [2, 1, true, 'round_end']]);
+    expect(both.problems).toEqual(['round 2 (half 2): record.round_stats (round_end, tick 7000) common_kills is 18, the rows in force sum to 17']);
+    expect(both.rowTotals.get(SID.carol)).toMatchObject({ ck: 12, sidmg: 300, damage_as_si: 75 });
+    expect(both.skill.round.get(SID.alice)).toEqual({ deadstops: 1, boomer_pops: 1 });
+    expect(both.skill.round.get(SID.carol)).toEqual({ times_deadstopped: 1, boomer_pops: 2 });
+  });
+
+  it('half 1 alone: its rows, its skill frames in each scope, its pin, and none of half 2', () => {
+    const h1 = stage5RoundSlice(both, [0]);
+    expect(h1.rounds.map((r) => [r.index, r.half])).toEqual([[0, 0]]);
+    expect(counters(h1.rowTotals)).toEqual({
+      [SID.alice]: { sidmg: 700, sikill: 0, ck: 25, ff: 0, rev: 0, tank_damage: 0, damage_as_si: 0, boom_successes: 0 },
+      [SID.bob]: { sidmg: 0, sikill: 0, ck: 9, ff: 0, rev: 0, tank_damage: 0, damage_as_si: 0, boom_successes: 0 },
+      [SID.carol]: { sidmg: 0, sikill: 0, ck: 0, ff: 0, rev: 0, tank_damage: 0, damage_as_si: 75, boom_successes: 0 },
+    });
+    expect(counters(h1.skill.round)).toEqual({ [SID.alice]: { deadstops: 1, boomer_pops: 1 }, [SID.carol]: { times_deadstopped: 1 } });
+    expect(counters(h1.skill.live)).toEqual({ [SID.alice]: { boomer_pops: 1 } });
+    expect(counters(h1.skill.all)).toEqual(counters(h1.skill.round));
+    expect(h1.skillEvents.map((e) => e.tick)).toEqual([1100, 1300]);
+    expect(h1.pins.map((x) => [x.kindName, x.startTick])).toEqual([['pounce', 1400]]);
+    // the fault of half 2 is not half 1's
+    expect(h1.problems).toEqual([]);
+    // what belongs to the record and not to a round is kept
+    expect(h1.players).toBe(both.players);
+    expect(h1.usercmd).toBe(both.usercmd);
+    expect(h1.whole).toBe(true);
+    expect(h1.frames).toBe(both.frames);
+  });
+
+  it('half 2 alone, and the stretch between the halves is in neither', () => {
+    const h2 = stage5RoundSlice(both, [2]);
+    expect(h2.rounds.map((r) => [r.index, r.half])).toEqual([[2, 1]]);
+    expect(h2.rowTotals.get(SID.carol)).toMatchObject({ ck: 12, sidmg: 300, damage_as_si: 0 });
+    expect(h2.rowTotals.has(SID.dave)).toBe(true);
+    expect(counters(h2.skill.live)).toEqual({ [SID.carol]: { boomer_pops: 2 } });
+    expect(h2.pins.map((x) => [x.kindName, x.startTick])).toEqual([['tongue', 5500]]);
+    expect(h2.problems).toEqual(both.problems);
+    // the shove at tick 3500 is in the uncounted stretch: only a slice that names it has it, and only in scope all
+    const all = (p: Stage5Summary) => [...p.skill.all.values()].reduce((n, c) => n + (c.special_shoves ?? 0), 0);
+    expect([all(stage5RoundSlice(both, [0])), all(h2), all(stage5RoundSlice(both, [1])), all(both)]).toEqual([0, 0, 1, 1]);
+    expect(stage5RoundSlice(both, [1]).skill.round.size).toBe(0);
+    expect(stage5RoundSlice(both, [1]).rowTotals.size).toBe(0);
+  });
+
+  it('both counted rounds together are the whole record less the stretch; no round is an empty summary', () => {
+    const halves = stage5RoundSlice(both, [0, 2]);
+    expect(counters(halves.rowTotals)).toEqual(counters(both.rowTotals));
+    expect(counters(halves.skill.round)).toEqual(counters(both.skill.round));
+    expect(counters(halves.skill.live)).toEqual(counters(both.skill.live));
+    expect(halves.problems).toEqual(both.problems);
+    const none = stage5RoundSlice(both, []);
+    expect([none.rounds.length, none.skillEvents.length, none.pins.length, none.rowTotals.size, none.skill.all.size, none.problems.length]).toEqual([0, 0, 0, 0, 0, 0]);
+    // the cut does not touch the summary it was made from
+    expect(both.rounds).toHaveLength(3);
+    expect(stage5ReportSection(both).rounds).toHaveLength(3);
   });
 });

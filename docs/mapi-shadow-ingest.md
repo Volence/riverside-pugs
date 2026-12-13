@@ -374,28 +374,54 @@ Before `l4d2_skill_detect`'s detectors and the four telemetry plugins are retire
 what they say. `compareStage5Parity` (`src/mapiStage5Parity.ts`) compares the projection of one or more records
 with legacy lines of the same span, per player and stat key:
 
-    npx tsx scripts/mapi-stage5-parity.ts --record map1-half1.mapirec --record map1-half2.mapirec ... \
-        --legacy match-console.log [--baseline lines-at-the-start.txt] [--round-stat <n>] \
+    npx tsx scripts/mapi-stage5-parity.ts --record map1.mapirec --record map2.mapirec ... \
+        --legacy match-console.log [--baseline lines-at-the-start.txt] [--round-stat <n>|all] [--record-round <k>] \
         [--scope live|round|all] [--no-skill-detect] [--json]
 
 - `--legacy` is any text with the lines in it (a dump, a log, or both): `SKILL`, `STAT` and `LIVESTAT` lines are
   match totals (the latest value of each key wins), `ROUND_STAT` lines are one half's own counts, kept as blocks.
   Lines of another kind are skipped. The lines' HMAC is not checked here.
 - The span must be the same on both sides. Match totals: give every record of the match, or subtract a
-  `--baseline` taken where the records begin. One half: `--round-stat <n>` picks the n-th `ROUND_STAT` block.
+  `--baseline` taken where the records begin.
+- One half: `--round-stat <n>` picks the n-th `ROUND_STAT` block, and on the record side ONLY the stat round of that
+  block's half. A record is one map and holds both halves, so a block set against a whole record would set one half
+  against two. When several rounds have the block's half (several maps' records, a restarted round), the blocks of
+  that half pair with those rounds in order if there are as many of the one as of the other; otherwise name the
+  round with `--record-round <k>` (the k-th counted round of the records in play order; the error lists them).
+  `--round-stat all` adds every block up and compares with every counted round. The report's warnings name what
+  was compared.
+- Totals lines print every key they carry, a zero too. A key that no `SKILL`, `STAT` or `LIVESTAT` line of the
+  source carries was not stated: it is not compared and is listed as `legacy not stated`. (The 10 second `LIVESTAT`
+  line has a subset of the keys: no `clears`, `insta_clears`, `pounce_damage_high` or `tongue_clears`. The full set
+  comes once at the map's end and in the dump, so the log of a map that was cut short has the subset only.)
+  `ROUND_STAT` lines carry nonzero keys only; there a missing key is a zero.
 - Scope: pug-match counts only while the match is live, the record writes a frame whenever the event happens. The
   default scope is `live` when every record has phase frames, else `round`. When a key differs but another scope
   equals the legacy number, the finding says so.
 - Exit status: 0 parity, 1 mismatch, 2 incomplete or empty, 64 bad usage.
 
+Three skill keys are read by pug-match's own rule, which is not the frame's plain reading (found on the first real
+8 player records, canary matches 1479 and 1480):
+
+- `pounce_damage_high` adds `floor(calc_damage)` of EVERY `record.skill_hunter_high_pounce`, whatever `high` says.
+  That is the `actualDamage` skill detect hands to `OnHunterHighPounce` (the distance formula, floored), which
+  pug-match adds for each forward. It is not the frame's `damage`: the game deals at least 1 for any landed pounce,
+  the formula gives 0 below the minimum range, so a point blank pounce (`damage` 1, `calc_damage` 0) adds nothing.
+  `dps_landed` counts the frames with `high` 1.
+- `insta_clears` is `since_pin_ticks` over 0 and under 0.75 s (the landing of a pounce, the start of a CHOKE). The
+  frame's `instant` is measured from the grab for a tongue and is not used.
+- `tongue_clears` is a smoker's `record.skill_special_clear` with `since_pin_ticks` -1 whose `record.pin_end`
+  (written right before it) has reason `cleared_by_kill`: pug-match credits the killer of the smoker, not whoever
+  broke the tongue by a shove or by damage.
+
 Keys are compared by class:
 
 | Class | Keys | A difference is |
 | --- | --- | --- |
-| exact | the 24 skill keys counted from skill frames (`skeets`, `team_skeets`, `skeets_hurt`, `skeet_assists`, the three weapon keys, `deadstops`, `boomer_pops`, `crowns`, `draw_crowns`, `tongue_cuts`, `self_clears`, `rock_skeets`, `clears`, `insta_clears`, `dps_landed`, `pounce_damage_high`, `biles_landed`, `survivors_biled`, `tank_rocks_landed`, `times_skeeted`, `times_deadstopped`, `tongue_clears`) and `sikill`, `ck`, `rev`, `tank_damage` from the rows | a mismatch |
-| bounded | `sidmg` (legacy adds the overkill of the killing hit), `ff` (legacy counts self damage), `damage_as_si` (legacy includes damage to incapacitated survivors) | a known difference when legacy is larger, a mismatch when the record is larger |
+| exact | the 23 skill keys counted from skill frames (`skeets`, `team_skeets`, `skeets_hurt`, `skeet_assists`, the three weapon keys, `deadstops`, `boomer_pops`, `crowns`, `draw_crowns`, `tongue_cuts`, `self_clears`, `rock_skeets`, `clears`, `insta_clears`, `dps_landed`, `pounce_damage_high`, `biles_landed`, `survivors_biled`, `tank_rocks_landed`, `times_skeeted`, `times_deadstopped`) and `sikill`, `ck`, `rev` from the rows | a mismatch |
+| bounded | `sidmg` (legacy credits a kill with the health it last saw on the victim), `tank_damage` (legacy adds reported damage: the overkill of the hit that kills the tank), `ff` (legacy counts self damage), `damage_as_si` (legacy adds reported damage, the row applied damage; both include damage to an incapacitated survivor), `tongue_clears` (legacy also credits a kill within 2 s after the tongue let go for another reason) | a known difference when legacy is larger, a mismatch when the record is larger |
 | loose | `boom_successes` (once per boomer life against once per vomit) | a known difference |
-| absent | `boomed_vomit`, `boomed_proxy` (the row credits the survivor, legacy the boomer: only the sums are stated), `tank_punches`, `boomer_spawns`, `dmg_as_*`, `dmg_to_incapped`, `quad_caps`, `times_quadded` | not comparable, listed |
+| absent | `boomed_vomit`, `boomed_proxy` (the row credits the survivor, legacy the boomer: only the sums are stated), `tank_punches`, `boomer_spawns`, `dmg_as_*`, `dmg_to_incapped`, `quad_caps`, `times_quadded`, and the per weapon keys of a `ROUND_STAT` line (`w_<weapon>_sidmg`, `_tankdmg`, `_sikill`, `_cikill`: listed as four sums, each checked against the legacy key it splits) | not comparable, listed |
 
 Verdict: `mismatch` if any exact or bounded key is wrong; `incomplete` if nothing is wrong but a record is partial
 or was cut by `record.overflow` (agreement then proves nothing); `empty` if nothing was compared; else `parity`.

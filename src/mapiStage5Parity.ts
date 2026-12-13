@@ -1,4 +1,4 @@
-import type { Stage5Summary } from './mapiStage5Shadow.js';
+import { stage5RoundSlice, type Stage5Summary } from './mapiStage5Shadow.js';
 import { statDef } from './statKeys.js';
 
 /**
@@ -21,8 +21,16 @@ import { statDef } from './statKeys.js';
  * The span must be the same on both sides, and choosing it is the caller's
  * job: SKILL, STAT and LIVESTAT are totals of the whole match (compare them
  * with every record of the match, or subtract a `baseline` taken where the
- * records begin); a ROUND_STAT block is one half (compare it with that
- * half's record).
+ * records begin); a ROUND_STAT block is one half. A record is one map and
+ * holds BOTH halves, so a block is compared with the one stat round of its
+ * half, not with the record: selectRoundStat() cuts the record side down
+ * (stage5RoundSlice), or adds all blocks up against all counted rounds.
+ *
+ * Totals lines print every key they carry, a zero too, so a key that no
+ * totals line carries was not stated by the source (the 10 second LIVESTAT
+ * line has a subset of the keys). Such a key is not compared when the
+ * caller passes `stated` (LegacyStats.totalsKeys). ROUND_STAT lines carry
+ * nonzero keys only: there a missing key is a zero.
  *
  * Scope. pug-match counts a stat only while the match is live (AddStat is
  * gated by StatsActive(): live, round not ended, not ready-up). The record
@@ -62,14 +70,15 @@ const skill = (key: string): ParityKey => ({ key, cls: 'exact', source: 'skill_f
 export const PARITY_KEYS: readonly ParityKey[] = [
   ...['skeets', 'team_skeets', 'skeets_hurt', 'skeet_assists', 'skeets_shotgun', 'skeets_sniper', 'skeets_melee', 'deadstops', 'boomer_pops',
     'crowns', 'draw_crowns', 'tongue_cuts', 'self_clears', 'rock_skeets', 'clears', 'insta_clears', 'dps_landed', 'pounce_damage_high',
-    'biles_landed', 'survivors_biled', 'tank_rocks_landed', 'times_skeeted', 'times_deadstopped', 'tongue_clears'].map(skill),
+    'biles_landed', 'survivors_biled', 'tank_rocks_landed', 'times_skeeted', 'times_deadstopped'].map(skill),
+  { key: 'tongue_clears', cls: 'bounded', source: 'skill_frames', note: 'legacy also credits whoever kills the smoker within 2 seconds after the tongue let go for another reason (pug-match PIN_RELEASE_GRACE); the record credits only a hold that the kill itself ended' },
   { key: 'sikill', cls: 'exact', source: 'round_rows' },
   { key: 'ck', cls: 'exact', source: 'round_rows' },
   { key: 'rev', cls: 'exact', source: 'round_rows' },
-  { key: 'tank_damage', cls: 'exact', source: 'round_rows' },
-  { key: 'sidmg', cls: 'bounded', source: 'round_rows', note: 'legacy adds the overkill of the killing hit; the row counts applied health damage only' },
+  { key: 'tank_damage', cls: 'bounded', source: 'round_rows', note: 'legacy adds the damage each hurt event reports, so the overkill of the hit that kills the tank and what lands on the dying tank count; the row counts applied health damage only' },
+  { key: 'sidmg', cls: 'bounded', source: 'round_rows', note: 'legacy credits a kill with the health it last saw on the victim, which is the applied damage or more; the row counts applied health damage only' },
   { key: 'ff', cls: 'bounded', source: 'round_rows', note: 'legacy counts damage a survivor deals to themselves; the row counts damage to teammates only' },
-  { key: 'damage_as_si', cls: 'bounded', source: 'round_rows', note: 'legacy includes damage to incapacitated survivors (dmg_to_incapped); the row counts applied health damage' },
+  { key: 'damage_as_si', cls: 'bounded', source: 'round_rows', note: 'legacy adds the damage each hurt event reports, the row applied health damage. Both include damage to an incapacitated survivor (legacy dmg_to_incapped is a part of damage_as_si, not an addition); on the canary the two agree for hunter and tank damage and legacy is the larger for a tongue' },
   { key: 'boom_successes', cls: 'loose', source: 'round_rows', note: 'legacy counts once per boomer life, a proxy bile included; the row counts each vomit that covered a survivor' },
   { key: 'boomed_vomit', cls: 'absent', source: null, note: 'the row credits the survivor who was covered (boomed_by_vomit), legacy the boomer: only the sum over all players is comparable' },
   { key: 'boomed_proxy', cls: 'absent', source: null, note: 'the row credits the survivor who was covered (boomed_by_proxy), legacy the boomer: only the sum over all players is comparable' },
@@ -78,6 +87,15 @@ export const PARITY_KEYS: readonly ParityKey[] = [
 ];
 
 const KEY = new Map(PARITY_KEYS.map((k) => [k.key, k]));
+/**
+ * The per weapon keys of a ROUND_STAT line (plugin/pug-roundstats.inc):
+ * w_<weapon>_sidmg, _tankdmg, _sikill and _cikill split the half's sidmg,
+ * tank_damage, sikill and ck by the weapon that did it. The stream has no
+ * per weapon number, so they are not comparable; they are listed as four
+ * sums, each beside the legacy total of the key it splits.
+ */
+const WEAPON_KEY = /^w_[a-z0-9_]+_(sidmg|tankdmg|sikill|cikill)$/;
+const WEAPON_SPLITS: Readonly<Record<string, string>> = { sidmg: 'sidmg', tankdmg: 'tank_damage', sikill: 'sikill', cikill: 'ck' };
 /** Counted by the record only: no legacy key of that meaning. */
 export const PARITY_RECORD_ONLY_KEYS: readonly string[] = ['special_shoves', 'boomer_pop_stops', 'bhop_streaks', 'car_alarms'];
 /** Keys of a LIVESTAT line that are a state, not a count (and the line's own fields). */
@@ -101,6 +119,15 @@ export interface LegacyStats {
   totals: LegacyCounters;
   /** The ROUND_STAT blocks in the order they appear. */
   rounds: LegacyRoundBlock[];
+  /**
+   * Every count key a SKILL, STAT or LIVESTAT line carried. Those lines
+   * print each key they carry, a zero too, so a key in none of them was not
+   * stated by this source; it is not a zero. (The 10 second LIVESTAT line
+   * has a curated subset: no clears, insta_clears, pounce_damage_high or
+   * tongue_clears. The full set comes once at the map's end and in the dump.)
+   * A ROUND_STAT line is the other way round: nonzero keys only.
+   */
+  totalsKeys: Set<string>;
   lines: { skill: number; stat: number; livestat: number; roundStat: number; roundStatsEnd: number; ignored: number; malformed: number };
 }
 
@@ -114,7 +141,7 @@ const VERB = /(?:^|\s)(SKILL|STAT|LIVESTAT|ROUND_STAT|ROUND_STATS_END)\s+(\S.*)$
  * lines' HMAC is not checked here: this reads what a person collected.
  */
 export function parseLegacyStatLines(text: string | readonly string[]): LegacyStats {
-  const out: LegacyStats = { totals: new Map(), rounds: [], lines: { skill: 0, stat: 0, livestat: 0, roundStat: 0, roundStatsEnd: 0, ignored: 0, malformed: 0 } };
+  const out: LegacyStats = { totals: new Map(), rounds: [], totalsKeys: new Set(), lines: { skill: 0, stat: 0, livestat: 0, roundStat: 0, roundStatsEnd: 0, ignored: 0, malformed: 0 } };
   const lines = typeof text === 'string' ? text.split(/\r?\n/) : text;
   let open: LegacyRoundBlock | null = null;
   for (const raw of lines) {
@@ -163,6 +190,7 @@ export function parseLegacyStatLines(text: string | readonly string[]): LegacySt
     if (verb === 'SKILL') out.lines.skill++; else if (verb === 'STAT') out.lines.stat++; else out.lines.livestat++;
     // Totals: a later line of a player replaces the keys it carries and keeps the others.
     out.totals.set(kv.steamid, { ...out.totals.get(kv.steamid), ...stats });
+    for (const k of Object.keys(stats)) out.totalsKeys.add(k);
   }
   return out;
 }
@@ -187,6 +215,121 @@ export function legacyDelta(after: LegacyCounters, baseline: LegacyCounters): { 
   return { delta, shrunk };
 }
 
+/** The ROUND_STAT blocks added up, key by key: the legacy counts of every half the blocks cover. */
+export function legacyBlockSum(blocks: readonly LegacyRoundBlock[]): LegacyCounters {
+  const out: LegacyCounters = new Map();
+  for (const b of blocks) {
+    for (const [id, c] of b.players) {
+      const t = out.get(id) ?? {};
+      for (const [k, n] of Object.entries(c)) t[k] = (t[k] ?? 0) + n;
+      out.set(id, t);
+    }
+  }
+  return out;
+}
+
+/** One counted stat round of one of the records given: `round` is its index in that record's `rounds`. */
+export interface ParityRound { record: number; round: number; half: number | null; closed: Stage5Summary['rounds'][number]['closed'] }
+
+/**
+ * The counted stat rounds of the records, in play order. A record of a map
+ * holds one a half (and one more for every restart); the stretch between
+ * two rounds, where nothing is counted, is not one of them.
+ */
+export function stage5CountedRounds(records: readonly Stage5Summary[]): ParityRound[] {
+  const out: ParityRound[] = [];
+  records.forEach((r, i) => { for (const round of r.rounds) if (round.counted) out.push({ record: i, round: round.index, half: round.half, closed: round.closed }); });
+  return out;
+}
+
+const roundName = (r: ParityRound, many: boolean) => `${many ? `record ${r.record + 1} ` : ''}round ${r.round} (${r.half === null ? 'before the first round start' : `half ${r.half + 1}`}, ${r.closed})`;
+
+export interface RoundStatSelection {
+  /** The records cut down to the rounds chosen (stage5RoundSlice); a record with no chosen round is left out. */
+  records: Stage5Summary[];
+  legacy: LegacyCounters;
+  /** False when a block chosen says sd=0; null when no block says. */
+  skillDetect: boolean | null;
+  /** The rounds the record side is counted from. */
+  rounds: ParityRound[];
+  /** What was chosen and what could not be checked: goes to the report's warnings. */
+  notes: string[];
+}
+
+/**
+ * The two sides of a ROUND_STAT comparison: one legacy block against the one
+ * record round of the same half, or all the blocks added up against all the
+ * counted rounds.
+ *
+ * A ROUND_STAT block is one half's own counts. A record is one map, so it
+ * holds BOTH halves (canary match 1480: one record, rounds of half 1 and of
+ * half 2). Comparing a block with a whole record sets one half against two
+ * and reports the other half's players as mismatched from 0; the record side
+ * must be cut to the round of the block's half.
+ *
+ *   block n        the n-th block of the legacy text (1 is the first). Its
+ *                  round is the counted round with the block's half. When
+ *                  several rounds have that half (several maps' records, or
+ *                  a restarted round), the j-th block of the half pairs with
+ *                  the j-th such round if there are as many of the one as of
+ *                  the other; otherwise `recordRound` must say which.
+ *   'all'          every block added up, against every counted round.
+ *   recordRound    with a block number: the k-th counted round of the
+ *                  records in play order (1 is the first), whatever its half.
+ *
+ * Returns `{ error }` when the choice cannot be made; nothing is guessed.
+ */
+export function selectRoundStat(
+  records: readonly Stage5Summary[], blocks: readonly LegacyRoundBlock[], block: number | 'all', recordRound?: number,
+): RoundStatSelection | { error: string } {
+  const counted = stage5CountedRounds(records);
+  const many = records.length > 1;
+  const listing = counted.length === 0 ? 'the record side has no counted round' : `counted rounds: ${counted.map((r, i) => `${i + 1} = ${roundName(r, many)}`).join('; ')}`;
+  const cut = (rounds: ParityRound[]): Stage5Summary[] =>
+    records.flatMap((r, i) => {
+      const idx = rounds.filter((x) => x.record === i).map((x) => x.round);
+      return idx.length > 0 ? [stage5RoundSlice(r, idx)] : [];
+    });
+  const notes: string[] = [];
+
+  if (block === 'all') {
+    if (blocks.length === 0) return { error: 'the legacy text has no ROUND_STAT block' };
+    if (recordRound !== undefined) return { error: 'a record round goes with one block, not with all of them' };
+    if (counted.length === 0) return { error: listing };
+    const lh = blocks.map((b) => b.half).join(','), rh = counted.map((r) => (r.half === null ? '?' : r.half + 1)).join(',');
+    if (lh !== rh) notes.push(`the ${blocks.length} ROUND_STAT block(s) name halves ${lh}, the ${counted.length} counted round(s) of the record side are halves ${rh}: the two sides may not cover the same span`);
+    blocks.forEach((b, i) => { if (!b.closed) notes.push(`ROUND_STAT block ${i + 1} has no ROUND_STATS_END: it may be cut short`); });
+    notes.push(`compared: all ${blocks.length} ROUND_STAT block(s) added up, with ${counted.length} counted round(s)`);
+    const sd = blocks.some((b) => b.skillDetect === false) ? false : blocks.some((b) => b.skillDetect === true) ? true : null;
+    return { records: cut(counted), legacy: legacyBlockSum(blocks), skillDetect: sd, rounds: counted, notes };
+  }
+
+  const b = blocks[block - 1];
+  if (!Number.isInteger(block) || block < 1 || !b) return { error: `the legacy text has ${blocks.length} ROUND_STAT block(s), no block ${block}` };
+  let pick: ParityRound | undefined;
+  if (recordRound !== undefined) {
+    pick = counted[recordRound - 1];
+    if (!Number.isInteger(recordRound) || recordRound < 1 || !pick) return { error: `no counted round ${recordRound}; ${listing}` };
+    if (pick.half !== b.half - 1) notes.push(`ROUND_STAT block ${block} names half ${b.half}, the chosen ${roundName(pick, many)} does not: compared as asked`);
+  } else {
+    const same = counted.filter((r) => r.half === b.half - 1);
+    if (same.length === 1) pick = same[0];
+    else if (same.length === 0) return { error: `ROUND_STAT block ${block} is half ${b.half}, and no counted round of the record side is that half; ${listing}` };
+    else {
+      const ofHalf = blocks.filter((x) => x.half === b.half);
+      if (ofHalf.length !== same.length) {
+        return { error: `ROUND_STAT block ${block} is half ${b.half}; ${same.length} counted rounds are that half and the legacy text has ${ofHalf.length} block(s) of it, so the pairing is not clear: name the round (record round); ${listing}` };
+      }
+      pick = same[ofHalf.indexOf(b)];
+      const j = ofHalf.indexOf(b) + 1;
+      notes.push(`${same.length} counted rounds are half ${b.half}: block ${block} is number ${j} among the blocks of that half and was paired with number ${j} among those rounds`);
+    }
+  }
+  if (!b.closed) notes.push(`ROUND_STAT block ${block} has no ROUND_STATS_END: it may be cut short`);
+  notes.push(`compared: ROUND_STAT block ${block} (half ${b.half}) with ${roundName(pick, many)}`);
+  return { records: cut([pick]), legacy: b.players, skillDetect: b.skillDetect, rounds: [pick], notes };
+}
+
 export type ParityScope = 'live' | 'round' | 'all';
 
 export interface ParityItem {
@@ -199,7 +342,8 @@ export interface ParityItem {
   note?: string;
 }
 
-export interface ParityTotal { key: string; legacy: number; record: number | null; note: string }
+/** `legacy` is null when the legacy source does not state the key at all (ParityInput.stated). */
+export interface ParityTotal { key: string; legacy: number | null; record: number | null; note: string }
 
 export interface Stage5ParityReport {
   verdict: 'parity' | 'mismatch' | 'incomplete' | 'empty';
@@ -231,6 +375,13 @@ export interface ParityInput {
   legacy: LegacyCounters;
   /** Default: 'live' when every record has phase frames, else 'round'. */
   scope?: ParityScope;
+  /**
+   * The keys the legacy source states, for a source that prints a zero
+   * (SKILL, STAT and LIVESTAT totals: LegacyStats.totalsKeys). A key outside
+   * the set is not compared: the source did not say 0, it said nothing.
+   * Leave it out for ROUND_STAT counters, which carry nonzero keys only.
+   */
+  stated?: ReadonlySet<string>;
   /** False for a legacy source written with skill detect off (dump skilldetect=0, ROUND_STATS_END sd=0): the keys that need l4d2_skill_detect (src/statKeys.ts needsSkillDetect) are absent, not zero, and are not compared. Default true. */
   skillDetect?: boolean;
 }
@@ -297,6 +448,7 @@ export function compareStage5Parity(input: ParityInput): Stage5ParityReport {
     for (const def of PARITY_KEYS) {
       if (def.cls === 'absent' || !def.source) continue;
       if (!skillDetect && statDef(def.key)?.needsSkillDetect) continue;
+      if (input.stated && !input.stated.has(def.key)) continue;
       const l = lg[def.key] ?? 0;
       const rec = (def.source === 'skill_frames' ? skills.get(id)?.[def.key] : rows.get(id)?.[def.key]) ?? 0;
       if (l === 0 && rec === 0) continue;
@@ -333,8 +485,33 @@ export function compareStage5Parity(input: ParityInput): Stage5ParityReport {
     const sumNote = rec === null ? '' : rec === l ? ' (the sums agree)' : ' (the sums differ)';
     notComparable.push({ key: def.key, legacy: l, record: rec, note: `${def.note}${sumNote}` });
   }
+  if (input.stated) {
+    // Keys the legacy lines never carried: said by the record only, so not a mismatch from 0.
+    for (const def of PARITY_KEYS) {
+      if (def.cls === 'absent' || !def.source || input.stated.has(def.key)) continue;
+      if (!skillDetect && statDef(def.key)?.needsSkillDetect) continue;
+      let n = 0;
+      for (const [who, c] of def.source === 'skill_frames' ? skills : rows) if (isSteamId(who)) n += c[def.key] ?? 0;
+      if (n !== 0) notComparable.push({ key: def.key, legacy: null, record: n, note: 'no legacy line given carries this key (the 10 second LIVESTAT line has a subset of the keys; the full set comes at the map end and in the dump): not stated, so not compared' });
+    }
+  }
   const unknown = new Set<string>();
-  for (const c of legacy.values()) for (const k of Object.keys(c)) if (!KEY.has(k)) unknown.add(k);
+  const weapon: Record<string, number> = {};
+  for (const c of legacy.values()) {
+    for (const [k, n] of Object.entries(c)) {
+      const w = WEAPON_KEY.exec(k);
+      if (w) weapon[w[1]] = (weapon[w[1]] ?? 0) + n;
+      else if (!KEY.has(k)) unknown.add(k);
+    }
+  }
+  for (const suffix of Object.keys(WEAPON_SPLITS)) {
+    if (weapon[suffix] === undefined) continue;
+    const of = WEAPON_SPLITS[suffix], whole = legacyTotal(of);
+    notComparable.push({
+      key: `w_*_${suffix}`, legacy: weapon[suffix], record: null,
+      note: `the per weapon split of legacy ${of} (ROUND_STAT only); the Stage 5 stat stream has no per weapon number. Legacy ${of} is ${whole} in all: ${weapon[suffix] === whole ? 'the split adds up to it' : 'the split does not add up to it'}`,
+    });
+  }
   for (const k of [...unknown].sort()) notComparable.push({ key: k, legacy: legacyTotal(k), record: null, note: 'a legacy key this comparator does not know' });
   if (!skillDetect) warnings.push('the legacy source was written with skill detect off: the keys that need it are absent and were not compared');
   const recordOnly = PARITY_RECORD_ONLY_KEYS
@@ -368,7 +545,7 @@ export function formatStage5Parity(r: Stage5ParityReport): string {
   list('known differences (a different counting rule, not a fault)', r.knownDifferences);
   if (r.notComparable.length > 0) {
     out.push('', 'not comparable:');
-    for (const n of r.notComparable) out.push(`  ${n.key}: legacy total ${n.legacy}${n.record === null ? '' : `, record total ${n.record}`}  [${n.note}]`);
+    for (const n of r.notComparable) out.push(`  ${n.key}: ${n.legacy === null ? 'legacy not stated' : `legacy total ${n.legacy}`}${n.record === null ? '' : `, record total ${n.record}`}  [${n.note}]`);
   }
   if (r.recordOnly.length > 0) out.push('', `record only: ${r.recordOnly.map((x) => `${x.key}=${x.record}`).join(' ')}`);
   if (r.unattributed.length > 0) out.push('', `record credit with no SteamID: ${r.unattributed.map((x) => `${x.player} ${x.key}=${x.record}`).join(', ')}`);
