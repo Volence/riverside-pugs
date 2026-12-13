@@ -359,6 +359,23 @@ lines. It follows the writer's rules (`stage5_round_rules.h`, `mapi_stage5_stats
 - **Pins.** Each `record.pin_start` is paired with its `record.pin_end` (by kind and victim), with the duration,
   the reason and who ended it. A body that changes hands is one hold in two intervals. A `pin_end` without a
   start, a start tick or length that does not fit, or (in a whole file) a start without an end is a fault.
+- **The live boundary.** The writer since the canary hotfix counts a round only from the moment it went live
+  (`stage5_round_rules.h`, promises 4 and 5); every frame is still written when its fact happens. A pounce or
+  tongue hold keeps its whole interval in `record.pin_start` and `record.pin_end`. The round counts it as one pin
+  when it is open at the live moment or begins after it, and gives both ends' rows the ticks from
+  max(start, live tick) to its end: a hold from tick 1100 to 1220 with live at 1200 is one pin and 20 ticks, one
+  from 1100 to 1150 is no pin and no ticks. A hand over's second interval counts with its first (one pin). Skill
+  frames count in a row from the same moment. The live moment is the round's first `record.match_phase_change`
+  into live, by its place in the file (a frame before it on the same tick is before live), and a pause moves
+  nothing. The writer's phase poll runs a tick behind the game's flag, so a counted fact can find the round live
+  first: the frame's tick or the one before are both taken, as long as one moment fits the whole round. Each round
+  has `liveTick` and `pinsCounted` beside the raw `pinsBegun`; the pin intervals are never changed.
+- **Records from before the hotfix** (canary matches 1479 and 1480) counted a round from its start. The hotfix
+  changed no schema row and no API version, so they are told apart by the header's build id
+  (`STAGE5_ROUND_RULE_BUILDS`), and a record of an unlisted build whose rows fit the old rule exactly and not the
+  live one is read with the old rule too. `scope` says which rule was used and why (`build`, `option`, `rows`,
+  `default`). One record has one rule: a round that fits only the live rule settles it for the others.
+  `projectStage5(rec, { statRule: 'live' })` (or `'round'`) checks with one rule only.
 - **Usercmd windows** summed per player: packets, commands, bursts, stalls, tick offsets, angle and button counts,
   net samples, flags. The short windows flushed when a player leaves and when the record stops are included
   (`partialWindows`).
@@ -409,7 +426,9 @@ Three skill keys are read by pug-match's own rule, which is not the frame's plai
   the formula gives 0 below the minimum range, so a point blank pounce (`damage` 1, `calc_damage` 0) adds nothing.
   `dps_landed` counts the frames with `high` 1.
 - `insta_clears` is `since_pin_ticks` over 0 and under 0.75 s (the landing of a pounce, the start of a CHOKE). The
-  frame's `instant` is measured from the grab for a tongue and is not used.
+  frame's `instant` is measured from the grab for a tongue and is not used. The time is a binary32 number, as the
+  game holds it: `Math.fround(ticks * tick_interval) < 0.75`. At 100 Hz 74 ticks are an insta clear and 75 (0.75 s
+  exactly as a float, 0.74999998 in double precision) are not; at 128 Hz 95 are and 96 are not.
 - `tongue_clears` is a smoker's `record.skill_special_clear` with `since_pin_ticks` -1 whose `record.pin_end`
   (written right before it) has reason `cleared_by_kill`: pug-match credits the killer of the smoker, not whoever
   broke the tongue by a shove or by damage.

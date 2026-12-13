@@ -42,6 +42,16 @@ import {
  * and begins again for the new player on the same tick: one hold, two
  * intervals, counted once in the round's pin count.
  *
+ * The live boundary (the writer since the canary hotfix, stage5_round_rules.h
+ * promises 4 and 5). A round counts only once it is live: the rows take
+ * nothing before that, while every frame is still written when its fact
+ * happens. A pounce or tongue hold keeps its whole interval in its two
+ * frames; the round counts it as one pin when it is open at the live moment
+ * or begins after it, and counts its ticks from max(its start, the live
+ * tick) to its end. The writer before the hotfix (canary matches 1479 and
+ * 1480) counted a round from its start. Which of the two rules a record
+ * follows is read from its build id, else from its rows (Stage5StatScope).
+ *
  * Usercmd windows. One frame per human per 128 ticks in which they sent a
  * packet; a window cut short (the record's stop, another player in the slot,
  * a silence, a command number reset) is written too and is shorter.
@@ -100,6 +110,31 @@ export type Stage5RoundClose =
   /** Not closed in the file: a partial file, a live feed, or frames dropped at the size limit. */
   | 'open';
 
+/** How a round's rows are held against its frames. */
+export type Stage5StatRule =
+  /** The writer since the canary hotfix: a round counts from the moment it went live. */
+  | 'live'
+  /** The writer before it (canary matches 1479 and 1480): a round counts from its start. */
+  | 'round';
+
+export interface Stage5StatScope {
+  rule: Stage5StatRule;
+  /**
+   * What decided the rule: the header's build id (STAGE5_ROUND_RULE_BUILDS), the caller's option, the rows (a round
+   * of the record fits only that rule), or nothing: the rows fit both rules, or neither, and the rule is `live`.
+   */
+  by: 'build' | 'option' | 'rows' | 'default';
+}
+
+export interface Stage5Options {
+  /**
+   * The rule the rows are checked with. `auto` (the default) takes `round` for a build known to be from before the
+   * hotfix, else `live`, and falls back to `round` when a round's rows fit that rule exactly and not the live one
+   * (a capture of an older writer whose build is not listed). `live` and `round` check with that rule only.
+   */
+  statRule?: 'auto' | Stage5StatRule;
+}
+
 export interface Stage5Round {
   index: number;
   /** From the record.round_start the stat round began with (0-based half, as the record counts); null for the stretch
@@ -121,8 +156,14 @@ export interface Stage5Round {
   byPlayer: Map<string, { player: Stage5Player; rows: number; fields: Stage5RowFields }>;
   /** Skill counts of the round from the skill frames, per person, in legacy keys. */
   skill: Map<string, Stage5Counters>;
-  /** Pounce and tongue holds begun in the round, a hand over counted once (what record.round_stats pins counts). */
+  /** Pounce and tongue holds begun in the round, a hand over counted once: the raw timeline, whatever the phase. */
   pinsBegun: number;
+  /** The holds the round counts under the record's rule (what record.round_stats pins is held against): under
+   *  `round` it is pinsBegun, under `live` the holds open at the live moment or begun after it. */
+  pinsCounted: number;
+  /** The tick the round went live on, from the record.match_phase_change frames; null when it did not, when the
+   *  phase read live as the round opened, and when the record has no phase frames. */
+  liveTick: number | null;
   /** How the round's rows, totals and frames disagree with each other; empty when they agree. */
   problems: string[];
 }
@@ -230,6 +271,8 @@ export interface Stage5Summary {
   usercmd: Map<string, Stage5UsercmdSummary>;
   /** Whether the record carries record.match_phase_change frames (the live scope needs them). */
   phaseKnown: boolean;
+  /** The rule the rounds' rows were checked with, and what decided it. */
+  scope: Stage5StatScope;
   /** Skill counts of the whole file from the skill frames, per person, in three scopes. */
   skill: {
     /** Every skill frame. */
@@ -250,6 +293,25 @@ export const STAGE5_USERCMD_WINDOW_TICKS = 128;
 /** match.phase_kind numbers (api/match.toml). */
 const PHASE_LIVE = 4;
 const PHASE_PAUSED = 5;
+/** The phase frame is written by a poll that runs once a tick, before the game's own step of that tick: a change
+ *  shows in the file at most this many ticks after it happened (canary match 1480: round start at tick 64272, its
+ *  phase frame at 64273). */
+const PHASE_POLL_LAG_TICKS = 2;
+/** The facts of the two ticks before a live frame that are tried as the live moment (liveMoments); a real round has a handful. */
+const LIVE_WINDOW_MAX = 64;
+
+/**
+ * The commits of the server builds whose rows count a round from its start, not from its live tick: the image of
+ * the first 8 player canary (matches 1479 and 1480, Riverside #5, 2026-12-13). The hotfix after it changed no
+ * schema row and no API version, so the build id is the one thing in a header that tells the two writers apart.
+ */
+export const STAGE5_ROUND_RULE_BUILDS: readonly string[] = ['73d5728b3a38c807155a5cf2390d3c90613f5017'];
+
+/** `round` for a record.header build id that names one of STAGE5_ROUND_RULE_BUILDS, else null (not known). */
+export function stage5BuildRule(buildId: string | null | undefined): Stage5StatRule | null {
+  const commit = /\b[0-9a-f]{40}\b/.exec(buildId ?? '');
+  return commit && STAGE5_ROUND_RULE_BUILDS.includes(commit[0]) ? 'round' : null;
+}
 
 const hex = (h: number) => `0x${(h >>> 0).toString(16).padStart(8, '0')}`;
 
@@ -352,11 +414,24 @@ export interface Stage5CreditContext {
  * pug-match, and a choke cleared at once after a long drag is one with
  * instant 0. With no tick interval the flag is the fallback, for a pin
  * that had begun.
+ *
+ * The time is a binary32 number, as in the game (ticks times the float tick
+ * interval, kept in a float): the product is rounded to binary32 before the
+ * strict compare. In double precision 75 ticks of the 100 Hz interval
+ * (0.009999999776482582, the float nearest to 0.01) are 0.7499999832361937,
+ * under the line, while the float product is 0.75 exactly, which is not an
+ * insta clear. 74 ticks are one at 100 Hz, 75 and 76 are not; 95 are one
+ * at 128 Hz, 96 and 97 are not.
  */
 export function stage5LegacyInstaClear(f: Stage5Fields<'record.skill_special_clear'>, tickInterval?: number | null): boolean {
   if (f.since_pin_ticks <= 0) return false;
-  if (typeof tickInterval === 'number' && tickInterval > 0) return f.since_pin_ticks * tickInterval < STAGE5_INSTA_CLEAR_SECONDS;
+  if (typeof tickInterval === 'number' && tickInterval > 0) return stage5TicksToSeconds(f.since_pin_ticks, tickInterval) < STAGE5_INSTA_CLEAR_SECONDS;
   return f.instant === 1;
+}
+
+/** Ticks as seconds the way the game holds them: the interval is a binary32 number and so is the product. */
+export function stage5TicksToSeconds(ticks: number, tickInterval: number): number {
+  return Math.fround(ticks * Math.fround(tickInterval));
 }
 
 /**
@@ -496,28 +571,42 @@ const TOTAL_FIELDS: readonly (readonly [keyof Stage5TotalFields & keyof Stage5Ro
 // The projection
 // ---------------------------------------------------------------------------
 
+/** A record.round_start: where a round begins, with the frame's position in the file. */
+interface RoundStartMark { tick: number; half: number; round: number; index: number }
+/** A record.match_phase_change by its position in the file. */
+interface PhaseMark { index: number; tick: number; from: number; to: number }
+/** One pounce or tongue interval as the round's count sees it. `prev`: the interval it continues (a hand over). */
+interface PinPiece { pin: Stage5PinInterval; prev: PinPiece | null }
+/** What one skill frame adds to the rows, by its position in the file. */
+interface RowFact { index: number; tick: number; credits: { who: string; field: string }[] }
+
 interface OpenRound extends Stage5Round {
   /** handle -> its latest row. */
   byHandle: Map<number, Stage5PlayerRow>;
   /** A record.round_start seen while this round still had frames: the next round begins there. */
-  nextStart: { tick: number; half: number; round: number } | null;
+  nextStart: RoundStartMark | null;
   /** Rows of the block being read (the rows right before a record.round_stats). */
   block: number;
   blockCause: number;
   hasFrames: boolean;
-  /** Pounce and tongue ticks ended in the round, per handle, as victim and as pinner. */
-  pinned: Map<number, number>;
-  pinning: Map<number, number>;
-  /** What the round's skill frames add to the rows, per person, in row field names. */
-  frameRows: Map<string, Stage5Counters>;
+  /** File position of the record.round_start the round began with; -1 for the stretch from the record's start. */
+  openIndex: number;
+  /** File position of the closing record.round_stats; null while open or quiet. */
+  closeIndex: number | null;
+  /** The pounce and tongue intervals begun in the round and those ended in it, in file order. */
+  pinStarts: PinPiece[];
+  pinEnds: PinPiece[];
+  /** The round's skill frames that a row repeats. */
+  rowFacts: RowFact[];
 }
 
-function newRound(index: number, counted: boolean, start: { tick: number; half: number; round: number } | null): OpenRound {
+function newRound(index: number, counted: boolean, start: RoundStartMark | null): OpenRound {
   return {
     index, half: start?.half ?? null, round: start?.round ?? null, startTick: start?.tick ?? null, counted,
     closed: 'open', closeTick: null, rows: [], totals: null, totalsCause: null, byPlayer: new Map(), skill: new Map(),
-    pinsBegun: 0, problems: [], byHandle: new Map(), nextStart: null, block: 0, blockCause: 0, hasFrames: false,
-    pinned: new Map(), pinning: new Map(), frameRows: new Map(),
+    pinsBegun: 0, pinsCounted: 0, liveTick: null, problems: [], byHandle: new Map(), nextStart: null, block: 0,
+    blockCause: 0, hasFrames: false, openIndex: start?.index ?? -1, closeIndex: null, pinStarts: [], pinEnds: [],
+    rowFacts: [],
   };
 }
 
@@ -528,7 +617,7 @@ const zeroRow = (): Stage5RowFields => ({} as Stage5RowFields);
  * and on the growing prefix of a live feed as well as on a closed file: what
  * is still open is reported open, never guessed closed.
  */
-export function projectStage5(rec: MapiRecord): Stage5Summary {
+export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5Summary {
   const schema = checkStage5Schema(rec.schema);
   const ids = new Identities(playerIdentities(rec));
   const problems: string[] = [];
@@ -540,8 +629,12 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
   const pins: Stage5PinInterval[] = [];
   const openPins = new Map<string, Stage5PinInterval>();
   const pinFaults: string[] = [];
-  /** The latest pin_end with reason other per kind, for hand over detection: `${kind}` -> ended interval. */
+  /** The latest pin_end with reason other, for hand over detection. */
   let lastOtherEnd: Stage5PinInterval | null = null;
+  /** The pounce and tongue intervals as the rounds count them, by their interval. */
+  const pieces = new Map<Stage5PinInterval, PinPiece>();
+  /** Every record.match_phase_change of the file, in file order: where each round went live. */
+  const phaseLog: PhaseMark[] = [];
   const usercmd = new Map<string, Stage5UsercmdSummary & { pingSum: number; lossSum: number; chokeSum: number; jitterSum: number }>();
   const skillAll = new Map<string, Stage5Counters>();
   const skillRound = new Map<string, Stage5Counters>();
@@ -580,14 +673,14 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
     // ---- the record's own lifecycle frames
     if (f.name === 'record.round_start') {
       const tick = Number(f.value.tick) || 0;
-      const start = { tick, half: typeof f.value.half === 'number' ? f.value.half : 0, round: typeof f.value.round === 'number' ? f.value.round : 0 };
+      const start: RoundStartMark = { tick, half: typeof f.value.half === 'number' ? f.value.half : 0, round: typeof f.value.round === 'number' ? f.value.round : 0, index: f.index };
       if (cur.nextStart && cur.closed === 'open') {
         // A second round start before the first one's round wrote anything: the first was an empty round.
         finish(cur, 'quiet');
         roll(true, cur.nextStart);
       }
       if (!cur.hasFrames && cur.startTick === null && cur.closed === 'open') {
-        cur.half = start.half; cur.round = start.round; cur.startTick = start.tick; cur.counted = true;
+        cur.half = start.half; cur.round = start.round; cur.startTick = start.tick; cur.counted = true; cur.openIndex = start.index;
       } else {
         // The writer closes the round before (a restart with no end, the stretch from the record's start) AFTER this
         // frame, on the same tick: its closing rows still belong to the old round.
@@ -598,6 +691,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
     if (f.name === 'record.match_phase_change') {
       phaseKnown = true;
       const to = typeof f.value.to === 'number' ? f.value.to : -1;
+      phaseLog.push({ index: f.index, tick: Number(f.value.tick) || 0, from: typeof f.value.from === 'number' ? f.value.from : -1, to });
       if (to === PHASE_LIVE) livePhase = true;
       else if (to !== PHASE_PAUSED) livePhase = false; // a pause keeps what the phase was
       continue;
@@ -640,6 +734,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
         cur.block = 0;
         if (closing) {
           cur.closeTick = tick;
+          cur.closeIndex = s5.index;
           finish(cur, s5.v.cause === STATS_CAUSE.round_end ? 'round_end' : 'record_stop');
           // What follows a close is the stretch between two rounds, unless the next round start was already read.
           const start = cur.nextStart;
@@ -664,8 +759,12 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
         };
         pins.push(p);
         openPins.set(key, p);
+        if (p.kind === PIN_KIND.pounce || p.kind === PIN_KIND.tongue) {
+          const piece: PinPiece = { pin: p, prev: continued && lastOtherEnd ? pieces.get(lastOtherEnd) ?? null : null };
+          pieces.set(p, piece);
+          if (cur.counted) { cur.pinStarts.push(piece); if (!continued) cur.pinsBegun++; }
+        }
         lastOtherEnd = null;
-        if (cur.counted && !continued && (p.kind === PIN_KIND.pounce || p.kind === PIN_KIND.tongue)) cur.pinsBegun++;
         break;
       }
       case 'record.pin_end': {
@@ -684,10 +783,8 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
         if (s5.v.length_ticks !== tick - s5.v.start_tick) pinFaults.push(`pin_end at tick ${tick} (frame ${s5.index}): length_ticks ${s5.v.length_ticks}, tick minus start_tick is ${tick - s5.v.start_tick}`);
         if (s5.v.attacker !== p.attackerHandle) pinFaults.push(`pin_end at tick ${tick} (frame ${s5.index}): attacker ${hex(s5.v.attacker)}, its pin_start names ${hex(p.attackerHandle)}`);
         lastOtherEnd = s5.v.reason === PIN_END_REASON.other ? p : null;
-        if (cur.counted && (p.kind === PIN_KIND.pounce || p.kind === PIN_KIND.tongue)) {
-          cur.pinned.set(p.victimHandle, (cur.pinned.get(p.victimHandle) ?? 0) + s5.v.length_ticks);
-          if (p.attackerHandle !== HANDLE_NONE) cur.pinning.set(p.attackerHandle, (cur.pinning.get(p.attackerHandle) ?? 0) + s5.v.length_ticks);
-        }
+        const piece = pieces.get(p);
+        if (cur.counted && piece) cur.pinEnds.push(piece);
         break;
       }
       case 'record.usercmd_window': {
@@ -710,10 +807,11 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
           if (cur.counted && live === true) bump(skillLive, c.player.key, c.key, c.n);
         }
         if (cur.counted) {
-          for (const c of stage5RowCredits(s5)) {
+          const rowCredits = stage5RowCredits(s5).flatMap((c) => {
             const player = ids.resolve(c.handle, s5.index);
-            if (player) bump(cur.frameRows, player.key, c.field, 1);
-          }
+            return player ? [{ who: player.key, field: c.field }] : [];
+          });
+          if (rowCredits.length > 0) cur.rowFacts.push({ index: s5.index, tick, credits: rowCredits });
         }
         break;
       }
@@ -735,7 +833,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
   }
 
   const rowTotals = new Map<string, Stage5Counters>();
-  const kept: Stage5Round[] = [];
+  const judged: RoundVerdict[] = [];
   for (const r of rounds) {
     // An empty stretch (two round frames with nothing between, the tail after the last close) is not a round.
     if (!r.hasFrames && r.startTick === null) continue;
@@ -752,10 +850,26 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
         for (const k of Object.keys(c)) bump(rowTotals, who, k, c[k]);
       }
     }
-    crossCheck(r);
+    judged.push(judgeRound(r, phaseLog, r.openIndex < 0 ? rec.header?.startTick ?? null : r.startTick));
+  }
+  // The record's rule: what the caller or the build id says, else what the rows say. One writer wrote the whole
+  // record, so a round that fits only the live rule settles it for every round.
+  const asked = opts.statRule === 'live' || opts.statRule === 'round' ? opts.statRule : null;
+  const built = asked ? null : stage5BuildRule(rec.header?.buildId);
+  const scope: Stage5StatScope = asked ? { rule: asked, by: 'option' }
+    : built ? { rule: built, by: 'build' }
+    : judged.some((j) => j.checked && j.liveProblems.length === 0 && j.roundProblems.length > 0) ? { rule: 'live', by: 'rows' }
+    : judged.some((j) => j.checked && j.liveProblems.length > 0 && j.roundProblems.length === 0) ? { rule: 'round', by: 'rows' }
+    : { rule: 'live', by: 'default' };
+  const kept: Stage5Round[] = [];
+  for (const j of judged) {
+    const r = j.round;
+    r.liveTick = j.live && Number.isFinite(j.live.tick) ? j.live.tick : null;
+    r.pinsCounted = scope.rule === 'live' ? j.livePins : r.pinsBegun;
+    if (j.checked) r.problems.push(...(scope.rule === 'live' ? j.liveProblems : j.roundProblems));
     // Named by the index the round has in the summary (kept.length), not by its place among the dropped stretches.
     for (const p of r.problems) problems.push(roundProblemText(kept.length, r.half, p));
-    const { byHandle: _b, nextStart: _n, block: _k, blockCause: _c, hasFrames: _h, pinned: _p, pinning: _q, frameRows: _s, ...pub } = r;
+    const { byHandle: _b, nextStart: _n, block: _k, blockCause: _c, hasFrames: _h, openIndex: _o, closeIndex: _x, pinStarts: _p, pinEnds: _q, rowFacts: _s, ...pub } = r;
     kept.push({ ...pub, index: kept.length });
   }
   // Rounds were renumbered after dropping the empty stretches: carry it to what points at them.
@@ -790,6 +904,7 @@ export function projectStage5(rec: MapiRecord): Stage5Summary {
     pinFaults,
     usercmd: usercmdOut,
     phaseKnown,
+    scope,
     skill: { all: skillAll, round: skillRound, live: skillLive },
     rowTotals,
     problems: [...problems, ...pinFaults.map((p) => `pins: ${p}`)],
@@ -854,31 +969,178 @@ function checkTotals(r: OpenRound, f: Stage5Frame<'record.round_stats'>): void {
   }
 }
 
-/** The round's closing facts against each other: the pin count, the pin ticks, and the skill counters a row repeats. */
-function crossCheck(r: OpenRound): void {
-  if (!r.counted || (r.closed !== 'round_end' && r.closed !== 'record_stop') || !r.totals) return;
-  if (r.totals.pins !== Math.min(r.pinsBegun, 0xffff)) {
-    r.problems.push(`record.round_stats pins is ${r.totals.pins}, the round has ${r.pinsBegun} pounce and tongue holds begun in it`);
+/**
+ * The moment a round's count begins. Every frame at file position `cut` or later is the live round's, and a hold
+ * that is open there counts its ticks from `tick`. NEVER_LIVE: the round did not go live, nothing of it is counted.
+ */
+interface LiveMoment { cut: number; tick: number }
+const NEVER_LIVE: LiveMoment = { cut: Infinity, tick: Infinity };
+
+/**
+ * Where a round went live, from the phase frames between its record.round_start and its close. Null: the phase
+ * is not known (no phase frame in the file) or it read live as the round opened; the whole round is then counted,
+ * as the writer counts from the first fact that finds the phase live.
+ *
+ * The first moment in the list is the frame's own: the first record.match_phase_change of the round into live, cut
+ * at its position in the file, so a frame before it on the same tick is before live and one after it is live.
+ * A frame that LEAVES live with no frame into live before it (a pause in the tick the round went live) marks the
+ * same moment. A round that opens while the phase still reads live is a restart: the frame that leaves live
+ * follows within the poll's lag and is not a mark.
+ *
+ * The other moments are the writer's second way to the same boundary. The game sets the leave flag after the
+ * phase poll of its tick, so the poll writes the frame one tick later; a counted fact in between (a hit, a pin, a
+ * skill event) finds the round live first and the live tick is that fact's (RoundCounts, stage5_round_rules.h).
+ * The reader cannot see such a fact when it wrote no frame, so each position of the last two ticks before the
+ * frame is a candidate, on the frame's tick or the one before. A round fits when one moment fits all of it.
+ */
+function liveMoments(r: OpenRound, phases: readonly PhaseMark[], openTick: number | null): LiveMoment[] | null {
+  if (phases.length === 0) return null;
+  const end = r.closeIndex ?? Infinity;
+  let at = 0;
+  while (at < phases.length && phases[at].index < r.openIndex) at++;
+  const inRound = phases.slice(at).filter((p) => p.index < end);
+  let from = 0;
+  const atOpen = at > 0 ? phases[at - 1].to : phases[at].from;
+  if (atOpen === PHASE_LIVE) {
+    const first = inRound[0];
+    const restart = first !== undefined && first.from === PHASE_LIVE && first.to !== PHASE_LIVE && first.to !== PHASE_PAUSED &&
+      openTick !== null && first.tick <= openTick + PHASE_POLL_LAG_TICKS;
+    if (!restart) return null;
+    from = 1;
+  }
+  const mark = inRound.slice(from).find((p) => p.to === PHASE_LIVE || p.from === PHASE_LIVE);
+  if (!mark) return [NEVER_LIVE];
+  const out: LiveMoment[] = [{ cut: mark.index, tick: mark.tick }];
+  const facts: { index: number; tick: number }[] = [];
+  for (const p of r.pinStarts) facts.push({ index: p.pin.startIndex, tick: p.pin.startTick });
+  for (const p of r.pinEnds) if (p.pin.endIndex !== null && p.pin.endTick !== null) facts.push({ index: p.pin.endIndex, tick: p.pin.endTick });
+  for (const f of r.rowFacts) facts.push({ index: f.index, tick: f.tick });
+  const near = facts.filter((f) => f.index < mark.index && f.tick >= mark.tick - 1).sort((a, b) => a.index - b.index).slice(-LIVE_WINDOW_MAX);
+  for (let k = near.length; k >= 0; k--) {
+    // The moment right before near[k] (k = near.length: at the phase frame): after every fact before it, on a tick
+    // no later than the fact it comes before.
+    const cut = k < near.length ? near[k].index : mark.index;
+    const notAfter = k < near.length ? near[k].tick : mark.tick;
+    const notBefore = k > 0 ? near[k - 1].tick : mark.tick - 1;
+    for (const tick of [mark.tick, mark.tick - 1]) {
+      if (tick < 0 || tick < notBefore || tick > notAfter || (cut === mark.index && tick === mark.tick)) continue;
+      out.push({ cut, tick });
+    }
+  }
+  return out;
+}
+
+/** What the rows of a closed round must say, from its frames. */
+interface RoundExpect {
+  pins: number;
+  /** Pounce and tongue ticks per handle, as victim and as pinner. */
+  pinned: Map<number, number>;
+  pinning: Map<number, number>;
+  /** What the round's skill frames add to the rows, per person, in row field names. */
+  frameRows: Map<string, Stage5Counters>;
+}
+
+/**
+ * The round's expected numbers under one rule. `live` null is the whole round rule: every hold begun in the round
+ * is a pin with all its ticks and every skill frame counts. With a live moment it is the writer's promise 5: a
+ * hold counts when it is open at the moment or begins after it, a hand over's second interval counts with its
+ * first (one hold, one pin), a counted interval gives max(start, live tick) to its end to both ends' rows, and a
+ * skill frame counts from the moment on.
+ */
+function roundExpect(r: OpenRound, live: LiveMoment | null): RoundExpect {
+  // open at the moment: its pin_end is at the cut or after it (a frame at the cut is the live round's first)
+  const counted = (p: PinPiece): boolean => live === null || (p.prev !== null && counted(p.prev)) ||
+    p.pin.startIndex >= live.cut || (p.pin.endIndex ?? Number.MAX_SAFE_INTEGER) >= live.cut;
+  const e: RoundExpect = { pins: 0, pinned: new Map(), pinning: new Map(), frameRows: new Map() };
+  for (const p of r.pinStarts) if (counted(p) && !(p.prev !== null && counted(p.prev))) e.pins++;
+  for (const p of r.pinEnds) {
+    const length = p.pin.lengthTicks ?? 0;
+    if (!counted(p)) continue;
+    const ticks = live === null ? length : Math.max(0, p.pin.startTick + length - Math.max(p.pin.startTick, live.tick));
+    e.pinned.set(p.pin.victimHandle, (e.pinned.get(p.pin.victimHandle) ?? 0) + ticks);
+    if (p.pin.attackerHandle !== HANDLE_NONE) e.pinning.set(p.pin.attackerHandle, (e.pinning.get(p.pin.attackerHandle) ?? 0) + ticks);
+  }
+  for (const f of r.rowFacts) {
+    if (live !== null && f.index < live.cut) continue;
+    for (const c of f.credits) bump(e.frameRows, c.who, c.field, 1);
+  }
+  return e;
+}
+
+/** A closed round's rows against its frames: the pin count, the pin ticks, and the skill counters a row repeats. */
+function roundProblems(r: OpenRound, e: RoundExpect, live: LiveMoment | null): string[] {
+  const out: string[] = [];
+  const totals = r.totals!;
+  const never = live !== null && !Number.isFinite(live.tick);
+  const since = live === null ? '' : never ? ' (the round never went live)' : ` (live from tick ${live.tick})`;
+  if (totals.pins !== Math.min(e.pins, 0xffff)) {
+    out.push(live === null
+      ? `record.round_stats pins is ${totals.pins}, the round has ${r.pinsBegun} pounce and tongue holds begun in it`
+      : `record.round_stats pins is ${totals.pins}, the live round counts ${e.pins} of the ${r.pinsBegun} pounce and tongue holds begun in the round${since}`);
   }
   for (const row of r.byHandle.values()) {
     // A row written as player_left closed before the round did: holds that ended later are not in it.
     if (row.departed) continue;
-    const pinned = r.pinned.get(row.handle) ?? 0;
-    const pinning = r.pinning.get(row.handle) ?? 0;
-    if (row.fields.pinned_ticks !== pinned) r.problems.push(`${hex(row.handle)} pinned_ticks is ${row.fields.pinned_ticks}, the pounce and tongue intervals on that player ended in the round sum to ${pinned}`);
-    if (row.fields.pin_ticks !== pinning) r.problems.push(`${hex(row.handle)} pin_ticks is ${row.fields.pin_ticks}, the intervals that player held that ended in the round sum to ${pinning}`);
-  }
-  for (const [who, e] of r.byPlayer) {
-    const fromFrames = r.frameRows.get(who) ?? {};
-    for (const k of STAGE5_ROW_SKILL_FIELDS) {
-      const a = e.fields[k] ?? 0, b = fromFrames[k] ?? 0;
-      if (a !== b) r.problems.push(`${who} ${k}: the row says ${a}, the round's skill frames ${b}`);
+    const pinned = e.pinned.get(row.handle) ?? 0;
+    const pinning = e.pinning.get(row.handle) ?? 0;
+    if (row.fields.pinned_ticks !== pinned) {
+      out.push(live === null
+        ? `${hex(row.handle)} pinned_ticks is ${row.fields.pinned_ticks}, the pounce and tongue intervals on that player ended in the round sum to ${pinned}`
+        : `${hex(row.handle)} pinned_ticks is ${row.fields.pinned_ticks}, the live part of the pounce and tongue intervals on that player ended in the round sums to ${pinned}${since}`);
+    }
+    if (row.fields.pin_ticks !== pinning) {
+      out.push(live === null
+        ? `${hex(row.handle)} pin_ticks is ${row.fields.pin_ticks}, the intervals that player held that ended in the round sum to ${pinning}`
+        : `${hex(row.handle)} pin_ticks is ${row.fields.pin_ticks}, the live part of the intervals that player held that ended in the round sums to ${pinning}${since}`);
     }
   }
-  for (const [who, c] of r.frameRows) {
-    if (r.byPlayer.has(who)) continue;
-    for (const k of STAGE5_ROW_SKILL_FIELDS) if ((c[k] ?? 0) !== 0) r.problems.push(`${who} ${k}: the round's skill frames say ${c[k]}, the round has no row for that player`);
+  const frames = live === null ? "the round's skill frames" : `the round's skill frames${since}`;
+  for (const [who, p] of r.byPlayer) {
+    const fromFrames = e.frameRows.get(who) ?? {};
+    for (const k of STAGE5_ROW_SKILL_FIELDS) {
+      const a = p.fields[k] ?? 0, b = fromFrames[k] ?? 0;
+      if (a !== b) out.push(`${who} ${k}: the row says ${a}, ${frames} ${b}`);
+    }
   }
+  for (const [who, c] of e.frameRows) {
+    if (r.byPlayer.has(who)) continue;
+    for (const k of STAGE5_ROW_SKILL_FIELDS) if ((c[k] ?? 0) !== 0) out.push(`${who} ${k}: ${frames} say ${c[k]}, the round has no row for that player`);
+  }
+  return out;
+}
+
+/** One round under both rules. The record's rule picks which of the two lists is the round's (projectStage5). */
+interface RoundVerdict {
+  round: OpenRound;
+  /** The round is counted, closed by its totals, and so held against its frames. */
+  checked: boolean;
+  /** The live moment the rows fit, else the phase frame's own; null when the phase is not known. */
+  live: LiveMoment | null;
+  livePins: number;
+  /** The round's problems under the live rule (empty when one live moment fits) and under the whole round rule. */
+  liveProblems: string[];
+  roundProblems: string[];
+}
+
+function judgeRound(r: OpenRound, phases: readonly PhaseMark[], openTick: number | null): RoundVerdict {
+  const moments = r.counted ? liveMoments(r, phases, openTick) : null;
+  const checked = r.counted && (r.closed === 'round_end' || r.closed === 'record_stop') && r.totals !== null;
+  const whole = roundExpect(r, null);
+  if (moments === null) {
+    // The phase is not known for this round: the live rule has no boundary to hold it to and reads as the whole round.
+    const same = checked ? roundProblems(r, whole, null) : [];
+    return { round: r, checked, live: null, livePins: whole.pins, liveProblems: same, roundProblems: same };
+  }
+  const nominal = roundExpect(r, moments[0]);
+  if (!checked) return { round: r, checked, live: moments[0], livePins: nominal.pins, liveProblems: [], roundProblems: [] };
+  const wholeProblems = roundProblems(r, whole, null);
+  const nominalProblems = roundProblems(r, nominal, moments[0]);
+  if (nominalProblems.length === 0) return { round: r, checked, live: moments[0], livePins: nominal.pins, liveProblems: [], roundProblems: wholeProblems };
+  for (const m of moments.slice(1)) {
+    const e = roundExpect(r, m);
+    if (roundProblems(r, e, m).length === 0) return { round: r, checked, live: m, livePins: e.pins, liveProblems: [], roundProblems: wholeProblems };
+  }
+  return { round: r, checked, live: moments[0], livePins: nominal.pins, liveProblems: nominalProblems, roundProblems: wholeProblems };
 }
 
 function usercmdAdd(m: Map<string, Stage5UsercmdSummary & { pingSum: number; lossSum: number; chokeSum: number; jitterSum: number }>, player: Stage5Player, f: Stage5Frame<'record.usercmd_window'>): void {
@@ -932,8 +1194,9 @@ export interface Stage5ReportSection {
   rounds: {
     index: number; half: number | null; startTick: number | null; closeTick: number | null; counted: boolean;
     closed: Stage5RoundClose; totalsCause: string | null; rows: number; departedRows: number; pinsBegun: number;
-    totals: Stage5TotalFields | null;
+    pinsCounted: number; liveTick: number | null; totals: Stage5TotalFields | null;
   }[];
+  scope: Stage5StatScope;
   skill: Record<'all' | 'round' | 'live', Record<string, Stage5Counters>>;
   rowTotals: Record<string, Stage5Counters>;
   pins: { intervals: number; open: number; byKind: Record<string, { count: number; ticks: number }>; faults: string[] };
@@ -960,8 +1223,9 @@ export function stage5ReportSection(p: Stage5Summary): Stage5ReportSection {
     rounds: p.rounds.map((r) => ({
       index: r.index, half: r.half, startTick: r.startTick, closeTick: r.closeTick, counted: r.counted, closed: r.closed,
       totalsCause: r.totalsCause, rows: r.rows.length, departedRows: r.rows.filter((x) => x.departed).length, pinsBegun: r.pinsBegun,
-      totals: r.totals ? { ...r.totals } : null,
+      pinsCounted: r.pinsCounted, liveTick: r.liveTick, totals: r.totals ? { ...r.totals } : null,
     })),
+    scope: { ...p.scope },
     skill: { all: obj(p.skill.all), round: obj(p.skill.round), live: obj(p.skill.live) },
     rowTotals: obj(p.rowTotals),
     pins: { intervals: p.pins.length, open, byKind, faults: [...p.pinFaults] },

@@ -89,12 +89,14 @@ export interface HeaderOpts {
   /** API 0.8 header fields; default 1 and 1 with a match id, else 0 and 0, as the server writes them. */
   attempt?: number;
   mapOrdinal?: number;
+  /** Seconds a server tick lasts, written as a binary32 number as the server does; default 1/30. */
+  tickInterval?: number;
 }
 
 export function headerPayload(o: HeaderOpts = {}, api: '0.7' | '0.8' = '0.8'): Buffer {
   const w = new RecBytes()
     .u32(1).str(api).u32(0).str('ab'.repeat(32)).str(o.buildId ?? 'l4dsrc server.so standalone')
-    .str(o.map ?? 'l4d_vs_hospital01_apartment').str(o.matchId ?? '').u8(0).f32(1 / 30).u32(30);
+    .str(o.map ?? 'l4d_vs_hospital01_apartment').str(o.matchId ?? '').u8(0).f32(o.tickInterval ?? 1 / 30).u32(30);
   const mods = o.mods ?? [];
   w.u16(mods.length);
   for (const m of mods) w.u32(m.mod).str(m.name).str(m.version).u8(m.host).str(m.sha256 ?? '').u16(0).u16(0).u16(0);

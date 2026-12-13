@@ -11,8 +11,9 @@ import { compareRecordWithPug } from '../src/mapiShadowCompare.js';
 import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes } from '../src/mapiShadowIngest.js';
 import { SqliteShadowStore } from '../src/mapiShadowStore.js';
 import {
-  STAGE5_INSTA_CLEAR_SECONDS, projectStage5, stage5LegacyInstaClear, stage5LegacyPounceDamage, stage5LegacyTongueClear, stage5ReportSection,
-  stage5RoundSlice, stage5RowCounters, stage5SkillCredits, type Stage5Summary,
+  STAGE5_INSTA_CLEAR_SECONDS, STAGE5_ROUND_RULE_BUILDS, projectStage5, stage5BuildRule, stage5LegacyInstaClear, stage5LegacyPounceDamage,
+  stage5LegacyTongueClear, stage5ReportSection, stage5RoundSlice, stage5RowCounters, stage5SkillCredits, stage5TicksToSeconds,
+  type Stage5Options, type Stage5Summary,
 } from '../src/mapiStage5Shadow.js';
 import { playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
 import { STAGE5_TEST_SCHEMA, buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
@@ -725,9 +726,11 @@ describe('the shadow ingest keeps the projection with the upload', () => {
     expect(s).toMatchObject({ whole: true, cutoff: null, frames: 26, phaseKnown: true, problems: [] });
     expect(s.frameCounts['record.player_round_stats']).toBe(8);
     expect(s.rounds).toEqual([
-      { index: 0, half: 0, startTick: 1000, closeTick: 3000, counted: true, closed: 'round_end', totalsCause: 'round_end', rows: 4, departedRows: 0, pinsBegun: 1, totals: expect.objectContaining({ common_kills: 34, players: 4 }) },
-      { index: 1, half: null, startTick: null, closeTick: null, counted: false, closed: 'quiet', totalsCause: null, rows: 0, departedRows: 0, pinsBegun: 0, totals: null },
+      { index: 0, half: 0, startTick: 1000, closeTick: 3000, counted: true, closed: 'round_end', totalsCause: 'round_end', rows: 4, departedRows: 0, pinsBegun: 1, pinsCounted: 1, liveTick: 1200, totals: expect.objectContaining({ common_kills: 34, players: 4 }) },
+      { index: 1, half: null, startTick: null, closeTick: null, counted: false, closed: 'quiet', totalsCause: null, rows: 0, departedRows: 0, pinsBegun: 0, pinsCounted: 0, liveTick: null, totals: null },
     ]);
+    // the story's rows count the skeet of the ready-up: a capture of the writer before the live boundary, told by its rows
+    expect(s.scope).toEqual({ rule: 'round', by: 'rows' });
     expect(s.players[SID.alice]).toEqual({ name: 'Alice', bot: false });
     expect(s.skill.live[SID.alice]).toMatchObject({ skeets: 1, deadstops: 1 });
     expect(s.skill.round[SID.alice].skeets).toBe(2);
@@ -835,6 +838,48 @@ describe('canary hotfix: the legacy rules of pounce_damage_high, insta_clears an
     expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 66, instant: 1 }))).toBe(true);
     expect(stage5LegacyInstaClear(clear({ since_pin_ticks: 66, instant: 0 }), null)).toBe(false);
     expect(stage5LegacyInstaClear(clear({ pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, instant: 1 }))).toBe(false);
+  });
+
+  it('the 0.75 s line is strict in binary32, as the game holds the time: 74, 75, 76 ticks at 100 Hz and 95, 96, 97 at 128 Hz', () => {
+    // the record's tick_interval is a float: the header of a 100 Hz server holds the float nearest to 0.01
+    const hz100 = Math.fround(0.01), hz128 = Math.fround(1 / 128);
+    expect(hz100).toBe(0.009999999776482582);
+    // 75 ticks are 0.75 s. The double product is under the line, the float product is on it
+    expect(75 * hz100).toBe(0.7499999832361937);
+    expect(75 * hz100 < STAGE5_INSTA_CLEAR_SECONDS).toBe(true);
+    expect(stage5TicksToSeconds(75, hz100)).toBe(0.75);
+    const at = (ticks: number, interval: number) => stage5LegacyInstaClear(clear({ since_pin_ticks: ticks }), interval);
+    expect([74, 75, 76].map((n) => at(n, hz100))).toEqual([true, false, false]);
+    expect([95, 96, 97].map((n) => at(n, hz128))).toEqual([true, false, false]);
+    expect(stage5TicksToSeconds(96, hz128)).toBe(0.75);
+    // an interval handed over as a double is the float the game holds
+    expect([74, 75, 76].map((n) => at(n, 0.01))).toEqual([true, false, false]);
+    expect([95, 96, 97].map((n) => at(n, 1 / 128))).toEqual([true, false, false]);
+    // 66.67 Hz (0.015): 49 ticks are 0.735 s, 50 are 0.75 s
+    expect([49, 50, 51].map((n) => at(n, Math.fround(0.015)))).toEqual([true, false, false]);
+    // the credit of the frame follows
+    const credit = (ticks: number) => stage5SkillCredits(frameOf('record.skill_special_clear', clear({ since_pin_ticks: ticks })), { tickInterval: hz100 }).map((c) => c.key);
+    expect([credit(74), credit(75), credit(76)]).toEqual([['clears', 'insta_clears'], ['clears'], ['clears']]);
+  });
+
+  it('the projection reads the 0.75 s line with the header tick interval of a 100 Hz and of a 128 Hz record', () => {
+    const cleared = (tickInterval: number, ticks: number[]) => {
+      const frames = ticks.flatMap((n, i) => {
+        const t = 2000 + i * 500;
+        return [
+          pinStart(t, PIN_KIND.pounce, CAROL, BOB),
+          pinEnd(t + n, PIN_KIND.pounce, CAROL, BOB, t, PIN_END_REASON.cleared_by_shove, ALICE),
+          s5('record.skill_special_clear', t + n, { clearer: ALICE, pinner: CAROL, victim: BOB, pinner_class: CLASS_KIND.hunter, since_pin_ticks: n, since_grab_ticks: -1, shove: 1, instant: 1 }),
+        ];
+      });
+      const q = projectStage5(readMapiRecord(buildStage5Record({ header: { matchId: '5150', tickInterval }, frames: [...ROSTER, roundStart(1000, 0), ...frames], end: false })));
+      expect(q.tickInterval).toBe(Math.fround(tickInterval));
+      return q.skill.all.get(SID.alice);
+    };
+    expect(cleared(0.01, [74, 75, 76])).toEqual({ clears: 3, insta_clears: 1 });
+    expect(cleared(0.01, [75])).toEqual({ clears: 1 });
+    expect(cleared(1 / 128, [95, 96, 97])).toEqual({ clears: 3, insta_clears: 1 });
+    expect(cleared(1 / 128, [96])).toEqual({ clears: 1 });
   });
 
   it('tongue_clears: the kill of the smoker before the choke, told by the pin_end before the clear', () => {
@@ -969,5 +1014,355 @@ describe('canary hotfix: stage5RoundSlice, a record cut to some of its rounds', 
     // the cut does not touch the summary it was made from
     expect(both.rounds).toHaveLength(3);
     expect(stage5ReportSection(both).rounds).toHaveLength(3);
+  });
+});
+
+/**
+ * The hotfixed writer's live boundary (soak-2026-12-13 hotfix review, finding 4; stage5_round_rules.h promises 4
+ * and 5). The frames keep a hold whole. The round's rows count from the moment it went live: a hold open then is
+ * one pin and gives max(start, live tick) to its end; a hold over before it gives nothing. The writer of the
+ * first canary (matches 1479 and 1480) counted a round from its start, and its captures must still read clean.
+ */
+describe('the live boundary: a round counts from the moment it went live', () => {
+  const tongue = (start: number, end: number, o: { victim?: number; attacker?: number; reason?: number } = {}) => [
+    pinStart(start, PIN_KIND.tongue, o.attacker ?? DAVE, o.victim ?? BOB, CLASS_KIND.smoker),
+    pinEnd(end, PIN_KIND.tongue, o.attacker ?? DAVE, o.victim ?? BOB, start, o.reason ?? PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+  ];
+  const LIVE = phase(1200, 4, 2);
+  /** The round's close: Bob's row as the victim, Dave's as the pinner, and the round's pin count. */
+  const close = (ticks: number, pins: number) => [
+    row(3000, BOB, STATS_CAUSE.round_end, { common_kills: 3, pinned_ticks: ticks }),
+    row(3000, DAVE, STATS_CAUSE.round_end, { damage_as_infected: 7, pin_ticks: ticks }),
+    totals(3000, STATS_CAUSE.round_end, 2, { common_kills: 3, damage_as_infected: 7, pins }),
+    roundEnd(3000),
+  ];
+  /** A round that opens at tick 1000 in ready-up; the frames say when it goes live. */
+  const run = (frames: Buffer[], opts?: Stage5Options, buildId?: string) =>
+    projectStage5(readMapiRecord(buildStage5Record({ header: { matchId: '5150', buildId }, frames: [...ROSTER, roundStart(1000, 0), phase(1001, 2), ...frames] })), opts);
+  const CANARY_BUILD = `l4dsrc server.so standalone ${STAGE5_ROUND_RULE_BUILDS[0]}`;
+
+  it('a hold wholly before live: both frames, no pin, no ticks', () => {
+    const p = run([...tongue(1100, 1150), LIVE, ...close(0, 0)]);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 0 });
+    // the raw timeline is the hold as it was
+    expect(p.pinFaults).toEqual([]);
+    expect(p.pins.map((x) => [x.kindName, x.startTick, x.endTick, x.lengthTicks, x.round])).toEqual([['tongue', 1100, 1150, 50, 0]]);
+    expect(stage5ReportSection(p).pins.byKind).toEqual({ tongue: { count: 1, ticks: 50 } });
+  });
+
+  it('a hold that straddles go-live, 1100 to 1220 with live at 1200: one pin, 20 ticks for both ends', () => {
+    const p = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1)]);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    expect(p.pins.map((x) => [x.startTick, x.endTick, x.lengthTicks])).toEqual([[1100, 1220, 120]]);
+    // one tick off is named, with the boundary it was held to
+    const off = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(19, 1)], { statRule: 'live' });
+    expect(off.problems).toEqual([
+      'round 0 (half 1): 0x00100002 pinned_ticks is 19, the live part of the pounce and tongue intervals on that player ended in the round sums to 20 (live from tick 1200)',
+      'round 0 (half 1): 0x00100004 pin_ticks is 19, the live part of the intervals that player held that ended in the round sums to 20 (live from tick 1200)',
+    ]);
+  });
+
+  it('a hold wholly live counts as before, and fits both writers', () => {
+    const p = run([LIVE, ...tongue(1210, 1230), ...close(20, 1)]);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'default' });
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    expect(run([LIVE, ...tongue(1210, 1230), ...close(20, 1)], { statRule: 'round' }).problems).toEqual([]);
+  });
+
+  it('several holds: before, across and after live, on two victims', () => {
+    const p = run([
+      ...tongue(1050, 1090),                                   // over before live
+      pinStart(1150, PIN_KIND.pounce, CAROL, ALICE),           // open at live
+      pinStart(1190, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      LIVE,
+      pinEnd(1260, PIN_KIND.pounce, CAROL, ALICE, 1150, PIN_END_REASON.cleared_by_shove, BOB),
+      pinEnd(1300, PIN_KIND.tongue, DAVE, BOB, 1190, PIN_END_REASON.cleared_by_kill, ALICE, { attacker_class: CLASS_KIND.smoker }),
+      ...tongue(1500, 1530),                                   // wholly live
+      row(3000, ALICE, STATS_CAUSE.round_end, { pinned_ticks: 60 }),
+      row(3000, BOB, STATS_CAUSE.round_end, { pinned_ticks: 130 }),
+      row(3000, CAROL, STATS_CAUSE.round_end, { pin_ticks: 60 }),
+      row(3000, DAVE, STATS_CAUSE.round_end, { pin_ticks: 130 }),
+      totals(3000, STATS_CAUSE.round_end, 4, { pins: 3 }),
+      roundEnd(3000),
+    ]);
+    expect(p.problems).toEqual([]);
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 4, pinsCounted: 3 });
+  });
+
+  it('the same tick: a frame before the phase frame is before live, one after it is live', () => {
+    // the hold ends on the live tick, before the phase frame: it was over when the round went live
+    expect(run([...tongue(1100, 1200), LIVE, ...close(0, 0)], { statRule: 'live' }).problems).toEqual([]);
+    // it ends on the live tick, after the phase frame: open at the live moment, one pin with 0 ticks
+    const after = run([...tongue(1100, 1200).slice(0, 1), LIVE, ...tongue(1100, 1200).slice(1), ...close(0, 1)], { statRule: 'live' });
+    expect(after.problems).toEqual([]);
+    expect(after.rounds[0]).toMatchObject({ liveTick: 1200, pinsCounted: 1 });
+    expect(run([...tongue(1100, 1200).slice(0, 1), LIVE, ...tongue(1100, 1200).slice(1), ...close(0, 0)], { statRule: 'live' }).problems).toEqual([
+      'round 0 (half 1): record.round_stats pins is 0, the live round counts 1 of the 1 pounce and tongue holds begun in the round (live from tick 1200)',
+    ]);
+    // it begins on the live tick, before the phase frame, and is open at the live moment: all of it is live
+    expect(run([...tongue(1200, 1240).slice(0, 1), LIVE, ...tongue(1200, 1240).slice(1), ...close(40, 1)], { statRule: 'live' }).problems).toEqual([]);
+    // begun and over on the live tick, before the phase frame: no pin
+    expect(run([...tongue(1200, 1200), LIVE, ...close(0, 0)], { statRule: 'live' }).problems).toEqual([]);
+  });
+
+  it('the first counted fact can find the round live before the poll writes its frame: the frame tick or the one before', () => {
+    const across = (ticks: number) => run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(ticks, 1)], { statRule: 'live' });
+    // found live on tick 1199 by a fact that wrote no frame (a hit): 21 ticks
+    expect(across(21).problems).toEqual([]);
+    expect(across(21).rounds[0].liveTick).toBe(1199);
+    expect(across(20).rounds[0].liveTick).toBe(1200);
+    // two ticks before the frame is no boundary of the writer's
+    expect(across(22).problems).toHaveLength(2);
+    expect(across(22).rounds[0].liveTick).toBe(1200);
+    // a hold that ended on the frame's tick, before the frame: over before live (the poll), or open when a fact
+    // found the round live on that tick (one pin, 0 ticks) or on the tick before (one pin, 1 tick)
+    const ended = (ticks: number, pins: number) => run([...tongue(1100, 1200), LIVE, ...close(ticks, pins)], { statRule: 'live' }).problems;
+    expect([ended(0, 0), ended(0, 1), ended(1, 1)]).toEqual([[], [], []]);
+    expect(ended(1, 0)).toHaveLength(2); // ticks with no pin
+    expect(ended(100, 1)).toHaveLength(3); // the whole hold: against the frame's own moment a pin and both ends' ticks too many
+    // both ends of one moment: a pin with the ticks of another moment is refused
+    const two = (bobTicks: number, aliceTicks: number) => run([
+      pinStart(1100, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker), pinStart(1150, PIN_KIND.pounce, CAROL, ALICE), LIVE,
+      pinEnd(1220, PIN_KIND.tongue, DAVE, BOB, 1100, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+      pinEnd(1230, PIN_KIND.pounce, CAROL, ALICE, 1150, PIN_END_REASON.other),
+      row(3000, ALICE, STATS_CAUSE.round_end, { pinned_ticks: aliceTicks }), row(3000, BOB, STATS_CAUSE.round_end, { pinned_ticks: bobTicks }),
+      row(3000, CAROL, STATS_CAUSE.round_end, { pin_ticks: aliceTicks }), row(3000, DAVE, STATS_CAUSE.round_end, { pin_ticks: bobTicks }),
+      totals(3000, STATS_CAUSE.round_end, 4, { pins: 2 }), roundEnd(3000),
+    ], { statRule: 'live' }).problems;
+    expect([two(20, 30), two(21, 31)]).toEqual([[], []]);
+    expect(two(20, 31)).toHaveLength(2);
+    expect(two(21, 30)).toHaveLength(2);
+  });
+
+  it('a skill frame before live is written and counts in no row', () => {
+    const clear = s5('record.skill_special_clear', 1150, { clearer: ALICE, pinner: DAVE, victim: BOB, pinner_class: CLASS_KIND.smoker, since_pin_ticks: -1, since_grab_ticks: 50, shove: 1, instant: 1 });
+    const shove = (tick: number) => s5('record.skill_deadstop', tick, { survivor: ALICE, hunter: CAROL });
+    const rows = (clears: number, deadstops: number, ticks: number, pins: number) => [
+      row(3000, ALICE, STATS_CAUSE.round_end, { clears, deadstops }),
+      row(3000, BOB, STATS_CAUSE.round_end, { pinned_ticks: ticks }),
+      row(3000, CAROL, STATS_CAUSE.round_end, { deadstopped: deadstops }),
+      row(3000, DAVE, STATS_CAUSE.round_end, { pin_ticks: ticks }),
+      totals(3000, STATS_CAUSE.round_end, 4, { pins }), roundEnd(3000),
+    ];
+    // the hotfixed writer: the clear of the ready-up is in the file and in no row; the deadstop after live is in both
+    const p = run([...tongue(1100, 1150, { reason: PIN_END_REASON.cleared_by_shove }), clear, shove(1180), LIVE, shove(1300), ...rows(0, 1, 0, 0)]);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'rows' });
+    // the frames are all there for the skill scopes: two deadstops in the round, one of them live
+    expect(p.skill.round.get(SID.alice)).toMatchObject({ clears: 1, deadstops: 2 });
+    expect(p.skill.live.get(SID.alice)).toEqual({ deadstops: 1 });
+    // the writer before the hotfix counted them all
+    const old = run([...tongue(1100, 1150, { reason: PIN_END_REASON.cleared_by_shove }), clear, shove(1180), LIVE, shove(1300), ...rows(1, 2, 50, 1)]);
+    expect(old.problems).toEqual([]);
+    expect(old.scope).toEqual({ rule: 'round', by: 'rows' });
+    // half of each is neither writer's
+    const mixed = run([...tongue(1100, 1150, { reason: PIN_END_REASON.cleared_by_shove }), clear, shove(1180), LIVE, shove(1300), ...rows(1, 1, 0, 0)]);
+    expect(mixed.scope).toEqual({ rule: 'live', by: 'default' });
+    expect(mixed.problems).toEqual([`round 0 (half 1): ${SID.alice} clears: the row says 1, the round's skill frames (live from tick 1200) 0`]);
+  });
+
+  it('a pause does not move the boundary: after live, in the ready-up, and on the tick the round went live', () => {
+    // paused and resumed in the live round: the second frame into live is no new boundary
+    const later = run([...tongue(1100, 1400).slice(0, 1), LIVE, phase(1300, 5, 4), phase(1301, 4, 5), ...tongue(1100, 1400).slice(1), ...tongue(1500, 1520), ...close(220, 2)]);
+    expect(later.problems).toEqual([]);
+    expect(later.rounds[0]).toMatchObject({ liveTick: 1200, pinsCounted: 2 });
+    // paused in the ready-up: the frame out of the pause goes back to ready-up, live is the first frame into live
+    const early = run([...tongue(1100, 1220).slice(0, 1), phase(1150, 5, 2), phase(1151, 2, 5), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1)]);
+    expect(early.problems).toEqual([]);
+    expect(early.rounds[0].liveTick).toBe(1200);
+    // paused in the tick the round went live, before the poll wrote live: the pause's frame leaves live and marks it
+    const race = (ticks: number) => run([...tongue(1100, 1220).slice(0, 1), phase(1200, 5, 4), phase(1201, 4, 5), ...tongue(1100, 1220).slice(1), ...close(ticks, 1)], { statRule: 'live' });
+    expect(race(20).problems).toEqual([]);
+    expect(race(20).rounds[0].liveTick).toBe(1200);
+    expect(race(21).problems).toEqual([]);
+    expect(race(19).problems).toHaveLength(2);
+    expect(race(120).problems).toHaveLength(2);
+  });
+
+  it('a hand over before live: the hold is one pin of the live round, for whoever holds the body then', () => {
+    // a bot takes Bob's place on tick 1150; the round goes live on 1200; the hold ends on 1220
+    const p = run([
+      pinStart(1100, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      pinEnd(1150, PIN_KIND.tongue, DAVE, BOB, 1100, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+      pinStart(1150, PIN_KIND.tongue, DAVE, BOT, CLASS_KIND.smoker),
+      LIVE,
+      pinEnd(1220, PIN_KIND.tongue, DAVE, BOT, 1150, PIN_END_REASON.cleared_by_kill, ALICE, { attacker_class: CLASS_KIND.smoker }),
+      row(3000, BOB, STATS_CAUSE.round_end, { common_kills: 2 }),
+      row(3000, DAVE, STATS_CAUSE.round_end, { pin_ticks: 20 }),
+      row(3000, BOT, STATS_CAUSE.round_end, { pinned_ticks: 20 }),
+      totals(3000, STATS_CAUSE.round_end, 3, { common_kills: 2, pins: 1 }),
+      roundEnd(3000),
+    ]);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    expect(p.pins.map((x) => [x.victim?.name, x.startTick, x.endTick, x.lengthTicks, x.continued])).toEqual([['Bob', 1100, 1150, 50, false], ['Hunter', 1150, 1220, 70, true]]);
+  });
+
+  it('a hand over after live: each body gets its own live part, the pinner all of it, one pin', () => {
+    const frames = (bob: number, bot: number, dave: number, pins: number) => [
+      pinStart(1100, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      LIVE,
+      pinEnd(1210, PIN_KIND.tongue, DAVE, BOB, 1100, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+      pinStart(1210, PIN_KIND.tongue, DAVE, BOT, CLASS_KIND.smoker),
+      pinEnd(1220, PIN_KIND.tongue, DAVE, BOT, 1210, PIN_END_REASON.cleared_by_kill, ALICE, { attacker_class: CLASS_KIND.smoker }),
+      row(3000, BOB, STATS_CAUSE.round_end, { pinned_ticks: bob }),
+      row(3000, DAVE, STATS_CAUSE.round_end, { pin_ticks: dave }),
+      row(3000, BOT, STATS_CAUSE.round_end, { pinned_ticks: bot }),
+      totals(3000, STATS_CAUSE.round_end, 3, { pins }),
+      roundEnd(3000),
+    ];
+    const p = run(frames(10, 10, 20, 1));
+    expect(p.problems).toEqual([]);
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    // the second interval is not a second pin
+    expect(run(frames(10, 10, 20, 2), { statRule: 'live' }).problems).toEqual([
+      'round 0 (half 1): record.round_stats pins is 2, the live round counts 1 of the 1 pounce and tongue holds begun in the round (live from tick 1200)',
+    ]);
+  });
+
+  it('the pinner hands his body over before live: the new pinner has the live part', () => {
+    // Carol takes the smoker over from Dave on tick 1150
+    const p = run([
+      pinStart(1100, PIN_KIND.tongue, DAVE, BOB, CLASS_KIND.smoker),
+      pinEnd(1150, PIN_KIND.tongue, DAVE, BOB, 1100, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+      pinStart(1150, PIN_KIND.tongue, CAROL, BOB, CLASS_KIND.smoker),
+      LIVE,
+      pinEnd(1220, PIN_KIND.tongue, CAROL, BOB, 1150, PIN_END_REASON.other, HANDLE_NONE, { attacker_class: CLASS_KIND.smoker }),
+      row(3000, BOB, STATS_CAUSE.round_end, { pinned_ticks: 20 }),
+      row(3000, CAROL, STATS_CAUSE.round_end, { pin_ticks: 20 }),
+      row(3000, DAVE, STATS_CAUSE.round_end, { damage_as_infected: 4 }),
+      totals(3000, STATS_CAUSE.round_end, 3, { damage_as_infected: 4, pins: 1 }),
+      roundEnd(3000),
+    ]);
+    expect(p.problems).toEqual([]);
+    expect(p.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+  });
+
+  it('a round that never went live counts nothing; a restarted round is live from its own frame, not from the round before', () => {
+    const p = run([
+      LIVE,
+      ...tongue(1300, 1340),
+      ...close(40, 1),
+      phase(3001, 6, 4),
+      // the round is started again while the phase still reads round end; it never leaves the ready-up
+      roundStart(4000, 0), phase(4001, 2, 6),
+      pinStart(4100, PIN_KIND.pounce, CAROL, ALICE),
+      pinEnd(4150, PIN_KIND.pounce, CAROL, ALICE, 4100, PIN_END_REASON.other),
+      totals(5000, STATS_CAUSE.round_end, 0, { pins: 0 }),
+      roundEnd(5000),
+    ]);
+    expect(p.problems).toEqual([]);
+    expect(p.rounds.filter((r) => r.counted).map((r) => [r.startTick, r.liveTick, r.pinsBegun, r.pinsCounted])).toEqual([[1000, 1200, 1, 1], [4000, null, 1, 0]]);
+    // a restart in the live round: the frame that leaves live comes a tick after the round start and marks nothing
+    const again = run([
+      LIVE,
+      ...tongue(1300, 1340),
+      // the writer closes the old round right after the new round start, on its tick
+      roundStart(4000, 0),
+      row(4000, BOB, STATS_CAUSE.round_end, { pinned_ticks: 40 }), row(4000, DAVE, STATS_CAUSE.round_end, { pin_ticks: 40 }),
+      totals(4000, STATS_CAUSE.round_end, 2, { pins: 1 }),
+      phase(4001, 2, 4),
+      ...tongue(4100, 4150),
+      phase(4200, 4, 2),
+      ...tongue(4300, 4330),
+      row(5000, BOB, STATS_CAUSE.round_end, { pinned_ticks: 30 }), row(5000, DAVE, STATS_CAUSE.round_end, { pin_ticks: 30 }),
+      totals(5000, STATS_CAUSE.round_end, 2, { pins: 1 }), roundEnd(5000),
+    ]);
+    expect(again.problems).toEqual([]);
+    expect(again.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(again.rounds.filter((r) => r.counted).map((r) => [r.startTick, r.liveTick, r.pinsBegun, r.pinsCounted])).toEqual([[1000, 1200, 1, 1], [4000, 4200, 2, 1]]);
+  });
+
+  it('a capture from before the hotfix is told by its rows: the whole hold and every pin of the round, no problem', () => {
+    // the review's fixture: the old totals of the hold 1100 to 1220
+    const across = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(120, 1)]);
+    expect(across.problems).toEqual([]);
+    expect(across.scope).toEqual({ rule: 'round', by: 'rows' });
+    expect(across.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    const before = run([...tongue(1100, 1150), LIVE, ...close(50, 1)]);
+    expect(before.problems).toEqual([]);
+    expect(before.scope).toEqual({ rule: 'round', by: 'rows' });
+    // held to the live rule alone they are what the review saw the other way round
+    expect(run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(120, 1)], { statRule: 'live' }).problems).toEqual([
+      'round 0 (half 1): 0x00100002 pinned_ticks is 120, the live part of the pounce and tongue intervals on that player ended in the round sums to 20 (live from tick 1200)',
+      'round 0 (half 1): 0x00100004 pin_ticks is 120, the live part of the intervals that player held that ended in the round sums to 20 (live from tick 1200)',
+    ]);
+    expect(run([...tongue(1100, 1150), LIVE, ...close(50, 1)], { statRule: 'live' }).problems).toEqual([
+      'round 0 (half 1): record.round_stats pins is 1, the live round counts 0 of the 1 pounce and tongue holds begun in the round (live from tick 1200)',
+      'round 0 (half 1): 0x00100002 pinned_ticks is 50, the live part of the pounce and tongue intervals on that player ended in the round sums to 0 (live from tick 1200)',
+      'round 0 (half 1): 0x00100004 pin_ticks is 50, the live part of the intervals that player held that ended in the round sums to 0 (live from tick 1200)',
+    ]);
+    // and the hotfixed numbers held to the old rule alone are the review's two and three errors
+    expect(run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1)], { statRule: 'round' }).problems).toEqual([
+      'round 0 (half 1): 0x00100002 pinned_ticks is 20, the pounce and tongue intervals on that player ended in the round sum to 120',
+      'round 0 (half 1): 0x00100004 pin_ticks is 20, the intervals that player held that ended in the round sum to 120',
+    ]);
+    expect(run([...tongue(1100, 1150), LIVE, ...close(0, 0)], { statRule: 'round' }).problems).toHaveLength(3);
+    // rows that fit neither writer are held to the live rule
+    const neither = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(77, 1)]);
+    expect(neither.scope).toEqual({ rule: 'live', by: 'default' });
+    expect(neither.problems).toHaveLength(2);
+    expect(neither.problems[0]).toContain('sums to 20 (live from tick 1200)');
+  });
+
+  it('the build of the first canary (matches 1479 and 1480) is read with the whole round rule, whatever its rows say', () => {
+    expect(STAGE5_ROUND_RULE_BUILDS).toEqual(['73d5728b3a38c807155a5cf2390d3c90613f5017']);
+    expect(stage5BuildRule(CANARY_BUILD)).toBe('round');
+    expect(stage5BuildRule(`l4dsrc server.so standalone ${STAGE5_ROUND_RULE_BUILDS[0]}+dirty`)).toBe('round');
+    expect(stage5BuildRule('l4dsrc server.so standalone 0aa0c21e2f6a4c2b9d3e5f60718293a4b5c6d7e8')).toBeNull();
+    expect(stage5BuildRule('l4dsrc server.so standalone')).toBeNull();
+    expect(stage5BuildRule('commit unknown (no build stamp)')).toBeNull();
+    expect(stage5BuildRule(undefined)).toBeNull();
+    const old = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(120, 1)], undefined, CANARY_BUILD);
+    expect(old.problems).toEqual([]);
+    expect(old.scope).toEqual({ rule: 'round', by: 'build' });
+    expect(old.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 1, pinsCounted: 1 });
+    // that build never wrote the live part: such rows are a fault there
+    const odd = run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1)], undefined, CANARY_BUILD);
+    expect(odd.scope).toEqual({ rule: 'round', by: 'build' });
+    expect(odd.problems).toHaveLength(2);
+    // the caller's rule goes before the build's
+    expect(run([...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1)], { statRule: 'live' }, CANARY_BUILD).scope).toEqual({ rule: 'live', by: 'option' });
+  });
+
+  it('one writer wrote the whole record: a round that fits only the live rule settles it for a round that fits only the old one', () => {
+    const p = run([
+      ...tongue(1100, 1220).slice(0, 1), LIVE, ...tongue(1100, 1220).slice(1), ...close(20, 1),
+      phase(3001, 7, 4),
+      roundStart(5000, 1), phase(5001, 2, 7),
+      pinStart(5100, PIN_KIND.pounce, CAROL, ALICE),
+      phase(5200, 4, 2),
+      pinEnd(5250, PIN_KIND.pounce, CAROL, ALICE, 5100, PIN_END_REASON.other),
+      row(7000, ALICE, STATS_CAUSE.round_end, { pinned_ticks: 150 }), row(7000, CAROL, STATS_CAUSE.round_end, { pin_ticks: 150 }),
+      totals(7000, STATS_CAUSE.round_end, 2, { pins: 1 }), roundEnd(7000),
+    ]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(p.problems).toEqual([
+      'round 1 (half 2): 0x00100001 pinned_ticks is 150, the live part of the pounce and tongue intervals on that player ended in the round sums to 50 (live from tick 5200)',
+      'round 1 (half 2): 0x00100003 pin_ticks is 150, the live part of the intervals that player held that ended in the round sums to 50 (live from tick 5200)',
+    ]);
+  });
+
+  it('a record with no phase frame has no boundary: the round is read whole, as before', () => {
+    const p = projectStage5(readMapiRecord(buildStage5Record({ frames: [...ROSTER, roundStart(1000, 0), ...tongue(1100, 1220), ...close(120, 1)] })));
+    expect(p.phaseKnown).toBe(false);
+    expect(p.problems).toEqual([]);
+    expect(p.scope).toEqual({ rule: 'live', by: 'default' });
+    expect(p.rounds[0]).toMatchObject({ liveTick: null, pinsBegun: 1, pinsCounted: 1 });
+  });
+
+  it('the stored report carries the rule and each round\'s live tick and counted pins', () => {
+    const s = stage5ReportSection(run([...tongue(1100, 1150), ...tongue(1160, 1220).slice(0, 1), LIVE, ...tongue(1160, 1220).slice(1), ...close(20, 1)]));
+    expect(s.scope).toEqual({ rule: 'live', by: 'rows' });
+    expect(s.rounds[0]).toMatchObject({ liveTick: 1200, pinsBegun: 2, pinsCounted: 1 });
+    expect(s.pins).toEqual({ intervals: 2, open: 0, byKind: { tongue: { count: 2, ticks: 110 } }, faults: [] });
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s);
+    expect(s.problems).toEqual([]);
   });
 });
