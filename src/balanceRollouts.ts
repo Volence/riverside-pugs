@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import type { BalanceKnobs } from './balanceKnobs.js';
 import { PATCH_NOTES_MAX } from './balanceTriage.js';
+import { rankedQueueMatch } from './matchKinds.js';
 import {
   diffIgnoringVersionless, latestRolloutId, patchNumber, predictInventory, previewKnobs, renderBalanceCfg, type Inventory, type KnobPreview,
 } from './balanceControl.js';
@@ -155,13 +156,12 @@ export function knobValuesMatch(db: DB, ro: Pick<RolloutRow, 'patch_id' | 'value
  *  the file is written and the sighting carries the rollout's knob values;
  *  always remember what was seen after the write, for "expected X, saw Y".
  *
- *  Only a queue match counts. Those always run the pinned PUG config the
+ *  Only a ranked queue match counts. Those always run the pinned PUG config the
  *  rollout predicted from (see baseInventory); an in-game match may be a 2v2
  *  or a casual config, which would read as a box that lost its values. */
 export function confirmOnSighting(db: DB, s: { serverId: number; matchId: number; patchId: number; now?: string }): void {
   const now = s.now ?? sqlNow();
-  const m = db.prepare('SELECT origin FROM matches WHERE id = ?').get(s.matchId) as { origin: string | null } | undefined;
-  if (m?.origin !== 'queue') return;
+  if (!db.prepare(`SELECT 1 FROM matches WHERE id = ? AND ${rankedQueueMatch()}`).get(s.matchId)) return;
   const ro = activeRollout(db);
   if (!ro) return;
   const row = db.prepare('SELECT state FROM balance_rollout_servers WHERE rollout_id = ? AND server_id = ?')

@@ -1,4 +1,5 @@
 import type { DB } from './db.js';
+import { queueModeOfKind } from './queueMode.js';
 
 /**
  * Queue again when the match ends (owner idea 2026-10-20): a player types !rq
@@ -9,7 +10,8 @@ import type { DB } from './db.js';
  * moment (Matchmaker.join): a ban, a timeout or the Discord requirement turns
  * the request down then, and the end-of-match note says so.
  *
- * Only for queue PUGs: a scrim, a tournament game or a booking has its own
+ * Only for queue matches (a ranked PUG back into ranked, an Unranked match
+ * back into Unranked): a scrim, a tournament game or a booking has its own
  * next game and nothing to requeue into.
  */
 
@@ -24,7 +26,7 @@ export interface RequeueMatch {
   endedAt: string | null;
 }
 
-/** The match this player may ask to be requeued from: a queue PUG they are
+/** The match this player may ask to be requeued from: a queue match they are
  *  rostered on that is live, or completed within LATE_REQUEUE_MS. `matchId`
  *  is the one the request named (the plugin's, or the page's). Null when the
  *  request does not fit. `serverId`, when given, must be the match's box: a
@@ -37,7 +39,7 @@ export function requeueMatchFor(
      JOIN match_players p ON p.match_id = m.id AND p.player_id = ?
      WHERE m.id = ?`,
   ).get(steamid, matchId) as { id: number; state: string; ended_at: string | null; server_id: number | null; kind: string; booking_id: number | null } | undefined;
-  if (!m || m.kind !== 'pug' || m.booking_id !== null) return null;
+  if (!m || queueModeOfKind(m.kind) === null || m.booking_id !== null) return null;
   if (serverId !== null && m.server_id !== serverId) return null;
   if (m.state === 'live') return { id: m.id, state: m.state, endedAt: null };
   if (m.state === 'completed' && m.ended_at !== null) {

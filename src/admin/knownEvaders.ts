@@ -31,6 +31,11 @@ export interface KnownEvader {
     /** Staff said "Not them": the pair is never alerted on again. */
     dismissed: boolean;
   }[];
+  /** Chat style matches (src/chatStyleCheck.ts), newest first. */
+  chatAlerts: {
+    steamid: string; name: string; rank: number; field: number; member: string; memberName: string; lines: number;
+    shared: string[]; matchId: number | null; createdAt: string; banned: boolean; dismissed: boolean;
+  }[];
 }
 
 function signsOf(json: string): string[] {
@@ -68,6 +73,13 @@ export function knownEvaders(db: DB, viewer: FileViewer, now = new Date()): Know
         WHERE a.person_id = ? ORDER BY a.created_at DESC LIMIT 20`,
     ).all(p.id) as { steamid: string; name: string; level: 'alert' | 'loud' | 'hold'; distance: number; threshold: number; rank: number; signs_json: string; match_id: number | null; created_at: string }[])
       .filter((a) => canOpenFile(db, viewer, a.steamid));
+    const chatAlerts = (db.prepare(
+      `SELECT a.steamid, COALESCE(pl.name, a.steamid) AS name, a.rank, a.field, a.member, COALESCE(mp.name, a.member) AS member_name,
+              a.lines, a.shared_json, a.match_id, a.created_at
+         FROM chat_style_alerts a LEFT JOIN players pl ON pl.steamid = a.steamid LEFT JOIN players mp ON mp.steamid = a.member
+        WHERE a.person_id = ? ORDER BY a.created_at DESC LIMIT 20`,
+    ).all(p.id) as { steamid: string; name: string; rank: number; field: number; member: string; member_name: string; lines: number; shared_json: string; match_id: number | null; created_at: string }[])
+      .filter((a) => canOpenFile(db, viewer, a.steamid));
     out.push({
       id: p.id, label: p.label, note: p.note, createdAt: p.createdAt,
       createdByName: p.createdBy === 'system' ? 'system' : getPlayer(db, p.createdBy)?.name ?? null,
@@ -86,6 +98,11 @@ export function knownEvaders(db: DB, viewer: FileViewer, now = new Date()): Know
         steamid: a.steamid, name: a.name, level: a.level, distance: a.distance, threshold: a.threshold, rank: a.rank,
         signs: signsOf(a.signs_json), matchId: a.match_id, createdAt: a.created_at, banned: hasActiveBan(db, a.steamid, now),
         dismissed: dismissed.get(a.steamid, p.id) !== undefined,
+      })),
+      chatAlerts: chatAlerts.map((a) => ({
+        steamid: a.steamid, name: a.name, rank: a.rank, field: a.field, member: a.member, memberName: a.member_name,
+        lines: a.lines, shared: signsOf(a.shared_json), matchId: a.match_id, createdAt: a.created_at,
+        banned: hasActiveBan(db, a.steamid, now), dismissed: dismissed.get(a.steamid, p.id) !== undefined,
       })),
     });
   }

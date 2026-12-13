@@ -2,6 +2,7 @@ import type { DB } from '../db.js';
 import { discordLabel, escapeName, identityOf } from '../identity.js';
 import { foldedCalls, REASON_LABELS, type ModCallRow } from '../modCalls.js';
 import { serverPasswordFor } from '../matchToken.js';
+import { anyQueueMatch } from '../matchKinds.js';
 import { getSetting } from '../settings.js';
 import { spectateFor } from '../spectate.js';
 import { spectateConnectLine } from './controller.js';
@@ -78,7 +79,7 @@ function joinLineFor(db: DB, serverId: number | null): string | null {
     .get(serverId) as { host: string; port: number } | undefined;
   if (!server) return null;
   const live = db.prepare(
-    `SELECT token FROM matches WHERE server_id = ? AND state = 'live' AND origin = 'queue' AND token IS NOT NULL
+    `SELECT token FROM matches WHERE server_id = ? AND state = 'live' AND ${anyQueueMatch()} AND token IS NOT NULL
      ORDER BY id DESC LIMIT 1`,
   ).get(serverId) as { token: string } | undefined;
   const connect = `connect ${server.host}:${server.port}`;

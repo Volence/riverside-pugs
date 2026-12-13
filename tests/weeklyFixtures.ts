@@ -30,7 +30,7 @@ export interface SeedMatch {
   campaign?: string;
   state?: 'completed' | 'aborted' | 'live';
   voided?: boolean;
-  kind?: 'pug' | 'scrim' | 'tournament';
+  kind?: 'pug' | 'scrim' | 'tournament' | 'unranked';
   visibility?: 'public' | 'participants' | 'staff';
   lines: SeedLine[];
 }

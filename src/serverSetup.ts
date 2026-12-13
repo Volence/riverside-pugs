@@ -82,3 +82,35 @@ export async function waitForStartup(rcon: BoxRcon, server: ServerRow, sleep: (m
   }
   await sleep(STARTUP_GRACE_MS);
 }
+
+/** How many times execVerified runs a cfg before giving up, and how long it
+ *  waits after each exec before reading the game type back. */
+export const EXEC_TRIES = 3;
+export const EXEC_SETTLE_MS = 15_000;
+
+/** Exec a mode cfg and see it take, up to `tries` times; throws with what was
+ *  seen when it never does. The pending marker goes first: the mode cfg
+ *  overwrites `l4d_game_type_name` with its own name, so seeing anything else
+ *  after the exec proves it ran. (The old check, "not Pub", passed on any pool
+ *  box, which boots in 4v4 VS.) Shared by bookings and Saferoom games; `cfg`
+ *  is a game_configs.cfg name, checked here before it reaches the console. */
+export async function execVerified(
+  rcon: BoxRcon, server: ServerRow, cfg: string, sleep: (ms: number) => Promise<void>,
+  tries = EXEC_TRIES, settleMs = EXEC_SETTLE_MS,
+): Promise<void> {
+  if (!/^[a-z0-9_]+$/.test(cfg)) throw new Error(`refusing to exec ${JSON.stringify(cfg)}`);
+  let seen = '';
+  for (let i = 1; i <= tries; i++) {
+    try {
+      await rcon(server, [`sm_cvar l4d_game_type_name "${SETUP_PENDING_TYPE}"`, `exec ${cfg}`]);
+      await sleep(settleMs);
+      const [reply] = await rcon(server, ['l4d_game_type_name']);
+      const type = cvarValue(reply, 'l4d_game_type_name') ?? '';
+      if (type !== '' && type !== SETUP_PENDING_TYPE) return;
+      seen = `game type "${type}"`;
+    } catch (err) {
+      seen = `no answer (${err instanceof Error ? err.message : String(err)})`;
+    }
+  }
+  throw new Error(`${cfg}.cfg did not take after ${tries} tries; last seen ${seen}`);
+}

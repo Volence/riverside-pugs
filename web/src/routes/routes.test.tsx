@@ -271,6 +271,43 @@ describe('Matches', () => {
 });
 
 describe('MatchDetail', () => {
+  it('shows the Saferoom Night strip for a Saferoom game, and none for a PUG', async () => {
+    const base = {
+      match: { id: 7, campaign: 'no_mercy', state: 'completed', endedAt: '2026-12-05T21:00:00', teamAScore: 900, teamBScore: 800, winner: 'a', kind: 'scrim' },
+      maps: [], players: [], demos: [], events: [],
+    };
+    mockApi.match.mockResolvedValue({ ...base, saferoom: { nightDate: '2026-12-05', game: 3 } });
+    const { container, unmount } = render(<MatchDetail id="7" me={null} />);
+    await waitFor(() => expect(container.querySelector('.mdsaferoom')).toBeTruthy());
+    expect(container.querySelector('.mdsaferoom__kind')?.textContent).toBe('Saferoom Night');
+    expect(container.querySelector('.mdsaferoom__what')?.textContent).toBe('2026-12-05 · Game 3 · not ranked');
+    expect(container.querySelector('.mdbooked:not(.mdsaferoom)')).toBeNull();
+    unmount();
+    // Another id, so nothing the first render fetched is reused.
+    mockApi.match.mockResolvedValue({ ...base, match: { ...base.match, id: 8, kind: 'pug' }, saferoom: null });
+    const pug = render(<MatchDetail id="8" me={null} />);
+    await waitFor(() => expect(mockApi.match).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pug.container.textContent).toContain('Match #8'));
+    expect(pug.container.querySelector('.mdsaferoom')).toBeNull();
+  });
+
+  it('shows the Unranked strip for an unranked game, and none for a PUG', async () => {
+    const base = {
+      match: { id: 17, campaign: 'no_mercy', state: 'completed', endedAt: '2026-12-08T21:00:00', teamAScore: 900, teamBScore: 800, winner: 'a', kind: 'unranked' },
+      maps: [], players: [], demos: [], events: [], saferoom: null,
+    };
+    mockApi.match.mockResolvedValue(base);
+    const { container, unmount } = render(<MatchDetail id="17" me={null} />);
+    await waitFor(() => expect(container.querySelector('.mdunranked')).toBeTruthy());
+    expect(container.querySelector('.mdunranked .mdbooked__kind')?.textContent).toBe('Unranked');
+    expect(container.querySelector('.mdsaferoom')).toBeNull();
+    unmount();
+    mockApi.match.mockResolvedValue({ ...base, match: { ...base.match, id: 18, kind: 'pug' } });
+    const pug = render(<MatchDetail id="18" me={null} />);
+    await waitFor(() => expect(pug.container.textContent).toContain('Match #18'));
+    expect(pug.container.querySelector('.mdunranked')).toBeNull();
+  });
+
   it('renders match totals plus a per-map section with that map own stats', async () => {
     mockApi.match.mockResolvedValue({
       match: { id: 7, campaign: 'no_mercy', state: 'completed', endedAt: '2026-09-06T04:00:00', teamAScore: 900, teamBScore: 800, winner: 'a' },
@@ -2549,6 +2586,33 @@ describe('signed-out landing', () => {
     expect(screen.queryByText('Live now')).toBeNull();
   });
 
+  it('labels an unranked live match and an unranked recent match Unranked, and ranked ones not at all', async () => {
+    mockApi.live.mockResolvedValue({
+      matches: [{ id: 13, kind: 'unranked', campaign: 'blood_harvest', teamAScore: 300, teamBScore: 250, maps: [], players: [], events: [] }],
+    });
+    mockApi.matches.mockResolvedValue({
+      matches: [
+        { id: 9, kind: 'unranked', campaign: 'dead_air', endedAt: '2026-09-17T08:00:00Z', teamAScore: 1130, teamBScore: 1364, winner: 'b' },
+        { id: 8, kind: 'pug', campaign: 'no_mercy', endedAt: '2026-09-17T07:00:00Z', teamAScore: 900, teamBScore: 400, winner: 'a' },
+      ],
+    });
+    const { container } = render(<Play session={anon} state={null} refresh={noop} />);
+    await waitFor(() => expect(screen.getByText('Live now')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Recent matches')).toBeTruthy());
+    expect(container.querySelector('.landing__liveline')?.textContent).toBe('Blood Harvest · Unranked · 300 - 250');
+    const rows = [...container.querySelectorAll('.landing__table tr')].map((r) => r.querySelector('.campaign-cell')?.textContent);
+    expect(rows).toEqual(['Dead Air · Unranked', 'No Mercy']);
+  });
+
+  it('a ranked live match line is unchanged', async () => {
+    mockApi.live.mockResolvedValue({
+      matches: [{ id: 12, kind: 'pug', campaign: 'blood_harvest', teamAScore: 300, teamBScore: 250, maps: [], players: [], events: [] }],
+    });
+    const { container } = render(<Play session={anon} state={null} refresh={noop} />);
+    await waitFor(() => expect(screen.getByText('Live now')).toBeTruthy());
+    expect(container.querySelector('.landing__liveline')?.textContent).toBe('Blood Harvest · 300 - 250');
+  });
+
   it('leads with a live match when one is running', async () => {
     mockApi.live.mockResolvedValue({
       matches: [{ id: 12, campaign: 'blood_harvest', teamAScore: 300, teamBScore: 250, maps: [], players: [], events: [] }],
@@ -2557,6 +2621,27 @@ describe('signed-out landing', () => {
     await waitFor(() => expect(screen.getByText('Live now')).toBeTruthy());
     expect(screen.getByText('Blood Harvest')).toBeTruthy();
     expect(screen.getByText('300 - 250')).toBeTruthy();
+  });
+});
+
+describe('Live card', () => {
+  beforeEach(() => {
+    mockApi.queue.mockResolvedValue({ count: 0, players: [], phase: null });
+    mockApi.matches.mockResolvedValue({ matches: [] });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('labels an unranked match Unranked, and a PUG not at all', async () => {
+    const card = (id: number, kind: string) => ({
+      id, kind, campaign: 'no_mercy', currentMap: null, teamA: [], teamB: [], maps: [], teamAScore: 0, teamBScore: 0,
+      lastSeen: null, stale: false, demos: [], events: [],
+    });
+    mockApi.live.mockResolvedValue({ matches: [card(21, 'unranked'), card(20, 'pug')] });
+    const { container } = render(<Live me={null} />);
+    await waitFor(() => expect(container.querySelector('#match-21')).toBeTruthy());
+    expect(container.querySelector('#match-21 .live__kind')?.textContent).toBe('Unranked');
+    expect(container.querySelector('#match-20 .live__kind')).toBeNull();
   });
 });
 
@@ -2579,6 +2664,22 @@ describe('Live with nothing running', () => {
     expect(screen.getByText('Waiting for players.')).toBeTruthy();
     expect(screen.getByText('Dead Air')).toBeTruthy();
     expect(screen.getByText(/how to play/i)).toBeTruthy();
+  });
+
+  it('labels the last match Unranked when it was an unranked game, and a PUG not at all', async () => {
+    mockApi.matches.mockResolvedValue({
+      matches: [{ id: 9, kind: 'unranked', campaign: 'dead_air', endedAt: '2026-09-17T08:00:00Z', teamAScore: 1130, teamBScore: 1364, winner: 'b' }],
+    });
+    const { unmount } = render(<Live me={null} />);
+    await waitFor(() => expect(screen.getByText(/^Last match/)).toBeTruthy());
+    expect(screen.getByText(/^Last match/).textContent).toMatch(/^Last match · Unranked · /);
+    unmount();
+    mockApi.matches.mockResolvedValue({
+      matches: [{ id: 8, kind: 'pug', campaign: 'no_mercy', endedAt: '2026-09-17T07:00:00Z', teamAScore: 900, teamBScore: 400, winner: 'a' }],
+    });
+    render(<Live me={null} />);
+    await waitFor(() => expect(screen.getByText('No Mercy')).toBeTruthy());
+    expect(screen.getByText(/^Last match/).textContent).not.toContain('Unranked');
   });
 
   it('says the queue is empty in words, and leaves out cards it has nothing for', async () => {

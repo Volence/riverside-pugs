@@ -100,6 +100,50 @@ CREATE TABLE IF NOT EXISTS side_games (
   end_reason  TEXT
 );
 CREATE INDEX IF NOT EXISTS side_games_open ON side_games (server_id) WHERE ended_at IS NULL;
+-- Saferoom Nights: an admin-held casual night of unrated 4v4 games
+-- (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md). A night has
+-- one password and its voice channels; each game holds one box while open
+-- (server_id NULL while it waits for one), the 'saferoom' arm of
+-- open_server_holds. A person belongs to one game of the night at a time;
+-- side NULL = unassigned (moved to spectator on the box).
+CREATE TABLE IF NOT EXISTS saferoom_nights (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_by        TEXT NOT NULL,
+  started_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at          TEXT,
+  end_reason        TEXT,
+  password          TEXT NOT NULL,
+  voice_category_id TEXT,
+  voice_meetup_id   TEXT
+);
+CREATE TABLE IF NOT EXISTS saferoom_games (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  night_id          INTEGER NOT NULL REFERENCES saferoom_nights(id),
+  number            INTEGER NOT NULL,
+  server_id         INTEGER REFERENCES servers(id),
+  wanted_server_id  INTEGER,
+  requested_at      TEXT NOT NULL DEFAULT (datetime('now')),
+  ready_at          TEXT,
+  ended_at          TEXT,
+  end_reason        TEXT,
+  voice_a_id        TEXT,
+  voice_b_id        TEXT,
+  campaign          TEXT,
+  map_requested_at  TEXT,
+  first_side        TEXT NOT NULL DEFAULT 'a' CHECK (first_side IN ('a','b')),
+  campaigns_played  INTEGER NOT NULL DEFAULT 0,
+  empty_since       TEXT
+);
+CREATE INDEX IF NOT EXISTS saferoom_games_open ON saferoom_games (server_id) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS saferoom_people (
+  night_id  INTEGER NOT NULL,
+  game_id   INTEGER NOT NULL,
+  steamid   TEXT NOT NULL,
+  name      TEXT,
+  side      TEXT CHECK (side IN ('a','b')),
+  seen_at   TEXT,
+  PRIMARY KEY (night_id, steamid)
+);
 CREATE TABLE IF NOT EXISTS matches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   season_id INTEGER NOT NULL REFERENCES seasons(id),
@@ -1675,8 +1719,13 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   vote_seconds: '30',
   map_pool: JSON.stringify(['no_mercy', 'death_toll', 'dead_air', 'blood_harvest']),
   // The campaign vote (src/ballot.ts): 'all' offers the whole pool as it
-  // always has; 'slots' draws one L4D1, L4D2 and custom campaign.
+  // always has; 'slots' draws a set number per category (ballot_count_*).
   ballot_mode: 'all',
+  // With 'slots', campaigns drawn per category (src/ballot.ts slotCounts).
+  ballot_count_l4d1: '2',
+  ballot_count_l4d2: '2',
+  ballot_count_custom: '2',
+  ballot_count_mirror: '0',
   // With 'slots', the percent of won votes that play the winner's mirror.
   mirror_roll_pct: '25',
   // Campaigns on every slot ballot on top of the slots, at most 3.
@@ -1718,6 +1767,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // The evader fingerprint check at each match end (src/fingerprintCheck.ts):
   // off, alert (posts only) or full (posts and alt holds). Ships off.
   evader_fingerprint: 'off',
+  evader_chat_style: 'off',
   require_discord_to_queue: '1',
   // Pressing Ready needs that account to be in a voice channel on the guild.
   require_voice_to_ready: '1',
@@ -1725,6 +1775,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // Private channel the bot posts the admin feed to; empty turns the feed off.
   // Empty is the off state: no role is let into the team voice channels.
   discord_staff_role_id: '',
+  saferoom_voice_role_ids: '',
   discord_admin_channel_id: '',
   discord_mod_channel_id: '',
   // Where match results are posted. Empty keeps them in the queue channel.
@@ -1818,6 +1869,21 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   penalty_minutes: JSON.stringify([5, 15, 60, 1440]),
   // No-shows climb their own, steeper ladder (src/penalties.ts).
   noshow_penalty_minutes: JSON.stringify([60, 180, 1440]),
+  // The Unranked queue (docs/superpowers/specs/2026-12-08-unranked-queue-design.md).
+  // Off until staff turn it on. Ranked at the guard (of 8) takes everyone in
+  // both queues out of unranked. The ladders and the alert cooldown are
+  // copied from the ranked values at first open (SEEDED_FROM); these are the
+  // defaults for a database with no ranked value either. penalties_enabled
+  // and penalty_window_days are shared, not duplicated.
+  unranked_queue_enabled: '0',
+  unranked_ranked_guard: '6',
+  unranked_penalty_minutes: JSON.stringify([5, 15, 60, 1440]),
+  unranked_noshow_penalty_minutes: JSON.stringify([60, 180, 1440]),
+  unranked_abandon_ban_minutes: JSON.stringify([1440, 4320, 10080]),
+  discord_unranked_channel_id: '',
+  discord_unranked_role_id: '',
+  unranked_alert_threshold: '6',
+  unranked_alert_cooldown_minutes: '45',
   // Minimum shared matches before a with/against win rate is worth showing.
   // Its own knob rather than a reuse of standing_min_games for the reason
   // given in 5d2ae85: "we have played five together" and "is your per-match
@@ -1936,6 +2002,9 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   scrim_night_day: 'off',
   scrim_night_start_utc: '21:00',
   scrim_night_hours: '4',
+  // Saferoom Nights (src/saferoom): the empty-game timeout and the open-game cap.
+  saferoom_empty_minutes: '15',
+  saferoom_max_games: '4',
 };
 
 /** Patch triage backfill (sub-project 1 of the balance catalogue roadmap).
@@ -1990,22 +2059,23 @@ const PRACTICE_LEASE_INDEXES = [
 ];
 
 /**
- * Rebuild `table` from CURRENT_DDL when its stored definition lacks `marker`
- * (a value a widened CHECK now allows). SQLite cannot alter a CHECK, so this is
- * its standard procedure: a new table from the current definition, copy the
- * shared columns, drop the old, rename, then the indexes (they go with the
- * dropped table). Foreign keys are off for the swap and back on after; nothing
- * may reference `table`, which the caller checks.
+ * SQLite cannot alter a CHECK, so a table whose CHECK changes is swapped for a
+ * new one, by its standard procedure: `createNew` makes `${table}_new`, the
+ * shared columns are copied (ids included), the old table is dropped, the new
+ * one renamed, then `indexes` are re-created (they go with the dropped table)
+ * and the AUTOINCREMENT sequence row is put back as it was, so a gap in the
+ * ids is kept and no id is ever handed out twice. Foreign keys are off for the
+ * swap (outside the transaction, where SQLite honours the pragma) and back on
+ * after. Other tables' REFERENCES name the table by name, so they point at the
+ * new one once it is renamed. No foreign_key_check: an old dangling row
+ * anywhere in the file would then fail every boot.
  */
-function widenCheck(db: DB, table: string, marker: string, indexes: string[]): void {
-  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
-  if (!row || row.sql.includes(marker)) return;
-  const current = CURRENT_DDL[table];
-  if (!current) throw new Error(`widenCheck: no current definition for ${table}`);
+function swapTable(db: DB, table: string, createNew: string, indexes: string[]): void {
+  const seq = db.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(table) as { seq: number } | undefined;
   db.pragma('foreign_keys = OFF');
   try {
     db.transaction(() => {
-      db.exec(current.replace(`CREATE TABLE IF NOT EXISTS ${table} (`, `CREATE TABLE ${table}_new (`));
+      db.exec(createNew);
       const oldCols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
       const newCols = new Set((db.prepare(`PRAGMA table_info(${table}_new)`).all() as { name: string }[]).map((c) => c.name));
       const cols = oldCols.filter((c) => newCols.has(c)).join(', ');
@@ -2016,18 +2086,61 @@ function widenCheck(db: DB, table: string, marker: string, indexes: string[]): v
       db.exec(`DROP TABLE ${table}`);
       db.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`);
       for (const sql of indexes) db.exec(sql);
+      if (seq) {
+        db.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(table);
+        db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(table, seq.seq);
+      }
     })();
   } finally {
     db.pragma('foreign_keys = ON');
   }
 }
 
+/**
+ * Rebuild `table` from CURRENT_DDL when its stored definition lacks `marker`
+ * (a value a widened CHECK now allows), through swapTable. Nothing may
+ * reference `table`, which the caller checks.
+ */
+function widenCheck(db: DB, table: string, marker: string, indexes: string[]): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
+  if (!row || row.sql.includes(marker)) return;
+  const current = CURRENT_DDL[table];
+  if (!current) throw new Error(`widenCheck: no current definition for ${table}`);
+  swapTable(db, table, current.replace(`CREATE TABLE IF NOT EXISTS ${table} (`, `CREATE TABLE ${table}_new (`), indexes);
+}
+
+/** The matches.kind CHECK before the unranked queue (2026-12-08), and now. */
+export const MATCH_KIND_CHECK_V1 = "CHECK (kind IN ('pug','scrim','tournament'))";
+export const MATCH_KIND_CHECK = "CHECK (kind IN ('pug','scrim','tournament','unranked'))";
+
+/**
+ * Swap the CHECK text `from` for `to` in `table`'s stored definition, by
+ * rebuilding the table from that stored SQL (swapTable). Unlike widenCheck it
+ * needs no CURRENT_DDL copy, so it suits a table that grew by ensureColumn and
+ * that others reference. The table's own indexes (as stored) and its sequence
+ * row are kept. A no-op when the stored SQL already has `to`; throws when it
+ * has neither, rather than guess at a definition it does not recognise.
+ */
+export function rebuildWithCheck(db: DB, table: string, from: string, to: string): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
+  if (!row) throw new Error(`rebuildWithCheck: no table ${table}`);
+  if (row.sql.includes(to)) return;
+  if (!row.sql.includes(from)) throw new Error(`rebuildWithCheck: ${table} has neither the old nor the new CHECK`);
+  const indexes = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table) as { sql: string }[]).map((r) => r.sql);
+  const name = new RegExp(`^CREATE TABLE\\s+(["\`\\[]?)${table}(["\`\\]]?)\\s*\\(`);
+  if (!name.test(row.sql)) throw new Error(`rebuildWithCheck: cannot read the definition of ${table}`);
+  const createNew = row.sql.replace(from, () => to).replace(name, `CREATE TABLE ${table}_new (`);
+  swapTable(db, table, createNew, indexes);
+}
+
 const SERVER_HOLDS_VIEW = `CREATE VIEW open_server_holds AS
   SELECT server_id, 'booking' AS kind, id AS row_id, 0 AS rank FROM bookings WHERE server_id IS NOT NULL AND ended_at IS NULL
   UNION ALL
-  SELECT server_id, 'practice' AS kind, id AS row_id, 1 AS rank FROM practice_leases WHERE ended_at IS NULL
+  SELECT server_id, 'saferoom' AS kind, id AS row_id, 1 AS rank FROM saferoom_games WHERE server_id IS NOT NULL AND ended_at IS NULL
   UNION ALL
-  SELECT server_id, 'side' AS kind, id AS row_id, 2 AS rank FROM side_games WHERE ended_at IS NULL`;
+  SELECT server_id, 'practice' AS kind, id AS row_id, 2 AS rank FROM practice_leases WHERE ended_at IS NULL
+  UNION ALL
+  SELECT server_id, 'side' AS kind, id AS row_id, 3 AS rank FROM side_games WHERE ended_at IS NULL`;
 
 /** Create open_server_holds, or replace it when its definition has changed.
  *  An up-to-date view is left alone: scripts open the live database while the
@@ -2844,7 +2957,15 @@ export function openDb(path: string): DB {
   // Competitive platform. Every row that exists today, and every row the queue
   // or an in-game !load creates, is a public PUG; only later code creates
   // other kinds. See src/matchKinds.ts and src/matchVisibility.ts.
-  ensureColumn(db, 'matches', 'kind', "TEXT NOT NULL DEFAULT 'pug' CHECK (kind IN ('pug','scrim','tournament'))");
+  ensureColumn(db, 'matches', 'kind', `TEXT NOT NULL DEFAULT 'pug' ${MATCH_KIND_CHECK}`);
+  // 'unranked' (the always-on Unranked queue, 2026-12-08) joined the kinds.
+  // Unlike widenCheck, this rebuilds from the stored SQL: matches gained 28
+  // columns by ensureColumn and is referenced by most tables. Ids, the
+  // sequence and the indexes are kept. A no-op once widened.
+  rebuildWithCheck(db, 'matches', MATCH_KIND_CHECK_V1, MATCH_KIND_CHECK);
+  // Which queue a ready-check fail or no-show came from: the newest offense's
+  // queue picks the timeout ladder (src/penalties.ts). Every older row is ranked.
+  ensureColumn(db, 'penalties', 'queue', "TEXT NOT NULL DEFAULT 'ranked' CHECK (queue IN ('ranked','unranked'))");
   ensureColumn(db, 'matches', 'visibility', "TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','participants','staff'))");
   // The rules and game config a match was played under, copied at creation.
   // NULL means a PUG created before rulesets existed: today's PUG rules.
@@ -2956,6 +3077,17 @@ export function openDb(path: string): DB {
   // 'next_restored' so it is never given back twice.
   ensureColumn(db, 'matches', 'hr_pick_source', 'TEXT');
   ensureColumn(db, 'matches', 'hr_next_at', 'TEXT');
+  // Saferoom Nights: a match played on a Saferoom game's box (kind 'scrim',
+  // unrated) names its night and game. NULL on every other match.
+  ensureColumn(db, 'matches', 'saferoom_night_id', 'INTEGER');
+  ensureColumn(db, 'matches', 'saferoom_game_id', 'INTEGER');
+  // Saferoom Nights: stamped when the runner starts ending a game (before the
+  // abort), so a go-live during the teardown is not adopted as a new match.
+  ensureColumn(db, 'saferoom_games', 'ending_at', 'TEXT');
+  // Saferoom Nights: when the runner first saw a human on the game's box. The
+  // empty timer runs only after that, so a game nobody has joined yet stays
+  // held until staff end it or close the night.
+  ensureColumn(db, 'saferoom_games', 'seen_human_at', 'TEXT');
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.
@@ -3510,11 +3642,22 @@ export function openDb(path: string): DB {
   return db;
 }
 
+/** Settings whose first value is the ranked setting's value as it stands
+ *  when they are first seeded, so a tuned ranked ladder carries over. Once
+ *  seeded they are their own; DEFAULT_SETTINGS covers a missing source. */
+const SEEDED_FROM: Record<string, string> = {
+  unranked_penalty_minutes: 'penalty_minutes',
+  unranked_noshow_penalty_minutes: 'noshow_penalty_minutes',
+  unranked_alert_cooldown_minutes: 'queue_alert_cooldown_minutes',
+};
+
 function seed(db: DB): void {
   const seasonCount = db.prepare('SELECT COUNT(*) AS n FROM seasons').get() as { n: number };
   if (seasonCount.n === 0) {
     db.prepare('INSERT INTO seasons (name) VALUES (?)').run('Season 1');
   }
+  const copy = db.prepare('INSERT OR IGNORE INTO settings (key, value) SELECT ?, value FROM settings WHERE key = ?');
+  for (const [key, from] of Object.entries(SEEDED_FROM)) copy.run(key, from);
   const insert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) insert.run(key, value);
 }

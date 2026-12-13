@@ -95,6 +95,22 @@ export function ensureEvaderSchema(db: DB): void {
       at          TEXT NOT NULL,
       PRIMARY KEY (steamid, person_id)
     );
+    -- One row per (candidate, person) the chat style check matched
+    -- (src/chatStyleCheck.ts): rank is the nearest member's CSLS rank among
+    -- the field accounts, member that member's steamid.
+    CREATE TABLE IF NOT EXISTS chat_style_alerts (
+      steamid     TEXT NOT NULL,
+      person_id   INTEGER NOT NULL,
+      rank        INTEGER NOT NULL,
+      score       REAL NOT NULL,
+      member      TEXT NOT NULL,
+      lines       INTEGER NOT NULL,
+      field       INTEGER NOT NULL,
+      shared_json TEXT NOT NULL DEFAULT '[]',
+      match_id    INTEGER,
+      created_at  TEXT NOT NULL,
+      PRIMARY KEY (steamid, person_id)
+    );
   `);
   // 1 = tick bins, every row before rate-aware bins (2026-10-20).
   const cacheCols = db.prepare('PRAGMA table_info(fingerprint_cache)').all() as { name: string }[];

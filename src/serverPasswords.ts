@@ -1,6 +1,7 @@
 import type { DB } from './db.js';
 import { cvarValue } from './serverSetup.js';
 import { redactSecrets } from './redact.js';
+import { HOLD_LABEL, type HoldKind } from './serverHolds.js';
 
 /**
  * Each server's standing join password: the sv_password a box sits on when
@@ -68,7 +69,7 @@ export function idlePasswordBlocker(db: DB, serverId: number): string | null {
   ).get(serverId) as { id: number; state: string } | undefined;
   if (m) return `match #${m.id} is ${m.state} on it`;
   const h = db.prepare('SELECT kind FROM open_server_holds WHERE server_id = ? LIMIT 1').get(serverId) as { kind: string } | undefined;
-  if (h) return `a ${h.kind === 'side' ? 'side game' : h.kind === 'practice' ? 'practice lease' : 'booking'} holds it`;
+  if (h) return `a ${HOLD_LABEL[h.kind as HoldKind] ?? h.kind} holds it`;
   if (s.status !== 'idle') return `it is ${s.status}`;
   return null;
 }

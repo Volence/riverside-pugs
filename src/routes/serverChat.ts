@@ -10,7 +10,7 @@ import { SendLimiter, cleanChatText, sendStaffChat, MESSAGE_MAX, MESSAGE_MAX_BYT
 import { makeRequireMod } from './guards.js';
 import { isTestRealm } from '../testRealm.js';
 
-export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
+export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'saferoom' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
 export interface ChatLineView {
   id: number; at: number; kind: ChatLineRow['kind']; steamid: string | null; name: string | null;
   team: number | null; scope: 'all' | 'team' | null; message: string; matchId: number | null;
@@ -53,7 +53,7 @@ export async function serverChatRoutes(
       .filter(({ s, hold }) => s.enabled === 1 || hold?.kind === 'practice')
       .map(({ s, hold }) => ({
         id: s.id, name: s.name,
-        state: hold?.kind === 'booking' ? 'booking' : hold?.kind === 'practice' ? 'practice' : hold?.kind === 'side' ? 'side' : liveMatchOn(db, s.id) !== null ? 'match' : s.status === 'offline' ? 'offline' : 'idle',
+        state: hold?.kind === 'booking' ? 'booking' : hold?.kind === 'saferoom' ? 'saferoom' : hold?.kind === 'practice' ? 'practice' : hold?.kind === 'side' ? 'side' : liveMatchOn(db, s.id) !== null ? 'match' : s.status === 'offline' ? 'offline' : 'idle',
         lastAt: (lastAt.get(s.id) as { at: number | null }).at,
       }));
     return { servers };

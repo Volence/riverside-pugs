@@ -373,7 +373,7 @@ export interface CastEvent {
 
 export interface CastMatchView {
   id: number;
-  kind: 'pug' | 'scrim' | 'tournament';
+  kind: 'pug' | 'scrim' | 'tournament' | 'unranked';
   state: 'configuring' | 'live' | 'completed' | 'aborted';
   campaign: string;
   campaignName: string;

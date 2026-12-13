@@ -5,7 +5,7 @@ import { teamChipsOf } from './teams/teams.js';
 import { profileEvents } from './events/profileEvents.js';
 import { alsoKnownAs } from './playerNames.js';
 import { playerMapBreakdown } from './playerStats.js';
-import { matchSrChange, playerSeasonState, publicStanding, rankView, seasonLadder, seasonRules, srUnder, topTen, type PublicStanding, type SeasonRules } from './seasonRules.js';
+import { matchSrChange, playerSeasonState, publicStanding, rankView, seasonLadder, seasonRules, srUnder, topTen, type GamePhase, type PublicStanding, type SeasonRules } from './seasonRules.js';
 import { playerPastSeasons } from './seasons.js';
 import { getPlayer, currentSeasonId, getProfileFields, socialLinks } from './players.js';
 import { STAT_DEFS, statDef } from './statKeys.js';
@@ -14,7 +14,7 @@ import { resolveCampaignForMap, campaignDisplayName } from './campaignRegistry.j
 import { chemistryFor } from './chemistry.js';
 import { allTitles, endorsementSummary } from './endorsements.js';
 import { playerWeeklyAwards } from './weeklyStore.js';
-import { completedPug, seasonFilter } from './matchKinds.js';
+import { completedPug, completedUnranked, seasonFilter } from './matchKinds.js';
 import { notBannedSql } from './banState.js';
 
 /** Read models shared by the HTTP routes and the Discord slash commands, so a
@@ -150,6 +150,96 @@ export function parseProfileScope(raw: string | undefined): ProfileScope | null 
   return Number.isInteger(id) && id > 0 ? { kind: 'season', seasonId: id } : null;
 }
 
+/** A player's summed per-match figures over the completed matches `filter`
+ *  keeps (a SQL fragment on the matches alias `m`). The ranked figures and
+ *  the Unranked section read this same query, each with its own filter. */
+function figureTotals(db: DB, steamid: string, filter: string) {
+  return db.prepare(
+    `SELECT COUNT(*) AS games, COALESCE(SUM(mp.si_damage),0) AS siDamage, COALESCE(SUM(mp.si_kills),0) AS siKills,
+            COALESCE(SUM(mp.common_kills),0) AS commonKills, COALESCE(SUM(mp.ff_dealt),0) AS ffDealt, COALESCE(SUM(mp.revives),0) AS revives
+     FROM match_players mp JOIN matches m ON m.id = mp.match_id
+     WHERE mp.player_id = ? AND ${filter}`,
+  ).get(steamid) as { games: number; siDamage: number; siKills: number; commonKills: number; ffDealt: number; revives: number };
+}
+
+/** Wins and losses from the results of the matches `filter` keeps: the
+ *  player's team against the winner. A draw is neither. */
+function resultRecord(db: DB, steamid: string, filter: string) {
+  return db.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN m.winner = mp.team THEN 1 ELSE 0 END), 0) AS wins,
+            COALESCE(SUM(CASE WHEN m.winner IN ('a', 'b') AND m.winner != mp.team THEN 1 ELSE 0 END), 0) AS losses
+     FROM match_players mp JOIN matches m ON m.id = mp.match_id
+     WHERE mp.player_id = ? AND ${filter}`,
+  ).get(steamid) as { wins: number; losses: number };
+}
+
+/** Skill-stat totals over the matches `filter` keeps, split by visibility:
+ *  `public` for anyone, `self` for the player only. Unknown keys are left out. */
+function skillStatTotals(db: DB, steamid: string, filter: string) {
+  const rows = db.prepare(
+    `SELECT mps.stat, SUM(mps.value) AS total
+     FROM match_player_stats mps JOIN matches m ON m.id = mps.match_id
+     WHERE mps.player_id = ? AND ${filter}
+     GROUP BY mps.stat`,
+  ).all(steamid) as { stat: string; total: number }[];
+  const publicTotals: Record<string, number> = {};
+  const privateTotals: Record<string, number> = {};
+  for (const r of rows) {
+    const def = statDef(r.stat);
+    if (!def) continue;
+    (def.visibility === 'self' ? privateTotals : publicTotals)[r.stat] = r.total;
+  }
+  return { publicTotals, privateTotals };
+}
+
+/** A match row's result for the player on `team`. */
+function resultFor(winner: string | null, team: string): 'win' | 'loss' | 'draw' {
+  return winner === 'draw' ? 'draw' : winner === team ? 'win' : 'loss';
+}
+
+/** One row of a profile's games list. */
+export interface ProfileMatchRow {
+  id: number; campaign: string; endedAt: string | null;
+  teamAScore: number; teamBScore: number; team: string;
+  result: 'win' | 'loss' | 'draw';
+  srDelta: number | null; placement: GamePhase | null; placedRank: string | null;
+}
+
+/** A profile's Unranked section: Unranked queue games and Saferoom Night
+ *  games together, in none of the ranked figures. */
+export interface UnrankedProfile {
+  totals: { games: number; wins: number; losses: number; siDamage: number; siKills: number; commonKills: number; ffDealt: number; revives: number };
+  /** Public-visibility stats only, as `statTotals`. */
+  statTotals: Record<string, number>;
+  /** Newest first, at most PROFILE_MATCH_LIMIT. Never an SR change. */
+  matches: (ProfileMatchRow & { saferoom: boolean })[];
+}
+
+/** The Unranked section. Not season-scoped: the same in every season view
+ *  and in Career. */
+function unrankedProfile(db: DB, steamid: string): UnrankedProfile {
+  const filter = completedUnranked('m');
+  const matches = (db.prepare(
+    `SELECT m.id, m.campaign, m.ended_at, m.team_a_score, m.team_b_score, m.winner, mp.team,
+            m.saferoom_night_id IS NOT NULL AS saferoom
+     FROM match_players mp JOIN matches m ON m.id = mp.match_id
+     WHERE mp.player_id = ? AND ${filter}
+     ORDER BY m.id DESC LIMIT ?`,
+  ).all(steamid, PROFILE_MATCH_LIMIT) as { id: number; campaign: string; ended_at: string | null; team_a_score: number; team_b_score: number; winner: string | null; team: string; saferoom: number }[])
+    .map((m) => ({
+      id: m.id, campaign: m.campaign, endedAt: m.ended_at,
+      teamAScore: m.team_a_score, teamBScore: m.team_b_score, team: m.team,
+      result: resultFor(m.winner, m.team),
+      srDelta: null, placement: null, placedRank: null,
+      saferoom: m.saferoom === 1,
+    }));
+  return {
+    totals: { ...figureTotals(db, steamid, filter), ...resultRecord(db, steamid, filter) },
+    statTotals: skillStatTotals(db, steamid, filter).publicTotals,
+    matches,
+  };
+}
+
 /** A player's profile, as GET /api/players/:steamid returns it. `viewer` is the
  *  signed-in steamid (or null), which decides whether self-only stats are
  *  included. Null when there is no such player. */
@@ -169,12 +259,7 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
   // same match set.
   const inScope = `${completedPug('m')}${seasonFilter('m', seasonId)}`;
 
-  const totals = db.prepare(
-    `SELECT COUNT(*) AS games, COALESCE(SUM(mp.si_damage),0) AS siDamage, COALESCE(SUM(mp.si_kills),0) AS siKills,
-            COALESCE(SUM(mp.common_kills),0) AS commonKills, COALESCE(SUM(mp.ff_dealt),0) AS ffDealt, COALESCE(SUM(mp.revives),0) AS revives
-     FROM match_players mp JOIN matches m ON m.id = mp.match_id
-     WHERE mp.player_id = ? AND ${inScope}`,
-  ).get(steamid) as { games: number; siDamage: number; siKills: number; commonKills: number; ffDealt: number; revives: number };
+  const totals = figureTotals(db, steamid, inScope);
 
   // The record. A season's is its rating row (rated games, as the
   // leaderboard counts them); a career's comes from the match results, since
@@ -184,12 +269,7 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
     : db.prepare('SELECT mu, sigma, wins, losses FROM player_ratings WHERE player_id = ? AND season_id = ?')
       .get(steamid, seasonId) as { mu: number; sigma: number; wins: number; losses: number } | undefined;
   if (seasonId === null) {
-    record = db.prepare(
-      `SELECT COALESCE(SUM(CASE WHEN m.winner = mp.team THEN 1 ELSE 0 END), 0) AS wins,
-              COALESCE(SUM(CASE WHEN m.winner IN ('a', 'b') AND m.winner != mp.team THEN 1 ELSE 0 END), 0) AS losses
-       FROM match_players mp JOIN matches m ON m.id = mp.match_id
-       WHERE mp.player_id = ? AND ${inScope}`,
-    ).get(steamid) as { wins: number; losses: number };
+    record = resultRecord(db, steamid, inScope);
   } else if (r) {
     record = { wins: r.wins, losses: r.losses };
   }
@@ -216,7 +296,7 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
   ).all(steamid, PROFILE_MATCH_LIMIT) as any[]).map((m) => ({
     id: m.id, campaign: m.campaign, endedAt: m.ended_at,
     teamAScore: m.team_a_score, teamBScore: m.team_b_score, team: m.team,
-    result: m.winner === 'draw' ? 'draw' : m.winner === m.team ? 'win' : 'loss',
+    result: resultFor(m.winner, m.team),
     ...matchSrChange(m.mu_after === null ? null : rulesOf(m.rh_season), m.game_no ?? undefined, m),
   }));
 
@@ -274,20 +354,7 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
     standings = playerStandings(db, seasonId, steamid);
   }
 
-  const statRows = db.prepare(
-    `SELECT mps.stat, SUM(mps.value) AS total
-     FROM match_player_stats mps JOIN matches m ON m.id = mps.match_id
-     WHERE mps.player_id = ? AND ${inScope}
-     GROUP BY mps.stat`,
-  ).all(steamid) as { stat: string; total: number }[];
-
-  const statTotals: Record<string, number> = {};
-  const privateTotals: Record<string, number> = {};
-  for (const r2 of statRows) {
-    const def = statDef(r2.stat);
-    if (!def) continue;
-    (def.visibility === 'self' ? privateTotals : statTotals)[r2.stat] = r2.total;
-  }
+  const { publicTotals: statTotals, privateTotals } = skillStatTotals(db, steamid, inScope);
   const isSelf = viewer === steamid;
 
   const fields = getProfileFields(db, steamid);
@@ -350,6 +417,10 @@ export function profileData(db: DB, steamid: string, viewer: string | null, scop
     // Public on purpose: the owner wants forfeiting allowed but visible.
     forfeits: forfeitRecord(db, steamid, inScope),
     totals, matches, history,
+    // Unranked queue games and Saferoom Night games: their own totals, stats
+    // and games list, in none of the numbers above and the same in every
+    // season view and Career.
+    unranked: unrankedProfile(db, steamid),
     statTotals,
     // Top-5 places in the season, per match, among ranked players. Keyed like
     // the stat bag plus `winrate` and `boomer_rate`. Empty in Career view:

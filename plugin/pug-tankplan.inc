@@ -35,6 +35,7 @@ bool g_bTankListShown;
 void TankPlanRegisterNatives()
 {
 	CreateNative("PUG_PlannedTank", Native_PlannedTank);
+	CreateNative("PUG_IsPlannedTank", Native_IsPlannedTank);
 }
 
 void TankPlanReset()
@@ -121,6 +122,23 @@ public int Native_PlannedTank(Handle plugin, int numParams)
 		g_sTankOrder[0] ? g_sTankOrder : "-", TankPlanSlotNow(),
 		c <= 0 ? "none (fallback) " : (r >= 0 && g_iRosterTankSlot[r] != 0) ? "" : "sub ", c > 0 ? c : 0);
 	return c;
+}
+
+/**
+ * 0.3.55 (owner 2026-12-06): l4dready marks the survivor who tanks this map next
+ * half (◇ on the ready panel). True when the client's roster slot is this map's
+ * slot in the order, whatever side he is on; quiet (no log), it runs every panel
+ * redraw. A sub has no slot, so he is never marked here.
+ */
+public int Native_IsPlannedTank(Handle plugin, int numParams)
+{
+	if (g_State != MS_Pending && g_State != MS_Live) return false;
+	int c = GetNativeCell(1);
+	if (c < 1 || c > MaxClients || !IsClientInGame(c)) return false;
+	int want = TankPlanSlotNow();
+	int r = g_iClientRoster[c];
+	if (want == 0 || r < 0 || Tourney_SlotOut(r)) return false;
+	return g_iRosterTankSlot[r] == want;
 }
 
 /**

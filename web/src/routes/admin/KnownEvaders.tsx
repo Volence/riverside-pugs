@@ -156,6 +156,42 @@ function EvaderCard({ p, busy, run, isAdmin }: { p: KnownEvader; busy: boolean; 
           </ul>
         </>
       )}
+      {(p.chatAlerts ?? []).length > 0 && (
+        <>
+          <p><strong>Chat style alerts</strong> <span class="muted">types like this person; read the chat, it is not proof</span></p>
+          <ul class="admin-list">
+            {(p.chatAlerts ?? []).map((a) => (
+              <li key={`chat-${a.steamid}`}>
+                <a href={fileUrl(a.steamid)}>{a.name}</a>{' '}
+                <span class="muted">
+                  #{a.rank} of {a.field} nearest to <a href={fileUrl(a.member)}>{a.memberName}</a> by chat style, {a.lines} lines
+                  {a.shared.length > 0 ? `, shared words: ${a.shared.join(' ')}` : ''}
+                  {a.matchId ? `, match #${a.matchId}` : ''}, {fmtTime(a.createdAt)}
+                </span>
+                {a.banned && <> <span class="admin-status admin-status--banned">banned</span></>}
+                {a.dismissed && <> <span class="chip">not them</span></>}
+                {!a.dismissed && !a.banned && (
+                  <>{' '}<button class="chip" type="button" disabled={busy}
+                    onClick={() => run(() => peopleApi.dismissFingerprint(p.id, a.steamid), {
+                      title: `${a.name} is not ${p.label}?`,
+                      body: `${a.name} is never alerted on or held as ${p.label} again, by chat style or press fingerprint. They are still checked against every other known evader.`,
+                      confirmLabel: 'Not them',
+                    })}>Not them</button></>
+                )}
+                {isAdmin && !a.banned && (
+                  <>{' '}<button class="btn btn--danger" type="button" disabled={busy}
+                    onClick={() => run(() => peopleApi.banSamePerson(p.id, a.steamid), {
+                      title: `Ban ${a.name} as ${p.label}?`,
+                      body: `A permanent ban, shown on the public ban list as ban evasion. ${a.name} and their Discord join ${p.label}'s record.`,
+                      confirmLabel: 'Ban as same person',
+                      danger: true,
+                    })}>Ban as same person</button></>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

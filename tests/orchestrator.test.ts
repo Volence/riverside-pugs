@@ -479,6 +479,63 @@ describe('RealOrchestrator', () => {
     expect(srv.cmds.some((c) => c.startsWith('sm_pug_endnote'))).toBe(false);
   });
 
+  it('finishMatch posts the final line for a PUG but not for a Saferoom game', async () => {
+    for (const saferoom of [false, true]) {
+      db = openDb(':memory:');
+      const mid = 1;
+      const dump = [
+        `DUMP match=${mid}`,
+        'MAP map=l4d_hospital01 a=245 b=310',
+        ...IDS.map((id, i) => `STAT steamid=${id} team=${i < 4 ? 'a' : 'b'} sidmg=1 sikill=0 ck=0 ff=0 rev=0`),
+        'END winner=b a=245 b=310',
+      ].join('\n');
+      const srv = await fakeServer(dump);
+      cleanup.push(srv.close);
+      addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+      const listener = new LogListener(() => {});
+      await listener.listen(0);
+      cleanup.push(() => listener.close());
+      const posts: string[] = [];
+      const orch = new RealOrchestrator({
+        db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+        notify: (m) => { posts.push(m); },
+      });
+      const realMid = seedMatch(db);
+      await orch.setupMatch(realMid);
+      if (saferoom) db.prepare('UPDATE matches SET saferoom_game_id = 1 WHERE id = ?').run(realMid);
+      posts.length = 0;
+      expect(await orch.finishMatch(realMid)).toBe('completed');
+      expect(posts.some((m) => m.includes('final:'))).toBe(!saferoom);
+    }
+  });
+
+  it('the PUG feed says Unranked #N when an unranked match goes live and ends', async () => {
+    const dump = [
+      'DUMP match=1', 'MAP map=l4d_hospital01 a=245 b=310',
+      ...IDS.map((id, i) => `STAT steamid=${id} team=${i < 4 ? 'a' : 'b'} sidmg=1 sikill=0 ck=0 ff=0 rev=0`),
+      'END winner=b a=245 b=310',
+    ].join('\n');
+    const srv = await fakeServer(dump);
+    cleanup.push(srv.close);
+    addServer(db, { name: 's', host: '127.0.0.1', port: 27015, rconPort: srv.port, rconPassword: 'secret' });
+    const listener = new LogListener(() => {});
+    await listener.listen(0);
+    cleanup.push(() => listener.close());
+    const posts: string[] = [];
+    const orch = new RealOrchestrator({
+      db, listener, logPublicAddress: '127.0.0.1:27500', releaser: new ServerReleaser(db, async () => {}), makeRcon: (o) => o,
+      notify: (m) => { posts.push(m); },
+    });
+    const mid = seedMatch(db);
+    db.prepare("UPDATE matches SET kind = 'unranked', origin = 'queue' WHERE id = ?").run(mid);
+    await orch.setupMatch(mid);
+    expect(await orch.finishMatch(mid)).toBe('completed');
+    expect(posts).toEqual([
+      `🎮 Unranked #${mid} is live: No Mercy on s`,
+      `🏁 Unranked #${mid} final: Team A 245, Team B 310. Team B wins!`,
+    ]);
+  });
+
   it('finishMatch requeues who asked and sends each player their end note before sm_pug_abort', async () => {
     const mid = 1;
     const dump = [
@@ -1009,6 +1066,16 @@ describe('readyNotice', () => {
     expect(readyNotice(db, mid)).toBe(`S2 H?t quit - PUG #${mid}`);
     db.prepare('UPDATE seasons SET name = ? WHERE id = ?').run('   ', currentSeasonId(db));
     expect(readyNotice(db, mid)).toBe(`Riverside PUG #${mid}`);
+  });
+
+  it('readyNotice says Unranked #N for an unranked match', () => {
+    const db = openDb(':memory:');
+    const id = 1234;
+    db.prepare("INSERT INTO matches (id, season_id, state, campaign, kind, origin) VALUES (?, ?, 'configuring', 'no_mercy', 'unranked', 'queue')")
+      .run(id, currentSeasonId(db));
+    // No season name: an Unranked game is not part of the season.
+    expect(readyNoticeOf(db, id, 'Season 1: Wrong Way')).toEqual({ stock: 'Unranked #1234', hr: 'Unranked #1234 - Health-run scoring' });
+    expect(readyNoticeOf(db, id, '   ')).toEqual({ stock: 'Unranked #1234', hr: 'Unranked #1234 - Health-run scoring' });
   });
 
   it('appends health-run scoring to the stock line, within l4dready\'s 63 bytes', () => {

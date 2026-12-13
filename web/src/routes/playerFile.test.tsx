@@ -265,6 +265,21 @@ describe('the Player File', () => {
     await waitFor(() => expect(mockAdmin.liftTimeout).toHaveBeenCalledWith(P));
   });
 
+  it('marks an unranked offense in the standing list', async () => {
+    const base = file();
+    mockPeople.file.mockResolvedValue(file({ sections: { ...base.sections, standing: { ...base.sections.standing, penalties: [
+      { id: 2, kind: 'ready_fail', matchId: null, createdAt: '2026-09-11T00:00:00.000Z', clearedBy: null, clearedAt: null, queue: 'unranked' },
+      { id: 1, kind: 'no_show', matchId: 8, createdAt: '2026-09-10T00:00:00.000Z', clearedBy: null, clearedAt: null, queue: 'ranked' },
+    ] } } }));
+    render(<PlayerFile steamid={P} me="76561199000000009" />);
+    await screen.findByRole('heading', { name: /griefer/ });
+    const rows = [...document.querySelectorAll('.file-rows li')]
+      .filter((li) => /Missed ready check|No-show/.test(li.textContent ?? ''));
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0] as HTMLElement).getByText('Unranked')).toBeTruthy();
+    expect(rows[1].textContent).not.toContain('Unranked');
+  });
+
   // Owner 2026-11-03: a duo queue block folds beside the ban, same lengths.
   it('blocks from duo from the standing banner, after unfolding its form', async () => {
     render(<><PlayerFile steamid={P} me="76561199000000009" /><ConfirmHost /></>);

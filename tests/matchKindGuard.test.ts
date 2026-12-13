@@ -39,21 +39,46 @@ const ALLOWED: Record<string, number> = {
   'src/widgets.ts': 1,              // live widget's final hold: any public match /live showed, every kind
   'src/streamsView.ts': 1,          // Streams lists recent players: a scrim or tournament match is playing too
   'src/scoreCheck.ts': 1,           // token to match for a score line, every kind (a scrim's scores are checked too)
+  'src/saferoom/runner.ts': 1,      // one Saferoom game's own completed campaigns (saferoom_game_id): first-side swap, never a PUG count
 };
 
 const RAW = /state\s*=\s*'completed'|state\s+IN\s*\([^)]*'completed'/g;
 
+/**
+ * A raw origin = 'queue' test (SQL `=`, JS `===` or `!==`) also takes
+ * Unranked queue games. Ranked readers use rankedQueueMatch(), readers that
+ * mean either queue use anyQueueMatch() (src/matchKinds.ts). Counts are per
+ * file, as above.
+ */
+const ORIGIN_ALLOWED: Record<string, number> = {
+  'src/matchKinds.ts': 2,      // rankedQueueMatch / anyQueueMatch themselves
+  'src/healthRunMode.ts': 1,   // healthRunEligible: kind checked in the same expression
+  'src/routes/cast.ts': 1,     // caster connect line; the live list query above it picks the kinds
+};
+
+const ORIGIN = /origin\s*(?:={1,3}|!==?)\s*'queue'/g;
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const walk = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
+  .flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : e.name.endsWith('.ts') ? [`${dir}/${e.name}`] : []));
+
+function overAllowance(re: RegExp, allowed: Record<string, number>): [string, number][] {
+  const found: Record<string, number> = {};
+  for (const f of walk('src')) {
+    const n = (readFileSync(join(root, f), 'utf8').match(re) ?? []).length;
+    if (n > 0) found[f] = n;
+  }
+  return Object.entries(found).filter(([f, n]) => n > (allowed[f] ?? 0));
+}
+
 describe('completed-match filters', () => {
   it('only allowlisted files keep raw filters, and no more of them than allowed', () => {
-    const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-    const walk = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true })
-      .flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : e.name.endsWith('.ts') ? [`${dir}/${e.name}`] : []));
-    const found: Record<string, number> = {};
-    for (const f of walk('src')) {
-      const n = (readFileSync(join(root, f), 'utf8').match(RAW) ?? []).length;
-      if (n > 0) found[f] = n;
-    }
-    const offenders = Object.entries(found).filter(([f, n]) => n > (ALLOWED[f] ?? 0));
+    const offenders = overAllowance(RAW, ALLOWED);
+    expect(offenders).toEqual([]);
+  });
+
+  it("only allowlisted files test origin = 'queue' by hand", () => {
+    const offenders = overAllowance(ORIGIN, ORIGIN_ALLOWED);
     expect(offenders).toEqual([]);
   });
 });

@@ -105,6 +105,7 @@ import { lilacReasonDetail } from './logParse.js';
 import { ignoredOf, markIgnoredLilac } from './lilacIgnore.js';
 import { inputThresholds, recordInputBurst, recordInputCap, scanEndedMatches } from './inputBursts.js';
 import { runFingerprintCheck } from './fingerprintCheck.js';
+import { runChatStyleCheck } from './chatStyleCheck.js';
 import { getServer, resolveServerBySource, isKnownServerAddress, type ServerRow } from './serverPool.js';
 import { resetMap, problemText } from './matchTeardown.js';
 import { makeServerCleaner } from './serverCleaner.js';
@@ -148,6 +149,7 @@ import { recordDataFeed, resetRoundFeeds } from './dataFeeds.js';
 import { recordPing } from './serverPick.js';
 import { recordPlayerConnect, reapNoShowMatches } from './noShow.js';
 import { noteMatchAborted, subscribeMatchAborts } from './matchAborts.js';
+import { queueModeOfMatch } from './queueMode.js';
 import { recordPresenceLine, sweepPresence } from './presence.js';
 import { sweepSlowReadyups } from './slowReadyup.js';
 import { recordMatchDemos } from './demos.js';
@@ -194,6 +196,9 @@ import { BookingVoice } from './bookings/voice.js';
 import { Notifier } from './notify/notify.js';
 import { bookingRoutes } from './routes/bookings.js';
 import { adminBookingRoutes } from './routes/adminBookings.js';
+import { adminSaferoomRoutes } from './routes/adminSaferoom.js';
+import { SaferoomRunner } from './saferoom/runner.js';
+import { SaferoomVoice } from './saferoom/voice.js';
 import { adminEventRoutes } from './routes/adminEvents.js';
 import { adminRulesetRoutes } from './routes/adminRulesets.js';
 import { ScrimBoard, TICK_MS as SCRIM_TICK_MS } from './scrims/board.js';
@@ -1895,12 +1900,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Before the bot starts, so restored lobbies keep their Discord cards.
   matchmaker.restore();
   // Every abort path reports to src/matchAborts.ts; this is where the
-  // blameless go back to the front of the queue. The refresh is for the
+  // blameless go back to the front of the queue the match came from (by its
+  // kind); a match no queue made puts nobody back. The refresh is for the
   // notice, which the abort paths that do not broadcast (the reapers) would
   // otherwise leave unseen until the next unrelated change.
   const offMatchAborts = subscribeMatchAborts((e) => {
     if (e.db !== deps.db) return undefined;
-    const back = matchmaker.requeueAfterAbort(e.requeueIds);
+    const mode = queueModeOfMatch(e.db, e.matchId);
+    if (mode === null) return [];
+    const back = matchmaker.requeueAfterAbort(e.requeueIds, mode);
     hub.broadcast('refresh');
     return back;
   });
@@ -2023,9 +2031,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     try {
       // Match-level input signatures run once a match is over.
-      // The evader fingerprint check rides the same once-per-ended-match claim.
+      // The evader fingerprint check rides the same once-per-ended-match claim,
+      // then the chat style check (after it: a press alert for the same
+      // person makes the chat post ping).
       for (const d of scanEndedMatches(deps.db, inputThresholds(deps.db), new Date(), undefined,
-        (matchId) => { runFingerprintCheck(deps.db, matchId); })) {
+        (matchId) => { runFingerprintCheck(deps.db, matchId); runChatStyleCheck(deps.db, matchId); })) {
         publishAdminEvent({ kind: 'input_flag', steamid: d.steamid, matchId: d.matchId, signature: d.signature, detail: d.note });
       }
     } catch (err) {
@@ -2406,6 +2416,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     clearInterval(practiceTick);
     practiceLeases.stop();
     clearInterval(bookingTick);
+    saferoomRunner.stop();
     clearInterval(scrimTick);
     clearInterval(eventTick);
     clearInterval(presenceSweep);
@@ -2701,6 +2712,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   bookingTick.unref();
   await app.register(bookingRoutes, { db: deps.db, runner: bookingRunner, notifier, publicUrl: deps.config.publicUrl });
   await app.register(adminBookingRoutes, { db: deps.db, runner: bookingRunner });
+  // Saferoom Nights: admin-run casual games on pool boxes. Its own runner,
+  // built like the booking runner: the release passes `saferoom: true`, the
+  // only release the releaser lets through on a Saferoom-held box.
+  const saferoomRunner = new SaferoomRunner({
+    db: deps.db,
+    rcon: deps.bookingRcon ?? realServerRcon,
+    // A lost game's box is marked gone first; `gone` passes the releaser's gone check.
+    release: (serverId, opts) => new Promise<boolean>((resolve) => {
+      releaser.release(serverId, { restart: true, forceRestart: true, saferoom: true, gone: opts?.gone === true }, resolve);
+    }),
+    restart: (server) => restarter.restart(server),
+    freed: () => holdFreed(),
+    voice: new SaferoomVoice({ db: deps.db, voice: () => bot?.transport?.voice ?? null }),
+    logPublicAddress: deps.config.logPublicAddress,
+    unregisterToken: (token) => logListener?.unregister(token),
+  });
+  saferoomRunner.start();
+  // A waiting game gets a look at a box the moment one frees, not at the next tick.
+  releaser.onFreed(() => { void saferoomRunner.tick().catch(() => {}); });
+  await app.register(adminSaferoomRoutes, { db: deps.db, runner: saferoomRunner });
 
   // Tournaments plan T3a: the match room clock. Overdue deadlines from
   // before this start get their full length again (Ruling 16), then every

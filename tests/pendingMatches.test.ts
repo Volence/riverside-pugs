@@ -11,6 +11,13 @@ function configuringMatch(db: DB): number {
   );
 }
 
+function configuringMatchOfKind(db: DB, kind: 'pug' | 'unranked'): number {
+  return Number(
+    db.prepare("INSERT INTO matches (season_id, state, campaign, kind) VALUES (?, 'configuring', 'no_mercy', ?)")
+      .run(currentSeasonId(db), kind).lastInsertRowid,
+  );
+}
+
 describe('PendingMatches', () => {
   it('retries the oldest waiting match when a box frees', async () => {
     const db = openDb(':memory:');
@@ -26,6 +33,27 @@ describe('PendingMatches', () => {
 
     expect(tried).toEqual([a]);
     expect(pending.size()).toBe(1);
+  });
+
+  it('drain retries the oldest waiting ranked match before an older unranked one', async () => {
+    const db = openDb(':memory:');
+    const u = configuringMatchOfKind(db, 'unranked');
+    const r = configuringMatchOfKind(db, 'pug');
+    expect(u).toBeLessThan(r);
+    const tried: number[] = [];
+    const pending = new PendingMatches(db, async (id) => { tried.push(id); });
+
+    pending.add(u);
+    pending.add(r);
+    pending.drain();
+    await new Promise((res) => setImmediate(res));
+    expect(tried).toEqual([r]);
+    expect(pending.size()).toBe(1);
+
+    pending.drain();
+    await new Promise((res) => setImmediate(res));
+    expect(tried).toEqual([r, u]);
+    expect(pending.size()).toBe(0);
   });
 
   it('does not retry a match that is no longer configuring', async () => {

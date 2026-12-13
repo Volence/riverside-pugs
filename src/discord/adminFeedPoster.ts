@@ -108,9 +108,10 @@ export class AdminFeedPoster {
       case 'admin_action': return { text: this.actionText(e), color: COLOR.action };
       case 'penalty': {
         const t = activeTimeout(this.deps.db, e.steamid);
+        const unranked = e.queue === 'unranked';
         const what = e.penalty === 'no_show'
-          ? `never connected to match${e.matchId ? ` [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})` : ''}`
-          : 'missed a ready check';
+          ? `never connected to ${unranked ? 'Unranked ' : ''}match${e.matchId ? ` [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})` : ''}`
+          : unranked ? 'missed an Unranked ready check' : 'missed a ready check';
         const minutes = t ? Math.round((t.until.getTime() - Date.now()) / 60_000) : 0;
         // The timeout is whichever ladder ends later, which need not be the
         // kind this line is about, so it says which one it is counting.
@@ -435,6 +436,28 @@ export class AdminFeedPoster {
             + `A fingerprint alone is not proof. [File](${this.file(e.steamid)}) · [Alts](${desk})${table}${conns}`, 3900),
           color: COLOR.problem,
           ping: e.level !== 'alert',
+        };
+      }
+      case 'chat_style_match': {
+        const desk = `${this.deps.publicUrl}/admin/people/alts`;
+        const clipTo = (v: string, n: number) => (v.length > n ? `${v.slice(0, n - 3)}...` : v);
+        const label = `**${escapeName(clipTo(e.personLabel, 40))}**`;
+        const head = e.alsoFingerprint ? '**Chat style match, press fingerprint too:**' : 'Chat style match:';
+        const words = e.shared.length
+          ? ` Shared words: ${e.shared.map((w) => `\`${w.replace(/`/g, "'")}\``).join(' ')}.`
+          : '';
+        const nearest = e.nearest.map((n) => `${this.name(n.steamid)}${n.evader ? ' (evader)' : ''}`).join(', ');
+        const steamNames = e.steamNames === undefined ? ''
+          : e.steamNames.length === 0 ? ' Earlier Steam names: none.'
+            : ` Earlier Steam names: ${e.steamNames.map((n) => `\`${clipTo(n, 40).replace(/`/g, "'")}\``).join(', ')}.`;
+        return {
+          text: clipTo(`${head} ${this.name(e.steamid)} types like known evader ${label}: their account `
+            + `${this.name(e.member)} is #${e.rank} nearest of ${e.field} by chat style, from ${e.lines} typed lines `
+            + `(match [#${e.matchId}](${this.deps.publicUrl}/match/${e.matchId})).${words} Nearest: ${nearest}.${steamNames} `
+            + 'Nothing was done to the account. Chat style alone is not proof: read the chat. '
+            + `[File](${this.file(e.steamid)}) · [Alts](${desk})`, 3900),
+          color: COLOR.problem,
+          ping: e.alsoFingerprint,
         };
       }
       case 'rename_digest': {

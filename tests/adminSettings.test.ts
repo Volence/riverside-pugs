@@ -54,6 +54,19 @@ describe('settings schema', () => {
   // A moderator's Discord timeout cap comes from this same setting (see
   // discordSanctions.ts checkDiscordSanction), so its help text must say so
   // rather than only describing the server ban it was named for.
+  it('has the Saferoom Night settings with their ranges and defaults', () => {
+    const defs = SETTINGS_SCHEMA.filter((d) => d.group === 'Saferoom Night');
+    expect(defs.map((d) => [d.key, d.type])).toEqual([
+      ['saferoom_empty_minutes', { kind: 'int', min: 5, max: 60 }],
+      ['saferoom_max_games', { kind: 'int', min: 1, max: 6 }],
+    ]);
+    expect(getSetting(db, 'saferoom_empty_minutes')).toBe('15');
+    expect(getSetting(db, 'saferoom_max_games')).toBe('4');
+    expect(validateSetting('saferoom_max_games', '7').ok).toBe(false);
+    expect(validateSetting('saferoom_empty_minutes', '4').ok).toBe(false);
+    for (const d of defs) expect(d.help).not.toMatch(/\u2014/);
+  });
+
   it('says the mod ban cap also bounds a moderator\'s Discord timeouts', () => {
     const def = SETTINGS_SCHEMA.find((d) => d.key === 'ticket_mod_ban_max_minutes');
     expect(def?.help).toMatch(/time out a Discord-only person/);

@@ -83,6 +83,8 @@ export interface LobbySnapshot {
   downloads?: string[];
   /** This pop will be scored with health-run scoring; absent from an older server. */
   healthRun?: boolean;
+  /** Which queue this pop came from; absent from an older server (ranked). */
+  mode?: QueueMode;
 }
 
 /** A queue timeout being served. `offenses` counts the ladder named by
@@ -113,7 +115,14 @@ export interface PublicQueue {
   sideGamesEnabled?: boolean;
   /** Queued duos as steamid pairs. Optional: an older server sends none. */
   duos?: [string, string][];
+  /** The Unranked queue in the same public shape; null while its switch is
+   *  off. Optional: an older server sends none. */
+  unranked?: { count: number; players: NamedPlayer[]; phase: LobbyPhase | null; duos: [string, string][] } | null;
 }
+
+/** The two queues: ranked makes PUGs, Unranked makes practice matches that
+ *  never touch rating. */
+export type QueueMode = 'ranked' | 'unranked';
 
 export interface StateSnapshot {
   queue: {
@@ -121,6 +130,12 @@ export interface StateSnapshot {
     /** Queued duos as steamid pairs. Optional: an older server sends none. */
     duos?: [string, string][];
   };
+  /** The Unranked queue; null while its switch is off (and absent from an
+   *  older server), when the page shows no Unranked panel. `guardAt` is the
+   *  ranked queue size at which Unranked gives way. */
+  unrankedQueue?: {
+    count: number; joined: boolean; players: NamedPlayer[]; duos: [string, string][]; guardAt: number;
+  } | null;
   lobby: LobbySnapshot | null;
   match: {
     id: number;
@@ -142,6 +157,8 @@ export interface StateSnapshot {
     /** Scored with health-run scoring: the page says so before they play.
      *  Optional: an older server sends none. */
     healthRun?: boolean;
+    /** An Unranked match: no rating. Optional: an older server sends none. */
+    unranked?: boolean;
   } | null;
   /** A queue timeout the viewer is serving (missed ready checks, no-shows). */
   timeout?: QueueTimeout | null;
@@ -158,9 +175,14 @@ export interface StateSnapshot {
    *  queue, which took the viewer out too. Optional: an older server sends none. */
   /** `duoNoRequeue` is the viewer's duo partner when the viewer asked to queue
    *  again after a match and the partner did not, so neither went back. */
+  /** `mode` is 'unranked' when the notice is about the Unranked queue or an
+   *  Unranked pop, absent for ranked. `unrankedGuard` is set when the ranked
+   *  guard took the viewer out of Unranked, ranked being at `rankedCount`.
+   *  `unrankedClosed` is set when the Unranked switch was turned off and
+   *  took the viewer out of that queue, or kept them from going back in. */
   lobbyNotice?: {
     notReady: NamedPlayer[]; youWereReady: boolean; removed?: NamedPlayer; cancelled?: true; duoMissed?: NamedPlayer;
-    duoNoRequeue?: NamedPlayer;
+    duoNoRequeue?: NamedPlayer; mode?: 'unranked'; unrankedGuard?: { rankedCount: number }; unrankedClosed?: true;
   } | null;
   /** The viewer's duo and invites; null while the duo queue is off.
    *  Optional: an older server sends none. */
@@ -451,12 +473,21 @@ export interface MatchSummary {
   players?: { a: MatchListPlayer[]; b: MatchListPlayer[] };
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
+  /** The match kind; 'unranked' is labelled Unranked. Absent from an older
+   *  server, which is read as a PUG. */
+  kind?: 'pug' | 'scrim' | 'tournament' | 'unranked';
   /** Each side's top-rated player going in (else the first rostered), so a
    *  list of many matches can name a side: "alice's team". Null for a side
    *  with nobody rostered. */
   teamALead?: string | null;
   teamBLead?: string | null;
 }
+
+/** Which Saferoom Night, and which game of it, an unranked casual match was. */
+export interface SaferoomOf { nightDate: string; game: number }
 
 export interface MatchListPlayer { steamid: string; name: string; avatar: string | null }
 
@@ -592,6 +623,9 @@ export interface MatchPause {
 }
 export interface LiveMatch {
   id: number;
+  /** The match kind; 'unranked' is labelled Unranked. Optional: an older
+   *  server sends none. */
+  kind?: string;
   campaign: string;
   currentMap: string | null;
   teamA: LivePlayer[];
@@ -790,7 +824,7 @@ export interface MatchDetail {
      *  restart, null when it was never restored. */
     restoredAtMap: number | null;
     /** Optional for an older server, which is read as a PUG. */
-    kind?: 'pug' | 'scrim' | 'tournament';
+    kind?: 'pug' | 'scrim' | 'tournament' | 'unranked';
   };
   maps: {
     ordinal: number; map: string; teamAScore: number; teamBScore: number;
@@ -836,6 +870,9 @@ export interface MatchDetail {
   abortWho?: AbortWho;
   /** A scrim or tournament game's team names and event; absent for a PUG. */
   booked?: BookedSides;
+  /** A Saferoom Night game's night (YYYY-MM-DD) and game number; null for
+   *  any other match, absent from an older server. */
+  saferoom?: SaferoomOf | null;
   /** Per-round side attribution. An empty array means this match predates
    *  round capture, which is NOT the same as a match that had no rounds. */
   rounds: {
@@ -970,6 +1007,15 @@ export interface ProfileMatch extends MatchSummary {
   srDelta: number | null;
   placement?: GamePhase | null;
   placedRank?: string | null;
+}
+
+/** src/playerQueries.ts UnrankedProfile: a profile's Unranked section. */
+export interface UnrankedProfile {
+  totals: { games: number; wins: number; losses: number; siDamage: number; siKills: number; commonKills: number; ffDealt: number; revives: number };
+  /** Public skill-stat totals, keyed by stat. */
+  statTotals: Record<string, number>;
+  /** Newest first; `saferoom` marks a Saferoom Night game. */
+  matches: (ProfileMatch & { saferoom: boolean })[];
 }
 
 export interface SocialLink {
@@ -1142,6 +1188,10 @@ export interface Profile {
     revives: number;
   };
   matches: ProfileMatch[];
+  /** Unranked queue games and Saferoom Night games, in none of the numbers
+   *  above and the same in every season view. Optional so an older response
+   *  still renders. */
+  unranked?: UnrankedProfile;
   /** Events played, newest first. Optional so an older response still renders. */
   events?: ProfileEvent[];
   history: { matchId: number; sr: number }[];
@@ -1328,7 +1378,12 @@ export interface AdminPlayerDetail extends AdminPlayerRow {
   bans: AdminBan[];
   notes: { id: number; authorId: string; authorName: string | null; text: string; createdAt: string }[];
   matches: { id: number; campaign: string; state: string; endedAt: string | null; winner: string | null; team: string; connectedAt: string | null }[];
-  penalties: { id: number; kind: string; matchId: number | null; createdAt: string; clearedBy: string | null; clearedAt: string | null }[];
+  /** `queue`: which queue the offense came from (both share one record).
+   *  Absent from an older server, which only had ranked. */
+  penalties: {
+    id: number; kind: string; matchId: number | null; createdAt: string; clearedBy: string | null; clearedAt: string | null;
+    queue?: 'ranked' | 'unranked';
+  }[];
   timeout: QueueTimeout | null;
   tickets: TicketSummary[];
   /** Connects that ended before the player was in game, on a map that forced
@@ -1454,6 +1509,10 @@ export interface AdminOverview {
      *  server with it, so the abort dialog reads this to say so and skip
      *  the leave-out boxes. Optional for an older server. */
     bookingId?: number | null;
+    /** The Saferoom game this match belongs to, or null. Its abort keeps the
+     *  server with the night: no requeue, no abandon boxes. Optional for an
+     *  older server. */
+    saferoomGameId?: number | null;
     /** Why the ping chooser gave this match its server (src/serverPick.ts);
      *  null when it did not run. Optional for an older server. */
     serverPickNote?: string | null;
@@ -1486,10 +1545,15 @@ export interface AdminOverview {
   }[];
   voided: { id: number; campaign: string; voidedAt: string; voidReason: string }[];
   queue: NamedPlayer[];
+  /** The Unranked queue, null while its switch is off. Optional only for a
+   *  browser holding new JS against an older server. */
+  unrankedQueue?: NamedPlayer[] | null;
   /** Pops in progress (ready check or campaign vote), for Cancel pop.
    *  Optional only for a browser holding new JS against an older server. */
   lobbies?: {
     id: string; phase: 'ready_check' | 'map_vote'; deadline: number; players: (NamedPlayer & { ready: boolean })[];
+    /** The queue it popped from; absent from an older server (ranked). */
+    mode?: QueueMode;
     /** Health-run lobby pick (src/healthRunPicks.ts lobbyPickView); absent from an older server. */
     healthRun?: LobbyHealthRun;
   }[];
@@ -1550,6 +1614,9 @@ export interface LiveBoardMatch {
   /** The booking this game belongs to, or null for a PUG. Optional only for
    *  a browser holding new JS against an older server. */
   bookingId?: number | null;
+  /** The Saferoom game this match belongs to, or null. Optional only for a
+   *  browser holding new JS against an older server. */
+  saferoomGameId?: number | null;
   /** The night mode look the server last rolled for this match (title like
    *  "Storm", layers from the plugin's log line). Null before the first line;
    *  optional only for a browser holding new JS against an older server. */
@@ -2457,6 +2524,11 @@ export interface KnownEvader {
     /** Staff said "Not them". Optional for an older server. */
     dismissed?: boolean;
   }[];
+  /** Chat style matches. Optional for an older server. */
+  chatAlerts?: {
+    steamid: string; name: string; rank: number; field: number; member: string; memberName: string; lines: number;
+    shared: string[]; matchId: number | null; createdAt: string; banned: boolean; dismissed: boolean;
+  }[];
 }
 
 /** One watched connection. The address itself is never stored or shown. */
@@ -2592,7 +2664,7 @@ export interface ModCallView {
 }
 
 /** Server chat (src/routes/serverChat.ts). */
-export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
+export interface ChatServerView { id: number; name: string; state: 'match' | 'booking' | 'saferoom' | 'practice' | 'side' | 'idle' | 'offline'; lastAt: number | null }
 export interface ChatLineView {
   id: number; at: number; kind: 'say' | 'staff_in' | 'staff_out'; steamid: string | null; name: string | null;
   team: number | null; scope: 'all' | 'team' | null; message: string; matchId: number | null;
@@ -3380,6 +3452,43 @@ export interface AdminBookingRow {
 /** src/routes/adminBookings.ts: the scrim cap and PUG reserve (each per region), and the scrims holding a box per region (server priority Ruling 9). */
 export interface AdminBookingPriority { scrimMax: number; pugReserve: number; regions: { region: string; scrimsHolding: number }[] }
 
+/** src/saferoom/runner.ts SaferoomView, as GET /api/admin/saferoom serves it. */
+export type SaferoomGameState = 'waiting' | 'setting_up' | 'lobby' | 'live' | 'between' | 'ending' | 'ended';
+export interface SaferoomPerson { steamid: string; name: string; here: boolean }
+export interface SaferoomGameView {
+  id: number;
+  number: number;
+  server: { id: number; name: string } | null;
+  state: SaferoomGameState;
+  campaign: string | null;
+  map: string | null;
+  /** Console line `password <pw>; connect host:port`; null with no box or once ended. */
+  connect: string | null;
+  matchId: number | null;
+  /** Of each side, how many are on the box right now. */
+  onTeams: { a: number; b: number };
+  a: SaferoomPerson[];
+  b: SaferoomPerson[];
+  unassigned: SaferoomPerson[];
+  voice: { a: string | null; b: string | null };
+}
+export interface SaferoomView {
+  nightId: number;
+  startedAt: string;
+  password: string;
+  games: SaferoomGameView[];
+  meetup: string | null;
+  voiceWarning: string | null;
+}
+/** src/routes/adminSaferoom.ts GET. `maxGames` is optional: the panel
+ *  falls back to the saferoom_max_games default (4) without it. */
+export interface AdminSaferoom {
+  view: SaferoomView | null;
+  boxes: { id: number; name: string; free: boolean }[];
+  campaigns: { slug: string; name: string }[];
+  maxGames?: number;
+}
+
 /** src/routes/adminEvents.ts */
 export interface AdminEventRow {
   id: number; slug: string; name: string; status: EventStatus; entryKind: EntryKind; startsAt: string; stages: number; updatedAt: string;
@@ -3587,7 +3696,7 @@ export const adminApi = {
   serverIdlePasswordRead: (id: number) => post<{ ok: true }>(`/api/admin/servers/${id}/idle-password/read`),
   serverSourcetv: (id: number, enabled: boolean, port: string, password: string) =>
     post(`/api/admin/servers/${id}/sourcetv`, { enabled, port, password }),
-  queueRemove: (steamid: string) => post('/api/admin/queue/remove', { steamid }),
+  queueRemove: (steamid: string, mode?: QueueMode) => post('/api/admin/queue/remove', mode ? { steamid, mode } : { steamid }),
   /** Cancel a pop at any phase; `exclude` are players not to put back in the queue. */
   cancelPop: (lobbyId: string, exclude: string[]) => post('/api/admin/queue/cancel-pop', { lobbyId, exclude }),
   setLobbyHealthRun: (lobbyId: string, picked: boolean) => post<{ ok: true; picked: boolean }>(`/api/admin/lobbies/${encodeURIComponent(lobbyId)}/health-run`, { picked }),
@@ -3609,6 +3718,14 @@ export const adminApi = {
   /** +1 campaign, staff side: a named campaign is appended to the playlist. */
   extendBooking: (id: number, campaign?: string) => post(`/api/admin/bookings/${id}/extend`, campaign ? { campaign } : {}),
   endBooking: (id: number) => post(`/api/admin/bookings/${id}/end`),
+  /** Saferoom Night (src/routes/adminSaferoom.ts). */
+  saferoom: (signal?: AbortSignal) => get<AdminSaferoom>('/api/admin/saferoom', signal),
+  saferoomStart: (games: number) => post('/api/admin/saferoom/start', { games }),
+  saferoomAddGame: (serverId?: number) => post('/api/admin/saferoom/games', serverId === undefined ? {} : { serverId }),
+  saferoomEndGame: (id: number) => post(`/api/admin/saferoom/games/${id}/end`),
+  saferoomCampaign: (id: number, slug: string) => post(`/api/admin/saferoom/games/${id}/campaign`, { slug }),
+  saferoomSide: (body: { steamid: string; side: 'a' | 'b' | null; gameId?: number }) => post('/api/admin/saferoom/side', body),
+  saferoomClose: () => post('/api/admin/saferoom/close'),
   /** Staff excuse a side's late cancel or no-show (plan 2), with an optional note. */
   excuseBooking: (id: number, side: BookingSide, note: string) => post(`/api/admin/bookings/${id}/excuse`, { side, note }),
   /** Staff add someone to a side: accepted at once, no invite. */
@@ -4119,8 +4236,9 @@ export const api = {
     get<{ community: WrappedCommunity; me: WrappedPlayer | null; loggedIn: boolean }>(`/api/wrapped/${season}`, signal),
   wrappedPlayer: (season: number, steamid: string, signal?: AbortSignal) =>
     get<{ community: WrappedCommunity; player: WrappedPlayer }>(`/api/wrapped/${season}/${encodeURIComponent(steamid)}`, signal),
-  joinQueue: () => post('/api/queue/join'),
-  leaveQueue: () => post('/api/queue/leave'),
+  /** No mode (ranked) sends no body, as it always has. */
+  joinQueue: (mode?: QueueMode) => post('/api/queue/join', mode ? { mode } : undefined),
+  leaveQueue: (mode?: QueueMode) => post('/api/queue/leave', mode ? { mode } : undefined),
   setRequeue: (matchId: number, on: boolean) => post('/api/queue/requeue', { matchId, on }),
   duoInvite: (steamid: string) => post<{ ok: true; inviteId: number }>('/api/duo/invite', { steamid }),
   duoAccept: (id: number) => post(`/api/duo/invites/${id}/accept`),

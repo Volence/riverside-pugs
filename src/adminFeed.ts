@@ -16,7 +16,8 @@ export type AdminEvent =
   // whether the report opened the ticket or joined one.
   | { kind: 'report'; ticketId: number; targetId: string | null; targetName: string; reporterId: string | null; reporterName: string; category: string; created: boolean }
   | { kind: 'admin_action'; adminId: string; action: string; target: string; detail: Record<string, unknown> }
-  | { kind: 'penalty'; steamid: string; penalty: 'ready_fail' | 'no_show'; matchId: number | null }
+  // `queue` only for an Unranked offense: the line says so. A ranked event is unchanged.
+  | { kind: 'penalty'; steamid: string; penalty: 'ready_fail' | 'no_show'; matchId: number | null; queue?: 'unranked' }
   | { kind: 'account'; steamid: string; what: 'linked' | 'activated'; discordName?: string }
   // `link` is a site path the Discord poster turns into a link.
   | { kind: 'problem'; text: string; matchId?: number; link?: { label: string; path: string } }
@@ -140,6 +141,18 @@ export type AdminEvent =
     medians: { cls: string; candidate: number | null; person: number | null }[];
     connections: { country: string | null; asOrg: string | null; vpn: boolean }[];
   }
+  // A new account's typed chat ranks a known evader's account among its
+  // nearest (src/chatStyleCheck.ts). Alert only; pings when the account
+  // already has a press fingerprint alert for the same person. Once per
+  // account and person. "Types like", never proof, and every post says so.
+  | {
+    kind: 'chat_style_match'; steamid: string; matchId: number; personId: number; personLabel: string;
+    rank: number; field: number; member: string; memberName: string; lines: number; shared: string[];
+    alsoFingerprint: boolean; nearest: { steamid: string; evader: boolean }[];
+    /** The account's earlier Steam names, newest first (src/steamAliases.ts).
+     *  Absent when Steam did not answer; [] when it has none. */
+    steamNames?: string[];
+  }
   /** A ban appeal was filed, or denied at once for a slur. Quiet appeals
    *  (by staff, or from a restricted ticket) never publish this. */
   | { kind: 'appeal'; appealId: number; what: 'filed' | 'auto_denied'; name: string; slurs: string[] };
@@ -171,6 +184,7 @@ export const FEED_SETTING: Record<AdminEvent['kind'], string> = {
   alt: 'admin_feed_problems',
   ip_match: 'admin_feed_problems',
   fingerprint_match: 'admin_feed_problems',
+  chat_style_match: 'admin_feed_problems',
   appeal: 'admin_feed_reports',
 };
 

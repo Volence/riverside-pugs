@@ -11,7 +11,7 @@
  * voided_at is deliberately NOT part of it: some PUG aggregates count voided
  * matches and some do not, and each call site keeps its own rule.
  */
-export type MatchKind = 'pug' | 'scrim' | 'tournament';
+export type MatchKind = 'pug' | 'scrim' | 'tournament' | 'unranked';
 export type MatchVisibility = 'public' | 'participants' | 'staff';
 
 const COMPLETED_STATE = 'completed';
@@ -63,4 +63,54 @@ export function isStockScored(m: { scoring_rule?: string | null; scoring_seen?: 
 export function completedTournament(alias?: string): string {
   const p = alias ? `${alias}.` : '';
   return `${p}state = '${COMPLETED_STATE}' AND ${p}kind = 'tournament'`;
+}
+
+/** A finished game for a profile's Unranked section: an Unranked queue game
+ *  or a Saferoom Night game, which is stored as a public scrim with no
+ *  booking, tied to its night, and keeps that kind
+ *  (docs/superpowers/specs/2026-12-07-saferoom-nights-design.md). Never PUG
+ *  stats. */
+export function completedUnranked(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}state = '${COMPLETED_STATE}' AND (${p}kind = 'unranked' OR (${p}kind = 'scrim' AND ${p}saferoom_night_id IS NOT NULL))`;
+}
+
+/** A match the ranked queue made. A filter on the queue origin alone also
+ *  takes Unranked games, so ranked readers use this. */
+export function rankedQueueMatch(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}origin = 'queue' AND ${p}kind = 'pug'`;
+}
+
+/** A match either queue made, ranked or Unranked. */
+export function anyQueueMatch(alias?: string): string {
+  const p = alias ? `${alias}.` : '';
+  return `${p}origin = 'queue' AND ${p}kind IN ('pug','unranked')`;
+}
+
+/** The SQL for a match's Saferoom Night start (saferoom_nights.started_at,
+ *  raw) and game number, as two columns `srStartedAt` and `srGame`, both NULL
+ *  for any other match. saferoomOf turns the start into the night's date. */
+export function saferoomColumns(alias: string): string {
+  return `(SELECT sn.started_at FROM saferoom_nights sn WHERE sn.id = ${alias}.saferoom_night_id) AS srStartedAt,
+          (SELECT sg.number FROM saferoom_games sg WHERE sg.id = ${alias}.saferoom_game_id) AS srGame`;
+}
+
+/** Nights are held in the US evening, so their date is the America/New_York
+ *  one: a night started at 8 PM Eastern is 01:00Z the next day. */
+const NIGHT_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** A night's date (YYYY-MM-DD, Eastern) from its stored start: an ISO time
+ *  with a zone (store.ts startNight) or SQLite's zoneless UTC
+ *  `2026-12-06 01:00:00` (the column default). Null when it cannot be read. */
+export function saferoomNightDate(startedAt: string): string | null {
+  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(startedAt) ? startedAt : `${startedAt.replace(' ', 'T')}Z`);
+  return Number.isNaN(t) ? null : NIGHT_DATE.format(new Date(t));
+}
+
+/** What the match page and the list say of a Saferoom Night game, from the
+ *  saferoomColumns pair: null for anything else. */
+export function saferoomOf(r: { srStartedAt?: string | null; srGame?: number | null }): { nightDate: string; game: number } | null {
+  const nightDate = r.srStartedAt != null ? saferoomNightDate(r.srStartedAt) : null;
+  return nightDate !== null && r.srGame != null ? { nightDate, game: r.srGame } : null;
 }

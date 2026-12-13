@@ -3,7 +3,7 @@ import { openDb, type DB } from '../src/db.js';
 import {
   rankPoints, ignoredKeep, drawBallot, nextBumps, loadHistories, createBallot, finishBallot,
   loadBumps, recentBallots, MAX_STICKIES, RECENT_WINDOW, SLOT_TOP, familyOf, pickMirror, rollMirror, mirrorRollPct,
-  MIRROR_OF, type BallotCandidate, type PlayerHistory,
+  MIRROR_OF, slotCounts, DEFAULT_SLOT_COUNTS, type BallotCandidate, type PlayerHistory,
 } from '../src/ballot.js';
 import { Matchmaker } from '../src/matchmaker.js';
 import { upsertPlayer, currentSeasonId } from '../src/players.js';
@@ -310,7 +310,9 @@ describe('createBallot and finishBallot', () => {
     publish('fresh');
     const pool = ['no_mercy', 'dead_air', 'the_parish', 'fresh', 'no_mercy_mirror'];
     const options = createBallot(db, 'lob_1', pool, [P1, P2], () => 0);
-    expect(options).toEqual(['dead_air', 'the_parish', 'fresh']);
+    // Two per slot: L4D1 has one fresh campaign, so no_mercy (recent for P1)
+    // tops it up after dead_air.
+    expect(options).toEqual(['dead_air', 'no_mercy', 'the_parish', 'fresh']);
     expect(db.prepare("SELECT players_json FROM ballots WHERE lobby_id = 'lob_1'").get())
       .toEqual({ players_json: JSON.stringify([P1, P2]) });
 
@@ -318,8 +320,8 @@ describe('createBallot and finishBallot', () => {
     finishBallot(db, 'lob_1', { the_parish: 5, dead_air: 3 }, 'the_parish', matchId);
     const [rec] = recentBallots(db);
     expect(rec).toMatchObject({ lobbyId: 'lob_1', winner: 'the_parish', matchId, votes: { the_parish: 5, dead_air: 3 } });
-    expect(rec.options.map((o) => o.slot)).toEqual(['l4d1', 'l4d2', 'custom']);
-    expect(rec.options[0]).toMatchObject({ slug: 'dead_air', weight: 4, recentBy: 0, freshest: null, ignoredBy: 0 });
+    expect(rec.options.map((o) => o.slot)).toEqual(['l4d1', 'l4d1', 'l4d2', 'custom']);
+    expect(rec.options[0]).toMatchObject({ slug: 'dead_air', weight: 3.75, recentBy: 0, freshest: null, ignoredBy: 0 });
     expect([...loadBumps(db)]).toEqual([['dead_air', 1]]);
 
     // A second finish of the same lobby changes nothing.
@@ -395,6 +397,8 @@ describe('matchmaker with ballot_mode = slots', () => {
   it('offers the drawn ballot, marks downloads, and records the result', () => {
     setSetting(db, 'map_pool', JSON.stringify(['no_mercy', 'dead_air', 'the_parish', 'dead_air_mirror']));
     setSetting(db, 'ballot_mode', 'slots');
+    // One L4D1 campaign (the admin count), so dead_air is left off.
+    setSetting(db, 'ballot_count_l4d1', '1');
     const mm = make();
     for (const id of IDS) mm.join(id);
     for (const id of IDS) mm.ready(id);
@@ -432,5 +436,67 @@ describe('matchmaker with ballot_mode = slots', () => {
     expect('downloads' in lobby).toBe(false);
     for (const id of IDS) mm.vote(id, 'dead_air');
     expect(recentBallots(db)).toEqual([]);
+  });
+});
+
+describe('slot counts', () => {
+  const two = { l4d1: 2, l4d2: 2, custom: 2, mirror: 0 } as const;
+  const BIG: BallotCandidate[] = [
+    C('no_mercy', 'l4d1'), C('dead_air', 'l4d1'), C('death_toll', 'l4d1'), C('blood_harvest', 'l4d1'),
+    C('the_parish', 'l4d2'), C('hard_rain', 'l4d2'), C('dark_carnival', 'l4d2'),
+    C('c1', 'custom'), C('c2', 'custom'), C('c3', 'custom'),
+    C('no_mercy_mirror', 'mirror'), C('dead_air_mirror', 'mirror'),
+  ];
+
+  it('draws each slot\'s count, in slot order, with no repeats', () => {
+    for (const r of [0, 0.3, 0.6, 0.99]) {
+      const b = draw({ candidates: BIG, counts: two, rng: () => r });
+      expect(b.map((o) => o.slot)).toEqual(['l4d1', 'l4d1', 'l4d2', 'l4d2', 'custom', 'custom']);
+      expect(new Set(b.map((o) => o.slug)).size).toBe(6);
+    }
+  });
+
+  it('skips a slot set to 0 and offers what a short slot has', () => {
+    const b = draw({ candidates: BIG, counts: { l4d1: 0, l4d2: 5, custom: 1, mirror: 0 } });
+    expect(b.map((o) => o.slot)).toEqual(['l4d2', 'l4d2', 'l4d2', 'custom']);
+  });
+
+  it('takes campaigns nobody played lately first, then the stalest recent ones', () => {
+    // dead_air and death_toll are recent for this player; blood_harvest and
+    // no_mercy are not (no_mercy is past the recent window).
+    const h = hist(['dead_air', 'c1', 'death_toll', 'no_mercy']);
+    for (const r of [0, 0.5, 0.99]) {
+      const b = draw({ candidates: BIG, histories: [h], counts: { ...two, l4d1: 3 }, rng: () => r });
+      const l4d1 = b.filter((o) => o.slot === 'l4d1');
+      expect(l4d1.slice(0, 2).map((o) => o.slug).sort()).toEqual(['blood_harvest', 'no_mercy']);
+      expect(l4d1[0].recentBy! + l4d1[1].recentBy!).toBe(0);
+      expect(['dead_air', 'death_toll']).toContain(l4d1[2].slug);
+    }
+  });
+
+  it('never offers a campaign beside its own mirror', () => {
+    const b = draw({ candidates: BIG, counts: { l4d1: 4, l4d2: 0, custom: 0, mirror: 2 } });
+    expect(b.filter((o) => o.slot === 'mirror')).toEqual([]);
+    const m = draw({ candidates: BIG, counts: { l4d1: 1, l4d2: 0, custom: 0, mirror: 2 }, rng: () => 0 });
+    const fams = m.map((o) => familyOf(o.slug));
+    expect(new Set(fams).size).toBe(fams.length);
+  });
+
+  it('ranks a mirror slot by when its original was played', () => {
+    const h = hist(['x', 'y', 'z', 'no_mercy']);
+    const b = draw({ candidates: BIG, histories: [h], counts: { l4d1: 0, l4d2: 0, custom: 0, mirror: 2 } });
+    const by = Object.fromEntries(b.map((o) => [o.slug, o.base]));
+    expect(by.dead_air_mirror).toBe(4);
+    expect(by.no_mercy_mirror).toBe(3);
+  });
+
+  it('reads the admin settings, clamped, with two of each by default', () => {
+    expect(slotCounts(db)).toEqual(DEFAULT_SLOT_COUNTS);
+    expect(DEFAULT_SLOT_COUNTS).toEqual(two);
+    setSetting(db, 'ballot_count_custom', '0');
+    setSetting(db, 'ballot_count_mirror', '1');
+    expect(slotCounts(db)).toEqual({ ...two, custom: 0, mirror: 1 });
+    expect(validateSetting('ballot_count_l4d1', '6').ok).toBe(false);
+    expect(validateSetting('ballot_count_l4d1', '0').ok).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
-import { api, type BookedSides, type MatchDetail as MatchDetailData, type MatchOngoing, type MatchPlayerStats, type ReportMoment, type Team } from '../api';
+import { api, type BookedSides, type SaferoomOf, type MatchDetail as MatchDetailData, type MatchOngoing, type MatchPlayerStats, type ReportMoment, type Team } from '../api';
 import { useFetch } from '../hooks/useFetch';
 import { campaignName, deriveLiveStats, fmtBytes, fmtDate, fmtLatency, mapName, orderStatKeysBySide, statGroupStarts, resultLabel, winnerLabel } from '../format';
 import { clearLatencyByPlayer } from '../clearLatency';
@@ -395,6 +395,27 @@ export function shortTeam(t: { name: string; tag: string | null }): string {
   return t.name.length <= 7 ? t.name : `${t.name.slice(0, 6)}\u2026`;
 }
 
+/** A Saferoom Night game: which night and game it was, and that it counts
+ *  for nothing, in place of the scrim strip (no booking behind it). */
+function SaferoomStrip({ saferoom }: { saferoom: SaferoomOf }) {
+  return (
+    <div class="mdbooked mdsaferoom">
+      <span class="mdbooked__kind mdsaferoom__kind">Saferoom Night</span>
+      <span class="mdbooked__what mdsaferoom__what">{`${saferoom.nightDate} · Game ${saferoom.game} · not ranked`}</span>
+    </div>
+  );
+}
+
+/** An Unranked queue game: said once, above its scoreboard, as a Saferoom
+ *  game is (no booking behind it). */
+function UnrankedStrip() {
+  return (
+    <div class="mdbooked mdunranked">
+      <span class="mdbooked__kind mdunranked__kind">Unranked</span>
+    </div>
+  );
+}
+
 /** What a scrim or tournament game was part of, above its scoreboard, with
  *  the way back to the event match page the game was played under. */
 function BookedStrip({ booked }: { booked: BookedSides }) {
@@ -691,6 +712,8 @@ export function MatchDetail({ id, me, staff = false }: { id: string; me: string 
       )}
 
       {booked && <BookedStrip booked={booked} />}
+      {!booked && data.saferoom && <SaferoomStrip saferoom={data.saferoom} />}
+      {!booked && match.kind === 'unranked' && <UnrankedStrip />}
 
       <VersusHeader
         teamA={teamPlayers('a').map(versusName)}

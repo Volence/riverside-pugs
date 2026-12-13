@@ -245,6 +245,20 @@ describe('admin feed', () => {
     expect(text(3)).toContain('Match #9 aborted for no-shows.');
   });
 
+  it('says Unranked on the penalty line for an Unranked offense, and nothing new for ranked', async () => {
+    const unranked = Number(db.prepare("INSERT INTO matches (season_id, state, campaign, kind, origin) VALUES (1, 'aborted', 'dead_air', 'unranked', 'queue')").run().lastInsertRowid);
+    recordPenalty(db, IDS[2], 'ready_fail', null, new Date(), 'unranked');
+    recordPenalty(db, IDS[3], 'no_show', unranked);
+    recordPenalty(db, IDS[4], 'ready_fail', null);
+    recordPenalty(db, IDS[5], 'no_show', matchId);
+    await feed.idle();
+    expect(text(0)).toContain('player2** (<@902>) missed an Unranked ready check');
+    expect(text(1)).toContain(`player3** (<@903>) never connected to Unranked match [#${unranked}](https://pug.test/match/${unranked})`);
+    expect(text(2)).toContain('player4** (<@904>) missed a ready check');
+    expect(text(3)).toContain(`player5** (<@905>) never connected to match [#${matchId}](https://pug.test/match/${matchId})`);
+    expect(text(2) + text(3)).not.toContain('Unranked');
+  });
+
   it('a problem with a link renders it against the public URL', async () => {
     publishAdminEvent({ kind: 'problem', text: 'Balance config changed.', link: { label: 'Triage it', path: '/admin/balance/patches' } });
     await feed.idle();
@@ -562,6 +576,21 @@ describe('admin feed', () => {
     expect(hold.content).toBe('<@&123456789012345678>');
     expect(JSON.stringify(hold)).toContain('**on hold**');
     expect(JSON.stringify(hold)).toContain('a VPN or hosting connection');
+  });
+
+  it('a chat style post lists the account\'s earlier Steam names, or says it has none', async () => {
+    const base = {
+      kind: 'chat_style_match' as const, steamid: IDS[1], matchId, personId: 1, personLabel: 'TRUTH', rank: 1, field: 150,
+      member: IDS[2], memberName: 'ego', lines: 36, shared: ['aight'], alsoFingerprint: false, nearest: [],
+    };
+    publishAdminEvent({ ...base, steamNames: ['Su1C1D4L 4Ng3L', 'Touch `Love`'] });
+    publishAdminEvent({ ...base, steamNames: [] });
+    publishAdminEvent(base);
+    await settled();
+    const [named, none, unknown] = inFeed().map((m) => JSON.stringify(m.payload));
+    expect(named).toContain("Earlier Steam names: `Su1C1D4L 4Ng3L`, `Touch 'Love'`.");
+    expect(none).toContain('Earlier Steam names: none.');
+    expect(unknown).not.toContain('Earlier Steam names');
   });
 
   it('a fingerprint post with 20 long connections stays under the embed limit and says how many more; loud pings', async () => {

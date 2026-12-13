@@ -76,6 +76,13 @@ describe('server chat routes', () => {
     expect(servers.servers[0].state).toBe('side');
   });
 
+  it('shows a box a Saferoom game holds as saferoom', async () => {
+    const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password, started_at) VALUES (?, 'pw', datetime('now'))").run(MOD).lastInsertRowid);
+    db.prepare("INSERT INTO saferoom_games (night_id, number, server_id, requested_at) VALUES (?, 1, ?, datetime('now'))").run(night, sid);
+    const servers = (await get(MOD, '/api/mod/chat/servers')).json();
+    expect(servers.servers[0].state).toBe('saferoom');
+  });
+
   it('404s an unknown server', async () => {
     expect((await get(MOD, '/api/mod/chat/999')).statusCode).toBe(404);
     expect((await app.inject({ method: 'POST', url: '/api/mod/chat/999', cookies: cookie[MOD], payload: { to: 'all', message: 'x' } })).statusCode).toBe(404);

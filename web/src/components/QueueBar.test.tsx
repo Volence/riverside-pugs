@@ -45,6 +45,39 @@ describe('queueBarStatus', () => {
     expect(s).toMatchObject({ kind: 'queue', text: 'In queue 5/8', urgent: false });
   });
 
+  it('says when the viewer is in the unranked queue', () => {
+    const unranked = (joined: boolean) => ({ count: 3, joined, players: [], duos: [] as [string, string][], guardAt: 6 });
+    expect(queueBarStatus(snap({ unrankedQueue: unranked(true) })))
+      .toMatchObject({ kind: 'queue', text: 'In unranked queue 3/8', urgent: false });
+    expect(queueBarStatus(snap({ queue: { count: 5, joined: true, players: [] }, unrankedQueue: unranked(true) })))
+      .toMatchObject({ kind: 'queue', text: 'In queue 5/8 · unranked 3/8', urgent: false });
+    // An Unranked queue the viewer has not joined changes nothing.
+    expect(queueBarStatus(snap({ queue: { count: 5, joined: true, players: [] }, unrankedQueue: unranked(false) })))
+      .toMatchObject({ text: 'In queue 5/8' });
+    expect(queueBarStatus(snap({ unrankedQueue: unranked(false) }))).toBeNull();
+  });
+
+  it('labels an unranked ready check, vote and match Unranked; ranked texts are unchanged', () => {
+    const at = Date.now() + 30_000;
+    const match = (state: string, waitingForServer: boolean, unranked?: boolean) => ({
+      id: 7, state, campaign: 'no_mercy', teamA: [], teamB: [], connect: null, waitingForServer,
+      ...(unranked === undefined ? {} : { unranked }),
+    });
+    const text = (over: Partial<StateSnapshot>) => queueBarStatus(snap(over))!.text;
+    expect(text({ lobby: { ...lobby('ready_check', at), mode: 'unranked' } })).toBe('Unranked · Ready check');
+    expect(text({ lobby: { ...lobby('map_vote', at), mode: 'unranked' } })).toBe('Unranked · Campaign vote');
+    expect(text({ match: match('live', false, true) })).toBe('Unranked · Match live · No Mercy');
+    expect(text({ match: match('configuring', false, true) })).toBe('Unranked · Setting up · No Mercy');
+    expect(text({ match: match('configuring', true, true) })).toBe('Unranked · Waiting for a server · No Mercy');
+    expect(text({ lobby: { ...lobby('ready_check', at), mode: 'ranked' } })).toBe('Ready check');
+    expect(text({ lobby: lobby('map_vote', at) })).toBe('Campaign vote');
+    expect(text({ match: match('live', false, false) })).toBe('Match live · No Mercy');
+    expect(text({ match: match('configuring', false) })).toBe('Setting up · No Mercy');
+    expect(text({ match: match('configuring', true) })).toBe('Waiting for a server · No Mercy');
+    // The tab title stays the plain clock label.
+    expect(queueBarStatus(snap({ lobby: { ...lobby('ready_check', at), mode: 'unranked' } }))!.title).toBe('Ready check');
+  });
+
   it('treats a ready check as urgent', () => {
     // The whole reason this component exists: a ready check is on a timer and
     // missing it dissolves the lobby for everyone.

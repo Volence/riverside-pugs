@@ -7,6 +7,7 @@ import { spectateFor, type SpectateInfo } from '../spectate.js';
 import type { BotInteraction, InteractionReply, MessagePayload, RoleOps } from './transport.js';
 import { getSetting } from '../settings.js';
 import { queueAlertRoleId } from './queueAlert.js';
+import type { QueueMode } from '../queueMode.js';
 import { ENDORSE_ERROR_TEXT, ENDORSE_LABEL, endorseState, giveEndorsement } from '../endorsements.js';
 import { escapeName, renderEndorseKinds, renderEndorsePicker } from './presenter.js';
 import { MERGED_MESSAGE, standingOf } from '../standing.js';
@@ -75,7 +76,9 @@ export function resolve(
  * Every button the bot posts. Each calls exactly what the website's HTTP route
  * calls, so the two surfaces cannot disagree about who may do what.
  *
- * custom_id scheme: q:join, q:leave, q:side, l:<lobbyId>:ready,
+ * custom_id scheme: q:join, q:leave, q:notify, q:side (the ranked queue;
+ * cards posted before the Unranked queue carry these, so they stay ranked),
+ * q:join:unranked, q:leave:unranked, q:notify:unranked, l:<lobbyId>:ready,
  * l:<lobbyId>:vote:<campaign>, m:<matchId>:connect, m:<matchId>:requeue, m:<matchId>:endorse,
  * e:<matchId>:p:<steamid>, e:<matchId>:k:<steamid>:<kind>.
  *
@@ -95,12 +98,42 @@ export async function handleButton(
   // Before resolve(), deliberately. Wanting to be told when games are filling
   // is not the same as being ready to play one, and someone who has not linked
   // their account yet is exactly who most needs the nudge to come back.
-  if (parts[0] === 'q' && parts[1] === 'notify') return setAlertRole(deps, i.userId);
+  const unranked = parts[0] === 'q' && parts[2] === 'unranked';
+  if (parts[0] === 'q' && parts[1] === 'notify') return setAlertRole(deps, i.userId, undefined, unranked ? 'unranked' : 'ranked');
 
   const who = resolve(deps, i);
   if ('reply' in who) return who.reply;
   const steamid = who.player.steamid;
   const mm = deps.matchmaker;
+
+  if (unranked && parts[1] === 'join') {
+    // The queue timeout is one record for both queues (spec: one shared
+    // penalty record), so it refuses here with the same words as ranked.
+    // Everything Unranked has of its own (the switch, unrankedJoinBlock, the
+    // ranked guard) is inside mm.join.
+    const block = deps.queueBlock?.(steamid);
+    if (block) return say(block);
+    if (mm.isQueued(steamid, 'unranked')) {
+      return say(`You are already in the unranked queue (${mm.publicQueue('unranked').count}/${QUEUE_SIZE}).`);
+    }
+    const r = mm.join(steamid, 'unranked', 'discord');
+    if (!r.ok) return say(`Could not join: ${r.error}.`);
+    const lobby = mm.stateFor(steamid).lobby;
+    const joined = lobby
+      ? 'You are in! The unranked queue just popped, ready up on the match card.'
+      : `You are in the unranked queue (${mm.publicQueue('unranked').count}/${QUEUE_SIZE}).`;
+    if (hasPlayedDownloadedCampaign(deps.db, steamid)) return say(joined);
+    return say(
+      `${joined}\n\n**New here? Get the maps first.** Matches can be played on the L4D2 and custom campaigns, and without them you can't join the server and the match is cancelled.`,
+      { components: [[{ kind: 'link', url: `${deps.publicUrl}/custom-campaigns`, label: 'Download the maps' }]] },
+    );
+  }
+
+  if (unranked && parts[1] === 'leave') {
+    if (!mm.isQueued(steamid, 'unranked')) return say('You are not in the unranked queue.');
+    mm.leave(steamid, 'unranked');
+    return say('You left the unranked queue.');
+  }
 
   if (parts[0] === 'q' && parts[1] === 'join') {
     const block = deps.queueBlock?.(steamid);
@@ -256,27 +289,24 @@ function serverOfMatch(db: ControllerDeps['db'], matchId: number): number | null
  * asking them to try again.
  */
 export async function setAlertRole(
-  deps: Pick<ControllerDeps, 'db' | 'roles'>, userId: string, want?: boolean,
+  deps: Pick<ControllerDeps, 'db' | 'roles'>, userId: string, want?: boolean, mode: QueueMode = 'ranked',
 ): Promise<InteractionReply> {
-  const roleId = queueAlertRoleId(deps.db);
-  if (!roleId || !deps.roles) return say('Queue alerts are not set up on this server yet.');
+  const roleId = queueAlertRoleId(deps.db, mode);
+  const copy = mode === 'unranked' ? UNRANKED_ALERT_COPY : RANKED_ALERT_COPY;
+  if (!roleId || !deps.roles) return say(copy.notSetUp);
 
   const has = await deps.roles.has(userId, roleId).catch(() => null);
   if (has === null) return say('Could not read your roles just now. Try that again in a moment.');
   const target = want ?? !has;
-  if (target === has) {
-    return say(has
-      ? 'Queue alerts are already ON for you: you are pinged whenever the queue is almost full. Use /alerts off to stop.'
-      : 'Queue alerts are already OFF for you. Use /alerts on, or Queue alerts (on/off) on the queue card, to turn them on.');
-  }
+  if (target === has) return say(has ? copy.alreadyOn : copy.alreadyOff);
 
   try {
     if (!target) {
       await deps.roles.remove(userId, roleId);
-      return say('Queue alerts are now OFF: you will no longer be pinged when the queue is almost full. Click Queue alerts (on/off) again or use /alerts on to turn them back on.');
+      return say(copy.nowOff);
     }
     await deps.roles.add(userId, roleId);
-    return say('Queue alerts are now ON: you will be pinged whenever the queue is almost full, until you turn them off. Click Queue alerts (on/off) again or use /alerts off to stop.');
+    return say(copy.nowOn);
   } catch (err) {
     console.error('[discord] alert role toggle failed:', err);
     // Almost always the bot's role sitting below the target role in the guild's
@@ -285,6 +315,23 @@ export async function setAlertRole(
     return say('Could not change that. An admin may need to move the bot\'s role above the alert role.');
   }
 }
+
+/** setAlertRole's replies, per queue. /alerts toggles the ranked role only,
+ *  so the Unranked replies point at the Unranked card's own button. */
+const RANKED_ALERT_COPY = {
+  notSetUp: 'Queue alerts are not set up on this server yet.',
+  alreadyOn: 'Queue alerts are already ON for you: you are pinged whenever the queue is almost full. Use /alerts off to stop.',
+  alreadyOff: 'Queue alerts are already OFF for you. Use /alerts on, or Queue alerts (on/off) on the queue card, to turn them on.',
+  nowOff: 'Queue alerts are now OFF: you will no longer be pinged when the queue is almost full. Click Queue alerts (on/off) again or use /alerts on to turn them back on.',
+  nowOn: 'Queue alerts are now ON: you will be pinged whenever the queue is almost full, until you turn them off. Click Queue alerts (on/off) again or use /alerts off to stop.',
+};
+const UNRANKED_ALERT_COPY: typeof RANKED_ALERT_COPY = {
+  notSetUp: 'Unranked alerts are not set up on this server yet.',
+  alreadyOn: 'Unranked alerts are already ON for you: you are pinged whenever the unranked queue is almost full. Click Unranked alerts (on/off) on the unranked queue card to stop.',
+  alreadyOff: 'Unranked alerts are already OFF for you. Click Unranked alerts (on/off) on the unranked queue card to turn them on.',
+  nowOff: 'Unranked alerts are now OFF: you will no longer be pinged when the unranked queue is almost full. Click Unranked alerts (on/off) again to turn them back on.',
+  nowOn: 'Unranked alerts are now ON: you will be pinged whenever the unranked queue is almost full, until you turn them off. Click Unranked alerts (on/off) again to stop.',
+};
 
 /** The picker, or the sentence explaining why this player gets none. */
 function endorsePicker(deps: ControllerDeps, matchId: number, steamid: string, notice?: string): InteractionReply {

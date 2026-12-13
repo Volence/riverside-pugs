@@ -1314,3 +1314,23 @@ site parser accepts cls smoker|boomer|hunter only.
 
 `back=-1` means the killer disconnected, died or left the survivors inside the second after the
 kill, or the map ended; the site never counts it as a return.
+
+## Saferoom mode (`sm_pug_book_mode saferoom`)
+
+Saferoom Nights reuse the booking placement path with newcomer wording and a 4v4 ready-up gate.
+Local server, cheats mode, rcon on the port you started (never a live box). `l4d_booking_password`
+must exist: load `l4d_booking`, or a rig-only plugin that creates the cvar.
+
+1. `sm_cvar l4d_booking_password x`, `sm_pug_book_mode saferoom`, `sm_pug_book_begin`,
+   `sm_pug_book_commit a` (no ids). `sm_pug_book_status` shows `active=1 ... mode=saferoom`
+   (an empty list counts only in Saferoom mode; with `mode=` it reads `active=0`, as before).
+2. A non-admin client that joins and picks a team is moved to spectator and sees
+   `[Saferoom] Welcome! Hang tight, a mentor will put you on a side.` (no `[Booking]`, `!allow`, `!sub`).
+   Needs a real SteamID64, so not on `sv_lan 1`.
+3. `sm_pug_book_begin`, `sm_pug_book_add a <id64>`, `sm_pug_book_commit a` on a campaign's first map:
+   the client is placed on survivor and sees `[Saferoom] You are on Side A.`; joining infected
+   instead gives `[Saferoom] That is the other side. Moving you to yours.`
+4. `!ready` or `!r` during the ready-up with fewer than 4 humans on either team is refused with
+   `[Saferoom] Ready-up opens at 4v4 (now S v I).` and the ready does not register. With
+   `sm_pug_book_mode ""` the same `!ready` goes through.
+5. `sm_pug_book_clear`: `sm_pug_book_mode` reads `""` and `sm_pug_book_status` shows `mode=`.

@@ -2756,6 +2756,9 @@ tbody tr.is-lifted td { opacity: 0.55; }
 .side-game { margin-top: var(--sp-3); }
 .side-game p { margin: 0 0 var(--sp-2); }
 .side-game--muted { color: var(--text-muted); }
+.pop-volume { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-muted); }
+.pop-volume input[type='range'] { flex: 1; min-width: 5rem; accent-color: var(--accent); }
+.pop-volume__value { min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
 
 .howto { margin: 0; padding-left: 1.25rem; display: grid; gap: var(--sp-2); }
 /* A grid item will not shrink below its content by default, so a long code
@@ -5282,6 +5285,9 @@ tr.is-selected td { background: color-mix(in srgb, var(--accent) 8%, transparent
 .prof__account > .panel { margin: 0; }
 .prof__account-title { margin: 0; }
 .prof__when-short { display: none; }
+/* The Unranked section: its figures sit between the copy and the games. */
+.prof__unranked .prof__totals-list { margin: var(--sp-3) 0 var(--sp-4); }
+.prof__note { margin-left: var(--sp-2); font-size: var(--fs-label); }
 .profawards__list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .profaward { display: inline-flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); background: var(--surface-2); border: 1px solid var(--border); border-left: 2px solid var(--rating); font-size: var(--fs-dense); color: var(--text-bright); }
 .profaward__count { font-family: var(--font-display); color: var(--rating); letter-spacing: 0.02em; }
@@ -5458,6 +5464,8 @@ tr.is-selected td { background: color-mix(in srgb, var(--accent) 8%, transparent
 .mdbooked__kind--scrim { border-color: var(--border-strong); color: var(--text-muted); }
 .mdbooked__what { flex: 1 1 260px; min-width: 0; font-size: var(--fs-dense); }
 .mdbooked__what a { color: var(--text-bright); font-weight: 600; }
+/* A Saferoom Night game (unranked casual night) in place of the scrim strip. */
+.mdsaferoom__kind { border-color: var(--border-strong); color: var(--text-muted); }
 /* ===== Docs pages (site touchup batch C, 2026-10-23): How to play, the
    consistency help, custom campaigns, patch notes, appeal, Discord link.
    One frame (DocLayout): a sticky "On this page" column beside the panels on
@@ -6457,6 +6465,27 @@ a.mapch__name:hover { color: var(--accent); }
 }
 .bookings__rules { margin-top: var(--sp-2); }
 .bookings__rules p { margin: var(--sp-1) 0 0; max-width: 80ch; }
+
+/* Saferoom Night on the Live desk (SaferoomPanel): run live while the owner
+   talks in voice, so one compact block per game, every control on a row. */
+.saferoom__head, .saferoom__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.saferoom__head { margin-bottom: var(--sp-3); }
+.saferoom__head code, .saferoom__connect { color: var(--text-bright); }
+.saferoom__add { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.saferoom select { background-color: var(--surface-2); color: var(--text); border: 1px solid var(--border); padding: var(--sp-1) var(--sp-2); font: inherit; font-size: var(--fs-dense); }
+.saferoom__game { border-top: 1px solid var(--border); padding: var(--sp-3) 0; display: grid; gap: var(--sp-2); }
+.saferoom__game:last-child { padding-bottom: 0; }
+.saferoom__game .admin-split { gap: var(--sp-3); }
+.saferoom__people { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-dense); }
+.saferoom__people > li { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.saferoom__people .btn--sm { min-height: 24px; padding: 0 var(--sp-2); }
+.saferoom__connect { font-size: var(--fs-dense); user-select: all; overflow-wrap: anywhere; }
+.saferoom__confirm { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--loss); }
+/* The state chip carries counts and map names: keep their case. */
+.saferoom__state { text-transform: none; letter-spacing: normal; font-family: inherit; }
+.saferoom__state--lobby, .saferoom__state--live { border-color: var(--rule); color: var(--accent); }
+.saferoom__state--setting_up, .saferoom__state--between { color: var(--text); }
+.saferoom__state--ended { color: var(--text-muted); }
 
 /* Campaigns: an upload card with the disk beside it, then the campaigns as
    tinted cards in a grid, grouped Drafts / Custom / Stock. */

@@ -31,6 +31,17 @@ export interface CleanerDeps {
 export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
   return async (server, token, opts) => {
     const rcon = deps.rcon(server);
+    if (opts.abortOnly) {
+      // A refused release on a Saferoom box: only let the plugin drop the match.
+      if (!token) return;
+      try {
+        await rcon.connect();
+        await rcon.exec(abortCommand(token, false, deps.resetMap()));
+      } finally {
+        rcon.close();
+      }
+      return;
+    }
     try {
       await rcon.connect();
       // Both halves on the one connection, and each guarded on its own so a

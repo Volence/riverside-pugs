@@ -9,8 +9,9 @@ import { getSetting, getStickyCampaigns } from './settings.js';
  *
  * With 'all' (the default) the vote offers every campaign in map_pool, as it
  * always has, and nothing here runs. With 'slots' a popped lobby is offered
- * one campaign per category (L4D1, L4D2, custom), each drawn from the pool,
- * then the sticky campaigns. The vote itself is unchanged: plurality, random
+ * a set number of campaigns per category (ballot_count_<slot>: two each of
+ * L4D1, L4D2 and custom since 2026-12-05, mirrors off), each drawn from the
+ * pool, then the sticky campaigns. The vote itself is unchanged: plurality, random
  * tie-break, a random option when nobody votes.
  *
  * Mirrors have no slot of their own since 2026-12-02 (owner: the mirror slot
@@ -42,9 +43,15 @@ import { getSetting, getStickyCampaigns } from './settings.js';
  *   once it wins.
  */
 
-/** The drawn slots. 'mirror' had one until 2026-12-02; old ballot records
- *  still carry it. */
-export const BALLOT_SLOTS: readonly CampaignCategory[] = ['l4d1', 'l4d2', 'custom'];
+/** The drawn slots, in ballot order. 'mirror' had a fixed slot until
+ *  2026-12-02 and is now off unless an admin gives it a count. */
+export const BALLOT_SLOTS: readonly CampaignCategory[] = ['l4d1', 'l4d2', 'custom', 'mirror'];
+/** Campaigns drawn per slot (owner, 2026-12-05: two of each). Admins change
+ *  them with the ballot_count_<slot> settings; 0 turns a slot off. */
+export type SlotCounts = Readonly<Record<CampaignCategory, number>>;
+export const DEFAULT_SLOT_COUNTS: SlotCounts = { l4d1: 2, l4d2: 2, custom: 2, mirror: 0 };
+/** The most any one slot may offer (the admin setting's maximum). */
+export const MAX_SLOT_COUNT = 5;
 /** A player's points for the campaigns they played longest ago, longest
  *  first; every later place gets 0. */
 export const RANK_POINTS: readonly number[] = [4, 3, 2];
@@ -101,6 +108,18 @@ export function rollMirror(db: DB, winner: string, rng: () => number): string {
   return pickMirror(winner, mirrorRollPct(db), runnable, rng);
 }
 
+/** Each slot's count from its ballot_count_<slot> setting, clamped to
+ *  0..MAX_SLOT_COUNT; DEFAULT_SLOT_COUNTS where unset or not a number. */
+export function slotCounts(db: DB): SlotCounts {
+  const out = { ...DEFAULT_SLOT_COUNTS };
+  for (const slot of BALLOT_SLOTS) {
+    const raw = getSetting(db, `ballot_count_${slot}`);
+    const n = raw === undefined ? NaN : Number(raw);
+    if (Number.isInteger(n)) out[slot] = Math.min(MAX_SLOT_COUNT, Math.max(0, n));
+  }
+  return out;
+}
+
 export function ballotMode(db: DB): BallotMode {
   return getSetting(db, 'ballot_mode') === 'slots' ? 'slots' : 'all';
 }
@@ -149,6 +168,9 @@ export interface DrawInput {
   bumps: ReadonlyMap<string, number>;
   stickies: string[];
   rng: () => number;
+  /** Campaigns per slot; one each in l4d1/l4d2/custom when absent (the
+   *  ballot before 2026-12-05). */
+  counts?: SlotCounts;
 }
 
 /** Each player's points for `slugs`: ranked by matches since they last
@@ -211,7 +233,7 @@ function freshestPlay(histories: PlayerHistory[], slug: string): number | null {
   return min;
 }
 
-/** The ballot: one drawn option per non-empty slot in BALLOT_SLOTS order,
+/** The ballot: each slot's count of drawn options in BALLOT_SLOTS order,
  *  then each sticky not already drawn and not recent for anyone. Pure, for
  *  tests. */
 export function drawBallot(input: DrawInput): BallotOption[] {
@@ -223,35 +245,50 @@ export function drawBallot(input: DrawInput): BallotOption[] {
   }));
   const recentBy = (slug: string) => histories
     .filter((h) => h.played.slice(0, RECENT_WINDOW).some((p) => p.campaign === familyOf(slug))).length;
+  const counts = input.counts ?? { l4d1: 1, l4d2: 1, custom: 1, mirror: 0 };
   const out: BallotOption[] = [];
+  // A campaign and its mirror are never both on one ballot.
+  const offered = () => new Set(out.map((o) => familyOf(o.slug)));
   for (const slot of BALLOT_SLOTS) {
-    const inSlot = input.candidates.filter((c) => c.category === slot);
+    const want = counts[slot] ?? 0;
+    if (want <= 0) continue;
+    const taken = offered();
+    const inSlot = input.candidates.filter((c) => c.category === slot && !taken.has(familyOf(c.slug)));
     if (inSlot.length === 0) continue;
     const fresh = inSlot.filter((c) => recentBy(c.slug) === 0);
-    // Every one recent for someone: score them all.
-    const scored = (fresh.length > 0 ? fresh : inSlot).map((c) => c.slug);
-    const perPlayer = histories.map((h) => ({ h, points: rankPoints(h, scored) }));
-    const options = scored.map((slug) => {
+    // Enough that nobody played lately: score only those. Too few: score the
+    // whole slot, and the draw below still takes the fresh ones first.
+    const scored = (fresh.length >= want ? fresh : inSlot).map((c) => c.slug);
+    // By family, so a mirror slot ranks Ria Daed by when Dead Air was played.
+    const perPlayer = histories.map((h) => ({ h, points: rankPoints(h, scored.map(familyOf)) }));
+    let left = scored.map((slug) => {
       const each = perPlayer.map(({ h, points }) => {
         const keep = ignoredKeep(h, slug);
-        return { points: points.get(slug)! * keep, ignored: keep < 1 };
+        return { points: points.get(familyOf(slug))! * keep, ignored: keep < 1 };
       });
       const base = each.length === 0 ? RANK_POINTS[0] : each.reduce((a, e) => a + e.points, 0) / each.length;
       const bump = input.bumps.get(slug) ?? 0;
       return {
         slug, base, bump, weight: base + bump,
-        recentBy: recentBy(slug), freshest: freshestPlay(histories, slug),
+        recentBy: recentBy(slug), freshest: freshestPlay(histories, familyOf(slug)),
         ignoredBy: each.filter((e) => e.ignored).length,
       };
     });
-    // The top SLOT_TOP scores, and anything tied with the last of them.
-    const ranked = [...options].sort((x, y) => y.weight - x.weight);
-    const cut = ranked[Math.min(SLOT_TOP[slot], ranked.length) - 1].weight;
-    const pick = weightedPick(ranked.filter((o) => o.weight >= cut - SCORE_EPSILON), input.rng);
-    out.push({ ...pick, slot });
+    for (let n = 0; n < want && left.length > 0; n++) {
+      // Fresh ones while any are left; then the rest, all together, as a
+      // slot with nothing fresh always was.
+      const tier = left.some((o) => o.recentBy === 0) && left.some((o) => o.recentBy > 0)
+        ? left.filter((o) => o.recentBy === 0) : left;
+      // The top SLOT_TOP scores, and anything tied with the last of them.
+      const ranked = [...tier].sort((x, y) => y.weight - x.weight);
+      const cut = ranked[Math.min(SLOT_TOP[slot], ranked.length) - 1].weight;
+      const pick = weightedPick(ranked.filter((o) => o.weight >= cut - SCORE_EPSILON), input.rng);
+      out.push({ ...pick, slot });
+      left = left.filter((o) => familyOf(o.slug) !== familyOf(pick.slug));
+    }
   }
   for (const slug of input.stickies.slice(0, MAX_STICKIES)) {
-    if (out.some((o) => o.slug === slug) || recentBy(slug) > 0) continue;
+    if (offered().has(familyOf(slug)) || recentBy(slug) > 0) continue;
     out.push({
       slug, slot: 'sticky', weight: null, base: null, bump: input.bumps.get(slug) ?? 0,
       recentBy: 0, freshest: freshestPlay(histories, familyOf(slug)), ignoredBy: 0,
@@ -328,6 +365,7 @@ export function createBallot(db: DB, lobbyId: string, pool: string[], players: s
     bumps: loadBumps(db),
     stickies,
     rng,
+    counts: slotCounts(db),
   });
   if (options.length === 0) return pool;
   db.prepare('INSERT INTO ballots (lobby_id, options_json, players_json) VALUES (?, ?, ?)')
@@ -341,15 +379,18 @@ export function hasBallot(db: DB, lobbyId: string): boolean {
 }
 
 /** Record a ballot's tally and move the bumps on. Nothing for a lobby with no
- *  ballot (the 'all' mode, or one drawn before the switch). */
+ *  ballot (the 'all' mode, or one drawn before the switch). `bumps: false`
+ *  records the tally but leaves ballot_bumps alone: an Unranked pop's vote is
+ *  kept for review but never steers the ranked ballot. */
 export function finishBallot(
   db: DB, lobbyId: string, votes: Readonly<Record<string, number>>, winner: string, matchId: number,
+  opts: { bumps?: boolean } = {},
 ): void {
   db.transaction(() => {
     const done = db.prepare(
       'UPDATE ballots SET votes_json = ?, winner = ?, match_id = ? WHERE lobby_id = ? AND winner IS NULL',
     ).run(JSON.stringify(votes), winner, matchId, lobbyId);
-    if (done.changes === 0) return;
+    if (done.changes === 0 || opts.bumps === false) return;
     const next = nextBumps(loadBumps(db), votes, winner);
     db.prepare('DELETE FROM ballot_bumps').run();
     const ins = db.prepare('INSERT INTO ballot_bumps (slug, bump) VALUES (?, ?)');

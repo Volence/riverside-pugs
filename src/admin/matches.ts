@@ -21,11 +21,12 @@ export function adminOverview(db: DB, logAuth?: LogAuth) {
   );
   const openRows = db.prepare(
     `SELECT m.id, m.campaign, m.state, m.server_id AS serverId, m.token, m.created_at AS createdAt,
-            m.went_live_at AS wentLiveAt, m.booking_id AS bookingId, m.server_pick_note AS serverPickNote,
+            m.went_live_at AS wentLiveAt, m.booking_id AS bookingId, m.saferoom_game_id AS saferoomGameId,
+            m.server_pick_note AS serverPickNote,
             (SELECT COUNT(*) FROM match_players mp WHERE mp.match_id = m.id AND mp.connected_at IS NOT NULL) AS connected,
             (SELECT COUNT(*) FROM match_players mp WHERE mp.match_id = m.id) AS rostered
      FROM matches m WHERE m.state IN ('configuring', 'live') ORDER BY m.id DESC`,
-  ).all() as (Record<string, unknown> & { id: number; serverId: number | null; token: string | null; bookingId: number | null })[];
+  ).all() as (Record<string, unknown> & { id: number; serverId: number | null; token: string | null; bookingId: number | null; saferoomGameId: number | null })[];
   // Two staff additions per open match. This overview is read by admins AND
   // moderators (moderators see the Live desk with its server controls
   // hidden), and both fields go to both.
@@ -126,7 +127,7 @@ export function adminOverview(db: DB, logAuth?: LogAuth) {
 }
 
 export type ActionResult = { ok: true } | { ok: false; status: number; error: string };
-export type AbortResult = { ok: true; bookingContinues?: true } | { ok: false; status: number; error: string };
+export type AbortResult = { ok: true; bookingContinues?: true; saferoomContinues?: true } | { ok: false; status: number; error: string };
 /** Tells a booked box to drop one of its games (BookingRunner.abortGame). */
 export type BookingGameAborter = (matchId: number, token: string) => Promise<void> | void;
 
@@ -159,11 +160,13 @@ export function abortMatch(
   db: DB, releaser: ServerReleaser, matchId: number, leaveOut: string[] = [], abortBookingGame?: BookingGameAborter,
   abandon?: StaffAbandon,
 ): AbortResult & { recorded?: RecordedAbandon[] } {
-  const m = db.prepare('SELECT state, server_id, booking_id, token FROM matches WHERE id = ?').get(matchId) as
-    | { state: string; server_id: number | null; booking_id: number | null; token: string | null } | undefined;
+  const m = db.prepare('SELECT state, server_id, booking_id, saferoom_game_id, token FROM matches WHERE id = ?').get(matchId) as
+    | { state: string; server_id: number | null; booking_id: number | null; saferoom_game_id: number | null; token: string | null } | undefined;
   if (!m) return { ok: false, status: 404, error: 'no such match' };
   if (m.state !== 'configuring' && m.state !== 'live') return { ok: false, status: 409, error: `match is ${m.state}` };
-  const quitters = m.booking_id === null ? abandon?.quitters ?? [] : [];
+  // A Saferoom game never records an abandon (casual, nothing at stake).
+  const saferoom = m.saferoom_game_id !== null;
+  const quitters = m.booking_id === null && !saferoom ? abandon?.quitters ?? [] : [];
   const recorded = db.transaction(() => {
     db.prepare("UPDATE matches SET state = 'aborted', abort_cause = 'admin', ended_at = datetime('now') WHERE id = ?").run(matchId);
     if (quitters.length === 0) return [];
@@ -197,7 +200,13 @@ export function abortMatch(
       console.error(`[admin] could not apply the abandon losses on match ${matchId}; a season recompute will:`, err);
     }
   }
+  // On a Saferoom box the releaser refuses (the game keeps its box) and only
+  // tells the plugin the match is over (sm_pug_abort).
   if (m.server_id !== null) releaser.release(m.server_id, { teardown: true, restart: true });
+  if (saferoom) {
+    noteMatchAborted(db, { matchId, cause: 'admin', requeue: false });
+    return { ok: true, saferoomContinues: true };
+  }
   noteMatchAborted(db, { matchId, cause: 'admin', requeue: true, leaveOut, culprits: quitters });
   return quitters.length > 0 ? { ok: true, recorded } : { ok: true };
 }

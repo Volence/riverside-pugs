@@ -11,6 +11,7 @@ import { useAction, type Run } from './useAction';
 import { ActivityPanel } from '../../components/ActivityPanel';
 import { AdminQueuePanel, AdminServersPanel, OpenMatchesPanel, RecentResultsPanel, abortMatchAsked } from './MatchPanels';
 import { BookingsPanel } from './BookingsPanel';
+import { SaferoomPanel } from './SaferoomPanel';
 import { PracticeLeasesPanel } from './PracticeLeasesPanel';
 import { TestRealmPanel } from './TestRealmPanel';
 import { ChatDrawer } from './ChatDrawer';
@@ -108,6 +109,8 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
         )}
       </Panel>
 
+      {/* Staff run Saferoom Nights (admins and mods); it polls on its own. */}
+      <SaferoomPanel nudge={nudge} />
       <BookingsPanel nudge={nudge} />
       <PracticeLeasesPanel nudge={nudge} onChat={openChat} />
 
@@ -124,6 +127,10 @@ export function AdminLive({ isAdmin }: { isAdmin: boolean }) {
               passwords={isAdmin ? passwordMap : null} onPasswordsChanged={passwords.reload} />
             <AdminQueuePanel queue={overview.data.queue} lobbies={overview.data.lobbies} busy={panels.busy} run={panels.run} />
           </div>
+          {/* The Unranked queue's own list; absent from an older server. */}
+          {overview.data.unrankedQueue && (
+            <AdminQueuePanel mode="unranked" queue={overview.data.unrankedQueue} busy={panels.busy} run={panels.run} />
+          )}
           <RecentResultsPanel data={overview.data} busy={panels.busy} run={panels.run} isAdmin={isAdmin} />
         </>
       )}
@@ -192,7 +199,7 @@ function MatchCard({ match: m, elapsedS, holdMaxMinutes, lowAlertSeconds, reload
         <button type="button" class="chip" disabled={cardBusy}
           onClick={() => {
             onAbortNotice(null);
-            abortMatchAsked(run, m.id, [...m.teamA, ...m.teamB], m.bookingId, (msg) => onAbortNotice(`#${m.id}: ${msg}`));
+            abortMatchAsked(run, m.id, [...m.teamA, ...m.teamB], m.bookingId, (msg) => onAbortNotice(`#${m.id}: ${msg}`), m.saferoomGameId);
           }}>Abort</button>
       </header>
 

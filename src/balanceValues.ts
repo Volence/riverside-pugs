@@ -2,6 +2,7 @@ import type { DB } from './db.js';
 import { placeholders, type Catalogue, type CatalogueValue } from './balanceCatalogue.js';
 import { patchNumber } from './balanceControl.js';
 import { resolvePatch } from './balanceFold.js';
+import { rankedQueueMatch } from './matchKinds.js';
 
 /**
  * The Game values page: every catalogue value as the servers ran it in the
@@ -76,7 +77,7 @@ interface Run { at: string; patchId: number; inv: Inventory }
 function queueRuns(db: DB): Run[] {
   const rounds = db.prepare(`SELECT r.started_at AS at, COALESCE(r.sighted_patch_id, r.patch_id) AS sighted
     FROM match_rounds r JOIN matches m ON m.id = r.match_id
-    WHERE m.origin = 'queue' AND r.started_at IS NOT NULL AND COALESCE(r.sighted_patch_id, r.patch_id) IS NOT NULL
+    WHERE ${rankedQueueMatch('m')} AND r.started_at IS NOT NULL AND COALESCE(r.sighted_patch_id, r.patch_id) IS NOT NULL
     ORDER BY r.started_at, r.match_id, r.ordinal, r.half`).all() as { at: string; sighted: number }[];
   const getPatch = db.prepare('SELECT id, inputs_json FROM balance_patches WHERE id = ?');
   const info = new Map<number, { ok: false } | { ok: true; patchId: number; inv: Inventory }>();

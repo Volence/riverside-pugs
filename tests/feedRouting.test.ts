@@ -54,6 +54,6 @@ describe('feedChannel', () => {
 
   it('the spec\'s table, kind by kind', () => {
     const mod = Object.entries(FEED_DESTINATION).filter(([, d]) => d === 'mod').map(([k]) => k).sort();
-    expect(mod).toEqual(['aim_flag', 'alt', 'appeal', 'conduct_flag', 'fingerprint_match', 'ip_match', 'newcomer_flag', 'report', 'slow_readyup', 'sourcetv_watch', 'spray_exploit', 'staff_message']);
+    expect(mod).toEqual(['aim_flag', 'alt', 'appeal', 'chat_style_match', 'conduct_flag', 'fingerprint_match', 'ip_match', 'newcomer_flag', 'report', 'slow_readyup', 'sourcetv_watch', 'spray_exploit', 'staff_message']);
   });
 });

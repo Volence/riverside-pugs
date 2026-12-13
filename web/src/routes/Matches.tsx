@@ -50,6 +50,8 @@ function sideName(m: MatchSummary, team: 'a' | 'b'): string {
 function Notes({ m }: { m: MatchSummary }) {
   const notes: string[] = [];
   if (m.booked) notes.push(m.booked.kind === 'tournament' ? (m.booked.event?.name ?? 'Tournament') : 'Scrim');
+  else if (m.saferoom) notes.push('Saferoom');
+  else if (m.kind === 'unranked') notes.push('Unranked');
   if (m.forfeitTeam) notes.push(`${m.booked?.[m.forfeitTeam].name ?? sideName(m, m.forfeitTeam)} forfeited`);
   if (m.abandonedBy) notes.push(`decided, ${m.abandonedBy} abandoned`);
   if (m.winner === 'draw') notes.push('draw');

@@ -2,7 +2,7 @@ import { api, ApiError, modApi, communityApi } from '../api';
 import { ProfileClips } from './Clips';
 import { ProfileEvents } from '../components/ProfileEvents';
 import { useFetch } from '../hooks/useFetch';
-import type { Profile as ProfileData, Standing } from '../api';
+import type { Profile as ProfileData, Standing, UnrankedProfile } from '../api';
 import { campaignName, campaignTint, DEAD_STAT_KEYS, deriveLiveStats, fmtDate, labelFor, mapName, statHelp, orderLiveStatKeys, qualifiedMapName, survivalNote, sortMapRows, type MapSort } from '../format';
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
@@ -319,6 +319,7 @@ export function Profile(
                 </button>
               )}
             </Panel>
+            <UnrankedSection unranked={data.unranked} />
             <ProfileClips steamid={steamid} />
           </div>
 
@@ -583,6 +584,58 @@ function ProfileFigures(
           <div><dt>Friendly fire</dt><dd class="num">{totals.ffDealt}</dd></div>
           <div><dt>Revives</dt><dd class="num">{totals.revives}</dd></div>
         </dl>
+      </div>
+    </Panel>
+  );
+}
+
+/** The player's Unranked queue games and Saferoom Night games: their own
+ *  figures and games list, newest first, apart from the ranked history above
+ *  and in none of the page's other numbers. The same in every season view.
+ *  Nothing at all when they have played none. */
+function UnrankedSection({ unranked }: { unranked: UnrankedProfile | undefined }) {
+  if (!unranked || unranked.matches.length === 0) return null;
+  const { totals, matches } = unranked;
+  const per = (n: number) => (totals.games > 0 ? Math.round(n / totals.games) : 0);
+  return (
+    <Panel class="panel--table prof__matches prof__unranked">
+      <h3>Unranked</h3>
+      {/* Names no queue: Saferoom games show here before the Unranked queue is switched on. */}
+      <p class="muted">Games that do not change your rating, such as Saferoom Nights.</p>
+      <dl class="prof__totals-list">
+        <div><dt>Games</dt><dd class="num">{totals.games}</dd></div>
+        <div><dt>Won</dt><dd class="num">{totals.wins}</dd></div>
+        <div><dt>Lost</dt><dd class="num">{totals.losses}</dd></div>
+        <div><dt>SI damage / game</dt><dd class="num">{per(totals.siDamage)}</dd></div>
+        <div><dt>Commons / game</dt><dd class="num">{per(totals.commonKills)}</dd></div>
+        <div><dt>Skeets</dt><dd class="num">{unranked.statTotals?.skeets ?? 0}</dd></div>
+        <div><dt>Revives</dt><dd class="num">{totals.revives}</dd></div>
+      </dl>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><span class="sr-only">Result</span></th>
+              <th>Campaign</th>
+              <th class="num">Score</th>
+              <th class="num prof__when">Ended</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matches.map((m) => (
+              <tr key={m.id} style={{ '--campaign': campaignTint(m.campaign) } as Record<string, string>}>
+                <td><ResultChip result={m.result} /></td>
+                <td class="campaign-cell">
+                  <a href={`/match/${m.id}`}>{campaignName(m.campaign)}</a>
+                  {m.saferoom && <span class="prof__note muted">Saferoom</span>}
+                  <span class="prof__when-short muted">{shortDate(m.endedAt)}</span>
+                </td>
+                <td class="num">{m.teamAScore} - {m.teamBScore}</td>
+                <td class="num muted prof__when">{fmtDate(m.endedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </Panel>
   );

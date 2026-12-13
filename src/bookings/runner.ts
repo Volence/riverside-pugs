@@ -11,7 +11,7 @@ import { publishAdminEvent } from '../adminFeed.js';
 import { getCampaignPool, settingNumber } from '../settings.js';
 import { redactSecrets } from '../redact.js';
 import { TEMPLATES } from '../rulesets.js';
-import { consoleText, cvarValue, quoted, SETUP_PENDING_TYPE, waitForStartup, type BoxRcon } from '../serverSetup.js';
+import { consoleText, cvarValue, execVerified, quoted, waitForStartup, type BoxRcon } from '../serverSetup.js';
 import { activeMembers } from '../teams/teams.js';
 import type { Notifier } from '../notify/notify.js';
 import { bookingMessage, resultMessage, reviewAskMessage, type BookingNotifyType } from './messages.js';
@@ -355,13 +355,21 @@ export function gameLines(db: DB, b: BookingRow, server: ServerRow, logAddress?:
     `l4d_booking_captains ${quoted(captains.join(','))}`,
     ...(b.purpose === 'tournament' ? [...TOURNAMENT_LINES, ...tournamentRuleLines(bookingRules(b))] : []),
   ];
-  if (logAddress && /^[A-Za-z0-9.-]+:\d{1,5}$/.test(logAddress)) {
-    lines.push(`logaddress_add ${logAddress}`);
-    if (withSecret && server.log_secret && /^[0-9a-f]{32,64}$/.test(server.log_secret)) {
-      lines.push('sv_rcon_log 0', `sm_pug_log_secret "${server.log_secret}"`, 'sv_rcon_log 1');
-    }
+  lines.push(...logAddressLines(server, logAddress, withSecret), ...allowLines(db, b), ...bookRosterLines(db, b));
+  return lines;
+}
+
+/** Logging to the site (`logaddress_add`) when it has a well-formed log
+ *  address, plus (with `withSecret`) the box's log secret exactly as
+ *  pushLogSecret (src/logAuth.ts) sends it, logging off around it. Shared by
+ *  gameLines and the Saferoom lines (src/saferoom/lines.ts). The secret is a
+ *  console line: callers must redact it from anything they log. */
+export function logAddressLines(server: ServerRow, logAddress?: string, withSecret = true): string[] {
+  if (!logAddress || !/^[A-Za-z0-9.-]+:\d{1,5}$/.test(logAddress)) return [];
+  const lines = [`logaddress_add ${logAddress}`];
+  if (withSecret && server.log_secret && /^[0-9a-f]{32,64}$/.test(server.log_secret)) {
+    lines.push('sv_rcon_log 0', `sm_pug_log_secret "${server.log_secret}"`, 'sv_rcon_log 1');
   }
-  lines.push(...allowLines(db, b), ...bookRosterLines(db, b));
   return lines;
 }
 
@@ -441,7 +449,7 @@ function sqlMs(t: string): number {
 
 /** Whether this box can load the campaign: known, installed if custom, and
  *  the dlc4 mappack for an L4D2 campaign. */
-function loadsOn(db: DB, e: CampaignEntry | undefined, s: ServerRow): boolean {
+export function loadsOn(db: DB, e: CampaignEntry | undefined, s: ServerRow): boolean {
   return !!e && (!e.custom || isInstalledEverywhere(db, e.slug, [s.id])) && (!e.requiresDlc4 || s.has_dlc4 === 1);
 }
 
@@ -808,28 +816,12 @@ export class BookingRunner {
     }
   }
 
-  /** Exec the booking's game config and see it take (the box's game type no
-   *  longer says Pub); up to CFG_TRIES times. */
+  /** Exec the booking's game config and see it take (the shared
+   *  execVerified in src/serverSetup.ts); up to CFG_TRIES times. */
   private async execVerified(server: ServerRow, b: BookingRow): Promise<void> {
     const row = this.db.prepare('SELECT cfg FROM game_configs WHERE key = ?').get(b.game_config) as { cfg: string } | undefined;
     if (!row || !/^[a-z0-9_]+$/.test(row.cfg)) throw new Error(`game config ${b.game_config} has no usable cfg`);
-    let seen = '';
-    for (let i = 1; i <= CFG_TRIES; i++) {
-      try {
-        // The pending marker first: the mode cfg overwrites it with its own
-        // name, so seeing anything else after the exec proves it ran. The old
-        // check ("not Pub") passed on any pool box, which boots in 4v4 VS.
-        await this.deps.rcon(server, [`sm_cvar l4d_game_type_name "${SETUP_PENDING_TYPE}"`, `exec ${row.cfg}`]);
-        await this.sleep(SETUP_SETTLE_MS);
-        const [reply] = await this.deps.rcon(server, ['l4d_game_type_name']);
-        const type = cvarValue(reply, 'l4d_game_type_name') ?? '';
-        if (type !== '' && type !== SETUP_PENDING_TYPE) return;
-        seen = `game type "${type}"`;
-      } catch (err) {
-        seen = `no answer (${err instanceof Error ? err.message : String(err)})`;
-      }
-    }
-    throw new Error(`${row.cfg}.cfg did not take after ${CFG_TRIES} tries; last seen ${seen}`);
+    await execVerified(this.deps.rcon, server, row.cfg, this.sleep, CFG_TRIES, SETUP_SETTLE_MS);
   }
 
   /** Finish an end that has started: goodbye, kick, release with a restart,
@@ -1351,7 +1343,9 @@ export class BookingRunner {
       "SELECT booking_id FROM booking_events WHERE event = 'box_dropped' AND json_extract(detail, '$.serverId') = ? ORDER BY id DESC LIMIT 1",
     ).get(server.id) as { booking_id: number } | undefined;
     console.log(`[booking] gone box ${server.name} answers again; back in the pool`);
-    publishAdminEvent({ kind: 'problem', text: `Server ${server.name} answers again after it went down under booking ${under?.booking_id ?? '?'}; it is back in the pool.` });
+    // A box a lost Saferoom game marked gone has no booking event.
+    const where = under ? ` under booking ${under.booking_id}` : '';
+    publishAdminEvent({ kind: 'problem', text: `Server ${server.name} answers again after it went down${where}; it is back in the pool.` });
     try {
       this.deps.freed?.();
     } catch (err) {
