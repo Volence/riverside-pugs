@@ -379,6 +379,27 @@ lines. It follows the writer's rules (`stage5_round_rules.h`, `mapi_stage5_stats
 - **Usercmd windows** summed per player: packets, commands, bursts, stalls, tick offsets, angle and button counts,
   net samples, flags. The short windows flushed when a player leaves and when the record stops are included
   (`partialWindows`).
+- **`fake_loss` is a part of `dropped`.** The row says so ("of those, the part the sequence check found to be made
+  up"), and the writer since the final review fixes of 13 December 2026 bounds it packet by packet. A window with
+  `fake_loss` above `dropped` is a problem, one line each. The two images before the fix booked the sequence
+  check's whole disparity (a client that sends packets with no new command runs its sequence number ahead with
+  nothing dropped), so their records carry a few windows such as `fake_loss 11` beside `dropped 0`: the six windows
+  of the soak of 13 December 2026, 36 units. Those builds are listed by commit in `STAGE5_RAW_FAKE_LOSS_BUILDS`
+  (the first canary image `73d5728b3...`, with every build of `STAGE5_ROUND_RULE_BUILDS`, and the hotfix image
+  `80bf72f86...`); in a record of one of them such a window is counted, not a problem. A header that names another
+  commit, or none, is read as a fixed writer. `usercmdFakeLoss` (in the projection and in `report.stage5`) says
+  the rule, what decided it (`build` or `default`) and the number of such windows (`overDropped`). The sums stay
+  the file's own numbers under either rule: nothing is repaired. The game's own handling of the packets did not
+  change; only the number in the window did.
+- **A pop beside bile.** `record.skill_boomer_pop` means the boomer put bile on nobody, neither by vomit nor by
+  his blast. The writer before the fixes took the game's `splashed` (`record.boomer_explode`, the count of every
+  living survivor who wears bile when the boomer dies, whoever covered him), so a clean kill lost its pop while
+  another boomer's bile was still about. The writer since the fixes asks what this boomer's own bile did, so a pop
+  can now stand beside `splashed 1`. `stage5PopBesideBile` finds such a pop from the record itself (the
+  `record.boomer_explode` just before it: same tick, same boomer, `splashed` not 0), and the skill counts carry it
+  twice: in `boomer_pops`, and in `boomer_pops_beside_bile`, which is not a legacy key. A record of an older
+  writer never has such a pair. `record.boomer_explode` itself and the game's `boomer_exploded` event are
+  unchanged.
 - **Problems.** Anything in the stream that disagrees with itself (rows against totals, pins against rows, skill
   frames against rows) is listed in `problems`; nothing is repaired.
 
@@ -445,8 +466,22 @@ Keys are compared by class:
 Verdict: `mismatch` if any exact or bounded key is wrong; `incomplete` if nothing is wrong but a record is partial
 or was cut by `record.overflow` (agreement then proves nothing); `empty` if nothing was compared; else `parity`.
 The report also lists what only the record counts (`special_shoves`, `boomer_pop_stops`, `bhop_streaks`,
-`car_alarms`), record credit that has no SteamID (bots), players on one side only, and the projection's own
-problems.
+`car_alarms`, `boomer_pops_beside_bile`), record credit that has no SteamID (bots), players on one side only, and
+the projection's own problems.
+
+**`boomer_pops` can differ from `l4d2_skill_detect` by one per boomer kill, in two ways.** The legacy detector
+gives a pop only while `boomer_exploded` says no survivor wears bile (`splashedbile`, the game's count of
+everybody who is covered, another boomer's bile included) and no `player_now_it` named this boomer. The record's
+writer since the final review fixes of 13 December 2026 asks what this boomer's own vomit and blast did.
+
+| Case | Record | Legacy | In the comparison |
+| --- | --- | --- | --- |
+| A clean kill while another source's bile is still on a survivor | pop | no pop | The record marks it itself (the pop's own `record.boomer_explode` has `splashed 1`), so such pops are left out of the compared `boomer_pops` and listed as the record only key `boomer_pops_beside_bile`. The key stays exact, and the item carries a note when pops were left out. |
+| His vomit landed only on survivors who were covered already (no new `player_now_it`), and their bile had run out when he died | no pop | pop | Rare. Nothing in the record marks it, so it shows as a `boomer_pops` mismatch of 1 to be read by hand. |
+
+The rows' `boomer_pops` counter (`record.player_round_stats`) counts every pop the writer wrote, the ones beside
+bile included: it follows the record's rule, not the legacy one. A record of a writer before the fixes has no pop
+beside `splashed 1`, so nothing is left out there and the comparison is what it was.
 
 ## Live feed (off by default)
 

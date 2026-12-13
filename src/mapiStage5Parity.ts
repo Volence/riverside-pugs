@@ -1,4 +1,4 @@
-import { stage5RoundSlice, type Stage5Summary } from './mapiStage5Shadow.js';
+import { STAGE5_POPS_BESIDE_BILE, stage5RoundSlice, type Stage5Summary } from './mapiStage5Shadow.js';
 import { statDef } from './statKeys.js';
 
 /**
@@ -97,7 +97,21 @@ const KEY = new Map(PARITY_KEYS.map((k) => [k.key, k]));
 const WEAPON_KEY = /^w_[a-z0-9_]+_(sidmg|tankdmg|sikill|cikill)$/;
 const WEAPON_SPLITS: Readonly<Record<string, string>> = { sidmg: 'sidmg', tankdmg: 'tank_damage', sikill: 'sikill', cikill: 'ck' };
 /** Counted by the record only: no legacy key of that meaning. */
-export const PARITY_RECORD_ONLY_KEYS: readonly string[] = ['special_shoves', 'boomer_pop_stops', 'bhop_streaks', 'car_alarms'];
+export const PARITY_RECORD_ONLY_KEYS: readonly string[] = ['special_shoves', 'boomer_pop_stops', 'bhop_streaks', 'car_alarms', STAGE5_POPS_BESIDE_BILE];
+/**
+ * boomer_pops, legacy against record. l4d2_skill_detect gives a pop only while boomer_exploded says no survivor
+ * wears bile (splashedbile, the game's count of everybody who is covered, another boomer's bile included) and no
+ * player_now_it named this boomer. The record's writer since the final review fixes of 13 December 2026 asks what
+ * this boomer's own vomit and blast did. So the two can differ by one per kill, in two ways:
+ *   record + 1  a clean kill while another source's bile was still on a survivor. The record says so itself (the
+ *               pop's own record.boomer_explode has splashed 1): such pops are left out of the compared number
+ *               and listed as the record only key boomer_pops_beside_bile, so the key stays exact.
+ *   legacy + 1  his vomit landed only on survivors who were covered already (no new player_now_it) and their bile
+ *               had run out when he died. Rare, and nothing in the record marks it: it shows as a mismatch to be
+ *               read by hand.
+ * A record of an older writer has no pop beside splashed 1, so nothing is left out there.
+ */
+const POPS_NOTE = 'pop(s) beside another source\'s bile left out: l4d2_skill_detect refuses a pop while boomer_exploded says splashedbile, which counts every covered survivor (record only key boomer_pops_beside_bile)';
 /** Keys of a LIVESTAT line that are a state, not a count (and the line's own fields). */
 const NOT_A_COUNT = new Set(['hp', 'team', 'joined_map', 'half', 'steamid', 'lseq', 'mac']);
 
@@ -450,15 +464,20 @@ export function compareStage5Parity(input: ParityInput): Stage5ParityReport {
       if (!skillDetect && statDef(def.key)?.needsSkillDetect) continue;
       if (input.stated && !input.stated.has(def.key)) continue;
       const l = lg[def.key] ?? 0;
-      const rec = (def.source === 'skill_frames' ? skills.get(id)?.[def.key] : rows.get(id)?.[def.key]) ?? 0;
+      // boomer_pops: without the pops the legacy detector refuses (POPS_NOTE)
+      const beside = (m: Map<string, Record<string, number>>) => (def.key === 'boomer_pops' ? m.get(id)?.[STAGE5_POPS_BESIDE_BILE] ?? 0 : 0);
+      const skillOf = (m: Map<string, Record<string, number>>) => (m.get(id)?.[def.key] ?? 0) - beside(m);
+      const rec = def.source === 'skill_frames' ? skillOf(skills) : rows.get(id)?.[def.key] ?? 0;
       if (l === 0 && rec === 0) continue;
       const item: ParityItem = { steamid: id, name: names.get(id) ?? null, key: def.key, legacy: l, record: rec, source: def.source };
-      if (l === rec) { matched.push(item); continue; }
+      const left = def.source === 'skill_frames' ? beside(skills) : 0;
+      if (l === rec) { matched.push(left > 0 ? { ...item, note: `${left} ${POPS_NOTE}` } : item); continue; }
       const notes: string[] = [];
+      if (left > 0) notes.push(`${left} ${POPS_NOTE}`);
       if (!legacy.has(id)) notes.push('no legacy line names this player');
       else if (!recordIds.has(id)) notes.push('the record names no such player');
       if (def.source === 'skill_frames') {
-        const other = (['live', 'round', 'all'] as const).filter((s) => s !== scope && (byScope[s].get(id)?.[def.key] ?? 0) === l && (s !== 'live' || allPhase));
+        const other = (['live', 'round', 'all'] as const).filter((s) => s !== scope && skillOf(byScope[s]) === l && (s !== 'live' || allPhase));
         if (other.length > 0) notes.push(`the record's count in scope ${other.join(' and ')} is ${l}: a difference of when the count is open, not of the detector`);
       }
       if (def.cls === 'loose' || (def.cls === 'bounded' && l > rec)) {

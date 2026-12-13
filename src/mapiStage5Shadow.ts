@@ -269,6 +269,8 @@ export interface Stage5Summary {
    *  kind on one victim, and (whole file only) a pin_start with no pin_end. */
   pinFaults: string[];
   usercmd: Map<string, Stage5UsercmdSummary>;
+  /** How the record's writer booked fake_loss, what decided it, and the windows that carry more of it than they dropped. */
+  usercmdFakeLoss: Stage5FakeLossScope;
   /** Whether the record carries record.match_phase_change frames (the live scope needs them). */
   phaseKnown: boolean;
   /** The rule the rounds' rows were checked with, and what decided it. */
@@ -311,6 +313,42 @@ export const STAGE5_ROUND_RULE_BUILDS: readonly string[] = ['73d5728b3a38c807155
 export function stage5BuildRule(buildId: string | null | undefined): Stage5StatRule | null {
   const commit = /\b[0-9a-f]{40}\b/.exec(buildId ?? '');
   return commit && STAGE5_ROUND_RULE_BUILDS.includes(commit[0]) ? 'round' : null;
+}
+
+/**
+ * How a writer booked record.usercmd_window fake_loss. The row says it is a part of dropped ("of those, the part
+ * the sequence check found to be made up"): `part_of_dropped`, the rule of every build but the listed ones. The
+ * first two canary images booked the sequence check's whole disparity instead (`sequence_disparity`): a client that
+ * sends packets with no new command runs its sequence number ahead with nothing dropped, so a window could say
+ * fake_loss 11 beside dropped 0 (final review of 13 December 2026, finding 2: six such windows, 36 units).
+ */
+export type Stage5FakeLossRule = 'part_of_dropped' | 'sequence_disparity';
+
+export interface Stage5FakeLossScope {
+  rule: Stage5FakeLossRule;
+  /** `build`: the header's build id is one of STAGE5_RAW_FAKE_LOSS_BUILDS. `default`: any other header. */
+  by: 'build' | 'default';
+  /** Windows with fake_loss above dropped. Under `part_of_dropped` each is also a problem; under
+   *  `sequence_disparity` they are the writer's known fault, and the sums of fakeLoss include them. */
+  overDropped: number;
+}
+
+/**
+ * The commits of the server builds that booked the whole sequence disparity as fake_loss: the image of the first 8
+ * player canary (every build of STAGE5_ROUND_RULE_BUILDS) and the hotfix image after it (Riverside #5 on 13 December
+ * 2026). Like the round rule, the fix changed no schema row and no API version, so the build id is the one thing in
+ * a header that tells the writers apart. A header that names another commit, or none, is read as a fixed writer:
+ * the check is on unless a record is known to be old.
+ */
+export const STAGE5_RAW_FAKE_LOSS_BUILDS: readonly string[] = [
+  ...STAGE5_ROUND_RULE_BUILDS,
+  '80bf72f86637c539c4e807c936de042bb88e1eee',
+];
+
+/** The fake_loss rule of a record.header build id. */
+export function stage5FakeLossRule(buildId: string | null | undefined): Pick<Stage5FakeLossScope, 'rule' | 'by'> {
+  const commit = /\b[0-9a-f]{40}\b/.exec(buildId ?? '');
+  return commit && STAGE5_RAW_FAKE_LOSS_BUILDS.includes(commit[0]) ? { rule: 'sequence_disparity', by: 'build' } : { rule: 'part_of_dropped', by: 'default' };
 }
 
 const hex = (h: number) => `0x${(h >>> 0).toString(16).padStart(8, '0')}`;
@@ -402,6 +440,27 @@ export interface Stage5CreditContext {
   tickInterval?: number | null;
   /** The record.pin_end the frame was written right after (a record.skill_special_clear follows the end of its hold). */
   pinEnd?: Stage5Fields<'record.pin_end'> | null;
+  /** The record.boomer_explode before the frame (a record.skill_boomer_pop is written right after its boomer's). */
+  boomerExplode?: Stage5BoomerExplode | null;
+}
+
+/** The fields of record.boomer_explode (api/record_wave3.toml, 0x1709) a pop is read beside. `splashed` is the
+ *  game's own count: some living survivor wore bile when the boomer died, whoever covered him. */
+export interface Stage5BoomerExplode { tick: number; boomer: number; splashed: number }
+
+/** The key of a pop the legacy detector cannot have counted (stage5PopBesideBile). Not a legacy key. */
+export const STAGE5_POPS_BESIDE_BILE = 'boomer_pops_beside_bile';
+
+/**
+ * A pop the legacy detector refuses. l4d2_skill_detect gives no pop while boomer_exploded says splashedbile, and
+ * that flag is the game's count of every survivor who wears bile at that moment, another boomer's bile included.
+ * The stream asks what this boomer's own bile did (the writer since the final review fixes of 13 December 2026),
+ * so it can write a pop beside splashed 1: a clean kill while somebody else's bile was still about. Read from the
+ * record itself: the pop's own record.boomer_explode (same tick, same boomer) says splashed. An older writer never
+ * wrote such a pair, and a record without the event row counts every pop as before.
+ */
+export function stage5PopBesideBile(f: Stage5Fields<'record.skill_boomer_pop'>, explode?: Stage5BoomerExplode | null): boolean {
+  return !!explode && explode.tick === f.tick && explode.boomer === f.boomer && explode.splashed !== 0;
 }
 
 /**
@@ -471,7 +530,10 @@ export function stage5SkillCredits(f: Stage5AnyFrame, ctx: Stage5CreditContext =
     case 'record.skill_skeet_assist': add(f.v.helper, 'skeet_assists'); break;
     case 'record.skill_deadstop': add(f.v.survivor, 'deadstops'); add(f.v.hunter, 'times_deadstopped'); break;
     case 'record.skill_special_shoved': add(f.v.survivor, 'special_shoves'); break;
-    case 'record.skill_boomer_pop': add(f.v.survivor, 'boomer_pops'); break;
+    case 'record.skill_boomer_pop':
+      add(f.v.survivor, 'boomer_pops');
+      if (stage5PopBesideBile(f.v, ctx.boomerExplode)) add(f.v.survivor, STAGE5_POPS_BESIDE_BILE);
+      break;
     case 'record.skill_boomer_pop_stop': add(f.v.survivor, 'boomer_pop_stops'); break;
     case 'record.skill_witch_crown': add(f.v.survivor, 'crowns'); break;
     case 'record.skill_witch_draw_crown': add(f.v.survivor, 'draw_crowns'); break;
@@ -647,6 +709,9 @@ export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5
   const tickInterval = rec.header?.tickInterval ?? null;
   /** The latest record.pin_end: a record.skill_special_clear is written right after the end of its hold. */
   let lastPinEnd: Stage5Fields<'record.pin_end'> | null = null;
+  /** The latest record.boomer_explode: a record.skill_boomer_pop is written right after its boomer's. */
+  let lastBoomerExplode: Stage5BoomerExplode | null = null;
+  const fakeLoss: Stage5FakeLossScope = { ...stage5FakeLossRule(rec.header?.buildId), overDropped: 0 };
 
   const finish = (r: OpenRound, how: Stage5RoundClose) => { r.closed = how; };
   const roll = (counted: boolean, start: OpenRound['nextStart']) => {
@@ -700,6 +765,12 @@ export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5
       const n = (k: string) => (typeof f.value![k] === 'number' ? (f.value![k] as number) : 0);
       if (!cutoff) cutoff = { tick: n('tick'), limit: n('limit'), droppedFrames: n('dropped_frames'), droppedBytes: n('dropped_bytes'), final: n('final') === 1 };
       else { cutoff.droppedFrames = n('dropped_frames'); cutoff.droppedBytes = n('dropped_bytes'); cutoff.final = cutoff.final || n('final') === 1; }
+      continue;
+    }
+
+    if (f.name === 'record.boomer_explode') {
+      const n = (k: string) => (typeof f.value![k] === 'number' ? (f.value![k] as number) : 0);
+      lastBoomerExplode = { tick: n('tick'), boomer: n('boomer'), splashed: n('splashed') };
       continue;
     }
 
@@ -789,6 +860,12 @@ export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5
       }
       case 'record.usercmd_window': {
         // Telemetry of the connection, not of a round: it is not placed in one.
+        if (s5.v.fake_loss > s5.v.dropped) {
+          // fake_loss is a part of dropped. A listed old build booked the whole sequence disparity: counted, not a
+          // problem of the file. From any other writer the window disagrees with itself.
+          fakeLoss.overDropped++;
+          if (fakeLoss.rule === 'part_of_dropped') problems.push(`record.usercmd_window at tick ${tick} (frame ${s5.index}): fake_loss ${s5.v.fake_loss} is above dropped ${s5.v.dropped} (fake loss is a part of the dropped packets)`);
+        }
         const player = ids.resolve(s5.v.player, s5.index);
         if (player) usercmdAdd(usercmd, player, s5);
         break;
@@ -796,7 +873,7 @@ export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5
       default: {
         place(tick);
         const live = phaseKnown ? livePhase : null;
-        const credits = stage5SkillCredits(s5, { tickInterval, pinEnd: lastPinEnd }).flatMap((c) => {
+        const credits = stage5SkillCredits(s5, { tickInterval, pinEnd: lastPinEnd, boomerExplode: lastBoomerExplode }).flatMap((c) => {
           const player = ids.resolve(c.handle, s5.index);
           return player ? [{ player, key: c.key, n: c.n }] : [];
         });
@@ -903,6 +980,7 @@ export function projectStage5(rec: MapiRecord, opts: Stage5Options = {}): Stage5
     pins,
     pinFaults,
     usercmd: usercmdOut,
+    usercmdFakeLoss: fakeLoss,
     phaseKnown,
     scope,
     skill: { all: skillAll, round: skillRound, live: skillLive },
@@ -1201,6 +1279,7 @@ export interface Stage5ReportSection {
   rowTotals: Record<string, Stage5Counters>;
   pins: { intervals: number; open: number; byKind: Record<string, { count: number; ticks: number }>; faults: string[] };
   usercmd: Record<string, Stage5UsercmdSummary>;
+  usercmdFakeLoss: Stage5FakeLossScope;
   problems: string[];
 }
 
@@ -1230,6 +1309,7 @@ export function stage5ReportSection(p: Stage5Summary): Stage5ReportSection {
     rowTotals: obj(p.rowTotals),
     pins: { intervals: p.pins.length, open, byKind, faults: [...p.pinFaults] },
     usercmd: obj(p.usercmd),
+    usercmdFakeLoss: { ...p.usercmdFakeLoss },
     problems: [...p.problems],
   };
 }

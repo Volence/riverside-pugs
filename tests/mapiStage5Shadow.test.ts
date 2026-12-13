@@ -11,11 +11,12 @@ import { compareRecordWithPug } from '../src/mapiShadowCompare.js';
 import { MemoryShadowStore, SHADOW_ROUTE, mapiShadowRoutes } from '../src/mapiShadowIngest.js';
 import { SqliteShadowStore } from '../src/mapiShadowStore.js';
 import {
-  STAGE5_INSTA_CLEAR_SECONDS, STAGE5_ROUND_RULE_BUILDS, projectStage5, stage5BuildRule, stage5LegacyInstaClear, stage5LegacyPounceDamage,
-  stage5LegacyTongueClear, stage5ReportSection, stage5RoundSlice, stage5RowCounters, stage5SkillCredits, stage5TicksToSeconds,
+  STAGE5_INSTA_CLEAR_SECONDS, STAGE5_POPS_BESIDE_BILE, STAGE5_RAW_FAKE_LOSS_BUILDS, STAGE5_ROUND_RULE_BUILDS, projectStage5, stage5BuildRule,
+  stage5FakeLossRule, stage5LegacyInstaClear, stage5LegacyPounceDamage, stage5LegacyTongueClear, stage5PopBesideBile, stage5ReportSection,
+  stage5RoundSlice, stage5RowCounters, stage5SkillCredits, stage5TicksToSeconds,
   type Stage5Options, type Stage5Summary,
 } from '../src/mapiStage5Shadow.js';
-import { playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
+import { RecBytes, frame, playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
 import { STAGE5_TEST_SCHEMA, buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
 
 /**
@@ -1364,5 +1365,122 @@ describe('the live boundary: a round counts from the moment it went live', () =>
     expect(s.pins).toEqual({ intervals: 2, open: 0, byKind: { tongue: { count: 2, ticks: 110 } }, faults: [] });
     expect(JSON.parse(JSON.stringify(s))).toEqual(s);
     expect(s.problems).toEqual([]);
+  });
+});
+
+describe('final review fixes: fake_loss is a part of dropped', () => {
+  type Win = Partial<Stage5Fields<'record.usercmd_window'>>;
+  const win = (tick: number, player: number, f: Win = {}) => s5('record.usercmd_window', tick, {
+    player, window_ticks: 128, packets: 128, cmds: 128, max_burst: 1, longest_stall_ticks: 1, ping_ms: 40, lerp_ms: 15.625, jitter_ms: 0.5, ...f,
+  });
+  const read = (frames: Buffer[], buildId?: string) =>
+    projectStage5(readMapiRecord(buildStage5Record({ header: { matchId: '5150', buildId }, frames: [...ROSTER, roundStart(1000, 0), ...frames], end: false })));
+  const build = (commit: string) => `l4dsrc server.so standalone ${commit}`;
+  const FIRST_CANARY = '73d5728b3a38c807155a5cf2390d3c90613f5017', HOTFIX = '80bf72f86637c539c4e807c936de042bb88e1eee';
+  const FIXED = '595a0db1b180a8d0d8943a0fb4b97669f5788d54';
+  // the six windows of the soak of 13 December 2026: fake_loss beside dropped 0
+  const SOAK = [win(1128, ALICE, { fake_loss: 11 }), win(1256, ALICE, { fake_loss: 4 }), win(1384, BOB, { fake_loss: 7 })];
+
+  it('the builds that booked the whole sequence disparity are listed; every other header is read as a fixed writer', () => {
+    expect(STAGE5_RAW_FAKE_LOSS_BUILDS).toEqual([...STAGE5_ROUND_RULE_BUILDS, HOTFIX]);
+    expect(STAGE5_RAW_FAKE_LOSS_BUILDS).toContain(FIRST_CANARY);
+    for (const c of STAGE5_RAW_FAKE_LOSS_BUILDS) expect(stage5FakeLossRule(build(c))).toEqual({ rule: 'sequence_disparity', by: 'build' });
+    for (const id of [build(FIXED), 'l4dsrc server.so standalone', '', null, undefined, build(HOTFIX.slice(0, 39)), build(`${HOTFIX}0`), HOTFIX.toUpperCase()]) {
+      expect(stage5FakeLossRule(id)).toEqual({ rule: 'part_of_dropped', by: 'default' });
+    }
+  });
+
+  it('a new build: a window with fake_loss above dropped is a problem, one line each', () => {
+    for (const id of [build(FIXED), undefined]) {
+      const p = read(SOAK, id);
+      expect(p.problems).toEqual([
+        expect.stringMatching(/^record\.usercmd_window at tick 1128 \(frame \d+\): fake_loss 11 is above dropped 0 \(fake loss is a part of the dropped packets\)$/),
+        expect.stringMatching(/^record\.usercmd_window at tick 1256 \(frame \d+\): fake_loss 4 is above dropped 0 /),
+        expect.stringMatching(/^record\.usercmd_window at tick 1384 \(frame \d+\): fake_loss 7 is above dropped 0 /),
+      ]);
+      expect(p.usercmdFakeLoss).toEqual({ rule: 'part_of_dropped', by: 'default', overDropped: 3 });
+    }
+    // above a dropped count that is not 0 is the same fault
+    const more = read([win(1128, ALICE, { dropped: 2, fake_loss: 3 })], build(FIXED));
+    expect(more.problems).toEqual([expect.stringMatching(/fake_loss 3 is above dropped 2 /)]);
+    expect(more.usercmdFakeLoss.overDropped).toBe(1);
+  });
+
+  it('a record of the first canary or of the hotfix image: the same windows are counted, not a problem', () => {
+    for (const c of [FIRST_CANARY, HOTFIX]) {
+      const p = read(SOAK, build(c));
+      expect(p.problems).toEqual([]);
+      expect(p.usercmdFakeLoss).toEqual({ rule: 'sequence_disparity', by: 'build', overDropped: 3 });
+      // the sums are the file's own numbers, old rule or new
+      expect(p.usercmd.get(SID.alice)).toMatchObject({ windows: 2, dropped: 0, fakeLoss: 15 });
+      expect(p.usercmd.get(SID.bob)).toMatchObject({ windows: 1, dropped: 0, fakeLoss: 7 });
+    }
+  });
+
+  it('fake_loss up to dropped is in order on every build', () => {
+    const fine = [win(1128, ALICE), win(1256, ALICE, { dropped: 3 }), win(1384, ALICE, { dropped: 3, fake_loss: 2 }), win(1512, ALICE, { dropped: 3, fake_loss: 3 })];
+    for (const id of [build(FIXED), build(FIRST_CANARY), build(HOTFIX), undefined]) {
+      const p = read(fine, id);
+      expect(p.problems).toEqual([]);
+      expect(p.usercmdFakeLoss.overDropped).toBe(0);
+      expect(p.usercmd.get(SID.alice)).toMatchObject({ windows: 4, dropped: 9, fakeLoss: 5 });
+    }
+  });
+
+  it('the report section says the rule and the count', () => {
+    const old = stage5ReportSection(read(SOAK, build(HOTFIX)));
+    expect(old.usercmdFakeLoss).toEqual({ rule: 'sequence_disparity', by: 'build', overDropped: 3 });
+    expect(old.problems).toEqual([]);
+    const fixed = stage5ReportSection(read(SOAK, build(FIXED)));
+    expect(fixed.usercmdFakeLoss).toEqual({ rule: 'part_of_dropped', by: 'default', overDropped: 3 });
+    expect(fixed.problems).toHaveLength(3);
+    expect(JSON.parse(JSON.stringify(fixed))).toEqual(fixed);
+  });
+});
+
+describe('final review fixes: a pop beside bile that was not this boomer\'s', () => {
+  const EXPLODE_ROW = 'record 0x1709 record.boomer_explode tick:u32 seq:u32 boomer:handle killer:handle splashed:u8 shoved:u8';
+  const explode = (tick: number, boomer: number, killer: number, splashed: number) =>
+    frame(0x1709, new RecBytes().u32(tick).u32(tick).u32(boomer).u32(killer).u8(splashed).u8(0).bytes());
+  const pop = (tick: number, survivor: number, boomer: number) => s5('record.skill_boomer_pop', tick, { survivor, boomer, shoves: 0, alive_ticks: 90 });
+  const read = (frames: Buffer[]) => projectStage5(readMapiRecord(buildStage5Record({
+    schema: `${STAGE5_TEST_SCHEMA}\n${EXPLODE_ROW}`, frames: [...ROSTER, roundStart(1000, 0), phase(1000, 4), ...frames], end: false,
+  })));
+  const fields = (tick: number, boomer: number) => ({ tick, seq: 1, survivor: BOB, boomer, shoves: 0, alive_ticks: 90 });
+
+  it('stage5PopBesideBile: the pop\'s own record.boomer_explode says splashed', () => {
+    expect(stage5PopBesideBile(fields(1800, DAVE), { tick: 1800, boomer: DAVE, splashed: 1 })).toBe(true);
+    expect(stage5PopBesideBile(fields(1800, DAVE), { tick: 1800, boomer: DAVE, splashed: 0 })).toBe(false);
+    // another boomer's event, or an event of another tick, says nothing of this pop
+    expect(stage5PopBesideBile(fields(1800, DAVE), { tick: 1800, boomer: CAROL, splashed: 1 })).toBe(false);
+    expect(stage5PopBesideBile(fields(1800, DAVE), { tick: 1799, boomer: DAVE, splashed: 1 })).toBe(false);
+    expect(stage5PopBesideBile(fields(1800, DAVE), null)).toBe(false);
+    expect(stage5PopBesideBile(fields(1800, DAVE))).toBe(false);
+    expect(STAGE5_POPS_BESIDE_BILE).toBe('boomer_pops_beside_bile');
+  });
+
+  it('the projection counts every pop, and marks the ones beside splashed 1', () => {
+    const p = read([
+      // a clean kill, nobody covered
+      explode(1800, DAVE, BOB, 0), pop(1800, BOB, DAVE),
+      // a clean kill while another boomer's bile is still on a survivor: the game's count says splashed
+      explode(2000, CAROL, ALICE, 1), pop(2000, ALICE, CAROL),
+      // a splash by his own blast: no pop is written, and the event marks no later pop
+      explode(2200, DAVE, ALICE, 1),
+      explode(2400, CAROL, BOB, 0), pop(2400, BOB, CAROL),
+    ]);
+    expect(p.problems).toEqual([]);
+    expect(p.frameCounts['record.skill_boomer_pop']).toBe(3);
+    expect(counters(p.skill.all)).toEqual({
+      [SID.alice]: { boomer_pops: 1, boomer_pops_beside_bile: 1 },
+      [SID.bob]: { boomer_pops: 2 },
+    });
+    expect(counters(p.skill.live)).toEqual(counters(p.skill.all));
+  });
+
+  it('a record without the event row counts its pops as before', () => {
+    const p = projectStage5(readMapiRecord(buildStage5Record({ frames: [...ROSTER, roundStart(1000, 0), phase(1000, 4), pop(1800, BOB, DAVE)], end: false })));
+    expect(p.problems).toEqual([]);
+    expect(counters(p.skill.all)).toEqual({ [SID.bob]: { boomer_pops: 1 } });
   });
 });

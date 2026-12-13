@@ -11,8 +11,8 @@ import {
 } from '../src/mapiStage5Parity.js';
 import { projectStage5, type Stage5Summary } from '../src/mapiStage5Shadow.js';
 import { STAT_DEFS, statDef } from '../src/statKeys.js';
-import { playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
-import { buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
+import { RecBytes, frame, playerIdentity, roundEnd, roundStart } from './helpers/mapiRecordBuild.js';
+import { STAGE5_TEST_SCHEMA, buildStage5Record, overflow, phase, s5 } from './helpers/mapiStage5Build.js';
 
 /**
  * The parity comparator: the Stage 5 stat stream against the legacy SKILL,
@@ -727,5 +727,81 @@ ROUND_STATS_END half=2 players=4 sd=1
       expect(run('--round-stat', '0').status).toBe(64);
       expect(run('--round-stat', '1', '--record-round', '9').stderr).toContain('no counted round 9; counted rounds: 1 = round 0 (half 1, round_end); 2 = round 2 (half 2, round_end)');
     }, 60_000);
+  });
+});
+
+describe('boomer_pops beside bile that was not the boomer\'s (final review fixes)', () => {
+  const EXPLODE_ROW = 'record 0x1709 record.boomer_explode tick:u32 seq:u32 boomer:handle killer:handle splashed:u8 shoved:u8';
+  const explode = (tick: number, boomer: number, killer: number, splashed: number) =>
+    frame(0x1709, new RecBytes().u32(tick).u32(tick).u32(boomer).u32(killer).u8(splashed).u8(0).bytes());
+  const pop = (tick: number, survivor: number, boomer: number) => s5('record.skill_boomer_pop', tick, { survivor, boomer, shoves: 0, alive_ticks: 90 });
+  /** Bob pops Dave with nobody covered. Alice pops Carol while Dave's earlier bile is still on Bob: the game's count
+   *  says splashed, the record's writer says pop (it was not Carol's bile), the legacy detector says no pop. */
+  const half = (extra: Buffer[] = []) => projectStage5(readMapiRecord(buildStage5Record({
+    schema: `${STAGE5_TEST_SCHEMA}\n${EXPLODE_ROW}`,
+    frames: [
+      who(ALICE, A, 2, 'Alice'), who(BOB, B, 2, 'Bob'), who(CAROL, C, 3, 'Carol'), who(DAVE, D, 3, 'Dave'),
+      roundStart(1000, 0), phase(1000, 4, 2),
+      explode(1800, DAVE, BOB, 0), pop(1800, BOB, DAVE),
+      explode(2000, CAROL, ALICE, 1), pop(2000, ALICE, CAROL),
+      ...extra,
+      row(3000, ALICE, 2, { common_kills: 4, boomer_pops: 1 + extra.length / 2 }),
+      row(3000, BOB, 2, { common_kills: 6, boomer_pops: 1 }),
+      row(3000, CAROL, 3, {}),
+      row(3000, DAVE, 3, {}),
+      s5('record.round_stats', 3000, { cause: STATS_CAUSE.round_end, players: 4, round_ticks: 2001, common_kills: 10 }),
+      roundEnd(3000), phase(3000, 7, 4),
+    ],
+  })));
+  const legacy = (alicePops: number, bobPops = 1) => parseLegacyStatLines(`
+ROUND_STAT half=1 steamid=${A} ck=4${alicePops ? ` boomer_pops=${alicePops}` : ''}
+ROUND_STAT half=1 steamid=${B} ck=6${bobPops ? ` boomer_pops=${bobPops}` : ''}
+ROUND_STATS_END half=1 players=2 sd=1
+`).rounds[0].players;
+
+  it('the record keeps both pops; the one beside splashed 1 is left out of the compared number', () => {
+    const R = half();
+    expect(R.problems).toEqual([]);
+    expect(R.skill.live.get(A)).toEqual({ boomer_pops: 1, boomer_pops_beside_bile: 1 });
+    expect(PARITY_RECORD_ONLY_KEYS).toContain('boomer_pops_beside_bile');
+    const r = compareStage5Parity({ records: [R], legacy: legacy(0) });
+    expect(r.verdict).toBe('parity');
+    expect(r.mismatched).toEqual([]);
+    expect(r.knownDifferences).toEqual([]);
+    expect(r.matched.find((i) => i.steamid === B && i.key === 'boomer_pops')).toEqual({ steamid: B, name: 'Bob', key: 'boomer_pops', legacy: 1, record: 1, source: 'skill_frames' });
+    // Alice: legacy 0, compared record 0. Nothing to list as a pair; the pop is named as record only
+    expect(r.matched.find((i) => i.steamid === A && i.key === 'boomer_pops')).toBeUndefined();
+    expect(r.recordOnly).toEqual([{ key: 'boomer_pops_beside_bile', record: 1 }]);
+    expect(formatStage5Parity(r)).toContain('record only: boomer_pops_beside_bile=1');
+  });
+
+  it('a second, clean pop by the same player still compares exactly, with the note', () => {
+    const R = half([explode(2400, DAVE, ALICE, 0), pop(2400, ALICE, DAVE)]);
+    expect(R.problems).toEqual([]);
+    expect(R.skill.live.get(A)).toEqual({ boomer_pops: 2, boomer_pops_beside_bile: 1 });
+    const r = compareStage5Parity({ records: [R], legacy: legacy(1) });
+    expect(r.verdict).toBe('parity');
+    expect(r.matched.find((i) => i.steamid === A && i.key === 'boomer_pops')).toEqual({
+      steamid: A, name: 'Alice', key: 'boomer_pops', legacy: 1, record: 1, source: 'skill_frames',
+      note: expect.stringMatching(/^1 pop\(s\) beside another source's bile left out: l4d2_skill_detect refuses a pop while boomer_exploded says splashedbile/),
+    });
+  });
+
+  it('a legacy count the left out pop cannot explain is still a mismatch, and says what was left out', () => {
+    // legacy claims a pop for Alice: the detector cannot have given one beside splashedbile, so this is a real difference
+    const r = compareStage5Parity({ records: [half()], legacy: legacy(1) });
+    expect(r.verdict).toBe('mismatch');
+    expect(r.mismatched).toEqual([{
+      steamid: A, name: 'Alice', key: 'boomer_pops', legacy: 1, record: 0, source: 'skill_frames',
+      note: expect.stringMatching(/^1 pop\(s\) beside another source's bile left out/),
+    }]);
+  });
+
+  it('the other direction is not hidden: a legacy pop the record does not have is a mismatch', () => {
+    // his vomit landed only on survivors who were covered already and whose bile ran out before he died: the record
+    // writes no pop, the legacy detector gives one. Nothing in the record marks it.
+    const r = compareStage5Parity({ records: [half()], legacy: legacy(0, 2) });
+    expect(r.verdict).toBe('mismatch');
+    expect(r.mismatched).toEqual([{ steamid: B, name: 'Bob', key: 'boomer_pops', legacy: 2, record: 1, source: 'skill_frames' }]);
   });
 });
