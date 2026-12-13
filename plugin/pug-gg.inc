@@ -33,6 +33,7 @@
 #define GG_COOLDOWN 60          // seconds before a team that failed a vote can start another
 
 ConVar g_cvGgEnable;
+ConVar g_cvGgNeedDecided;
 ConVar g_cvGgCeiling;
 
 // The current map's versus chapter list, loaded at map start.
@@ -57,11 +58,19 @@ char g_sForfeitWhy[16];          // plan T5: "gg", "disconnect" or "staff"; empt
 void Gg_Init()
 {
 	g_cvGgEnable = CreateConVar("pug_gg_enable", "1", "1 = the trailing team can forfeit with !gg once it cannot realistically come back.");
+	// 0.3.59 (owner 2026-12-13): under health-run scoring every survivor half
+	// left counts at the rule's maximum (about 1,700 to 1,900), so the vote
+	// almost never opened (3 passes in 82 hr2 PUGs, 59 refusals). Off by
+	// default: a trailing team may vote any time (still 3 of 4, still behind).
+	// The abandon "decided" judgment (Gg_DecidedNow) keeps the ceiling either way.
+	g_cvGgNeedDecided = CreateConVar("pug_gg_need_decided", "0",
+		"1 = !gg only opens once the trailing team cannot come back (pug_gg_ceiling). 0 = the trailing team can vote any time. Abandons are judged on the ceiling either way.",
+		_, true, 0.0, true, 1.0);
 	g_cvGgCeiling = CreateConVar("pug_gg_ceiling", "1100",
 		"Best survivor round a team is assumed able to score, before the map's VersusModifier. !gg opens when even this on every survivor half left cannot close the gap.",
 		_, true, 1.0);
-	RegConsoleCmd("sm_gg", Cmd_Gg, "Vote to forfeit the match (trailing team, once a comeback is out of reach).");
-	RegConsoleCmd("sm_ff", Cmd_Gg, "Vote to forfeit the match (trailing team, once a comeback is out of reach).");
+	RegConsoleCmd("sm_gg", Cmd_Gg, "Vote to forfeit the match (trailing team).");
+	RegConsoleCmd("sm_ff", Cmd_Gg, "Vote to forfeit the match (trailing team).");
 	RegServerCmd("sm_pug_ggcheck", Cmd_GgCheck, "Print the numbers !gg is judged on: totals, maps left and each team's ceiling.");
 }
 
@@ -423,6 +432,13 @@ bool Gg_Judge(int team, char[] msg, int msgLen, char[] code, int codeLen, int &g
 		Format(msg, msgLen, "Your team is not behind (%d to %d).", mine, theirs);
 		strcopy(code, codeLen, "not_behind");
 		return false;
+	}
+	// The vote with the ceiling turned off: being behind is enough. The
+	// decided judgment (ignoreEnable) always goes on to the ceiling.
+	if (!ignoreEnable && !g_cvGgNeedDecided.BoolValue)
+	{
+		strcopy(code, codeLen, "ok");
+		return true;
 	}
 	int best;
 	char why[128];
