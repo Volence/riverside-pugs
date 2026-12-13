@@ -41,10 +41,15 @@ export const VALUES_PER_BYTE = 8;
 export const VALUE_FLOOR = 4096;
 /** Nesting limit for one value, as in the C++ and Python readers. */
 export const MAX_DEPTH = 16;
-/** Default refusal size. A ranked map's record is well under this (the
- *  biggest real one seen in the wave 3b evidence is under 1 MB); the server's
- *  own size limit writes record.overflow long before it. */
-export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+/** Default refusal size: the server's own record size limit (64 MiB,
+ *  kDefaultRecordLimit) plus its kRecordReserveSlack (64 KiB). The server's
+ *  limit counts the frames before the cut; a record cut there still gets two
+ *  record.overflow markers and record.end written past it, so the file is a
+ *  little longer than the limit (67108912 bytes in the local srcds
+ *  verification, finding F9). With the bare 64 MiB here such a record was
+ *  refused as oversize. A ranked map's record is far under either number
+ *  (the biggest real one seen in the wave 3b evidence is under 1 MB). */
+export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024 + 64 * 1024;
 /** Raw bytes kept per undecoded frame, for display; matches record.py. */
 export const RAW_HEX_BYTES = 256;
 export const HANDLE_NONE = 0xffffffff;

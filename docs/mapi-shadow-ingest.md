@@ -37,7 +37,8 @@ here writes to `matches`, `match_rounds`, ratings or any live table, and nothing
 
 - Refused outright (`MapiRecordError`): bad magic, format other than 1, no schema frame, a schema frame that is cut,
   not first, or has a record line without a name or typed fields or a non 16-bit id, a file over `maxBytes`
-  (64 MB default).
+  (default 67174400: the server's 64 MiB record limit plus its 64 KiB slack, so a record cut at that limit, which
+  is a few bytes longer than it, still reads).
 - Cut mid-frame: the frames before the cut, `truncated: true`, `warning: "truncated at byte X of Y"`.
 - Unknown frame id: kept raw (`decoded: false`, `name: ''`), not counted as undecoded.
 - Known id whose payload does not decode (corrupt length or count, a type this reader lacks, depth over 16, the value

@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_MAX_BYTES, MapiRecordError, framesNamed, identitiesAt, mapiRecordState, normalizeMapiRecord, parseMapiSchema, playerIdentities,
-  readMapiRecord, roundStarts, tryReadMapiRecord,
+  DEFAULT_MAX_BYTES, MapiRecordError, MapiStreamReader, framesNamed, identitiesAt, mapiRecordState, normalizeMapiRecord, parseMapiSchema,
+  playerIdentities, readMapiRecord, roundStarts, tryReadMapiRecord,
 } from '../src/mapiRecord.js';
 import {
-  RecBytes, TEST_SCHEMA, buildRecord, countFrames, endFrame, fileHead, frame, matchIdentity, playerIdentity, roundEnd, roundStart,
+  RecBytes, TEST_SCHEMA, buildRecord, countFrames, endFrame, fileHead, frame, headerPayload, matchIdentity, playerIdentity, roundEnd,
+  roundStart,
 } from './helpers/mapiRecordBuild.js';
 
 const REC1 = join(import.meta.dirname, 'fixtures/mapiRecord/rec1');
@@ -149,7 +150,75 @@ describe('readMapiRecord: fails closed', () => {
     const whole = buildRecord();
     expect(code(() => readMapiRecord(whole, { maxBytes: whole.length - 1 }))).toBe('oversize');
     expect(readMapiRecord(whole, { maxBytes: whole.length }).truncated).toBe(false);
-    expect(DEFAULT_MAX_BYTES).toBe(64 * 1024 * 1024);
+  });
+
+  it('by default reads a record the server cut at its own 64 MiB size limit, and refuses one over the limit plus the slack', () => {
+    // The server's limit is 64 MiB of frames (kDefaultRecordLimit). A record cut there is longer than the limit: the
+    // frame that would cross it is taken back, then two record.overflow markers (27 bytes each) and record.end (19
+    // bytes) are written past it. The local srcds verification's cut record (finding F9) was 67108912 bytes: 67108839
+    // bytes before the first marker, then 73. The default limit used to be the server's own number and refused it.
+    const SERVER_LIMIT = 64 * 1024 * 1024;
+    const CUT_RECORD_BYTES = 67108912;
+
+    const schema = `${TEST_SCHEMA}\nrecord 0x0E05 record.filler tick:u32 seq:u32 text:str`;
+    const filler = (tick: number, textBytes: number) => {
+      const p = Buffer.alloc(12 + textBytes, 0x61);
+      p.writeUInt32LE(tick, 0);
+      p.writeUInt32LE(tick, 4);
+      p.writeUInt32LE(textBytes, 8);
+      return frame(0x0e05, p);
+    };
+    const overflow = (tick: number, frames: number, bytes: number, final: number) =>
+      frame(0x0c18, new RecBytes().u32(tick).u32(tick).u32(SERVER_LIMIT).u32(frames).u32(bytes).u8(final).bytes());
+    const parts: Buffer[] = [fileHead(), frame(0x0c01, new RecBytes().str(schema).bytes()), frame(0x0c02, headerPayload({ matchId: 'cut' }))];
+    const BEFORE_MARKERS = CUT_RECORD_BYTES - 27 - 27 - 19;
+    let size = parts.reduce((n, b) => n + b.length, 0);
+    let frames = 2;
+    const FRAME_HEAD = 6 + 12; // the frame head, then tick, seq and the str length
+    while (size < BEFORE_MARKERS) {
+      const text = Math.min(1024 * 1024, BEFORE_MARKERS - size - FRAME_HEAD);
+      const f = filler(100 + frames, text);
+      parts.push(f);
+      size += f.length;
+      frames++;
+    }
+    expect(size).toBe(BEFORE_MARKERS);
+    expect(size).toBeLessThanOrEqual(SERVER_LIMIT);
+    expect(size + 27).toBeGreaterThan(SERVER_LIMIT); // one more 27 byte frame would cross the limit: that is where the server cuts
+    parts.push(overflow(3429, 1, 27, 0), overflow(21966, 118338, 3195438, 1), endFrame(21966, frames + 2));
+    const cut = Buffer.concat(parts);
+    expect(cut.length).toBe(CUT_RECORD_BYTES);
+    expect(cut.length).toBeGreaterThan(SERVER_LIMIT);
+
+    const rec = readMapiRecord(cut); // no maxBytes: the default
+    expect(rec.truncated).toBe(false);
+    expect(rec.undecoded).toBe(0);
+    expect(rec.valueBudgetHit).toBe(false);
+    expect(rec.frames).toHaveLength(frames + 3);
+    expect(rec.frames.slice(-3).map((f) => f.name)).toEqual(['record.overflow', 'record.overflow', 'record.end']);
+    expect(rec.frames.slice(-3).map((f) => f.value)).toEqual([
+      { tick: 3429, seq: 3429, limit: SERVER_LIMIT, dropped_frames: 1, dropped_bytes: 27, final: 0 },
+      { tick: 21966, seq: 21966, limit: SERVER_LIMIT, dropped_frames: 118338, dropped_bytes: 3195438, final: 1 },
+      { tick: 21966, seq: 21966, reason: 1, frames: frames + 2 },
+    ]);
+    expect(rec.completeness).toMatchObject({ status: 'complete', endMarker: true, endReason: 1, lastTick: 21966 });
+    expect(rec.completeness.notes).toEqual([
+      'the size limit dropped 1 frames (record.overflow)',
+      'the size limit dropped 118338 frames (record.overflow)',
+    ]);
+    // The incremental reader has the same default.
+    const stream = new MapiStreamReader();
+    let streamed = 0;
+    for (let at = 0; at < cut.length; at += 4 * 1024 * 1024) streamed += stream.push(cut.subarray(at, Math.min(cut.length, at + 4 * 1024 * 1024))).length;
+    expect(streamed).toBe(frames + 3);
+
+    // The default is the server's limit plus its kRecordReserveSlack (64 KiB), the most a cut record can be. Over
+    // it the file is still refused before it is read; exactly at it the size is not the reason.
+    expect(DEFAULT_MAX_BYTES).toBe(SERVER_LIMIT + 64 * 1024);
+    expect(DEFAULT_MAX_BYTES).toBe(67174400);
+    expect(code(() => readMapiRecord(Buffer.alloc(DEFAULT_MAX_BYTES + 1)))).toBe('oversize');
+    expect(code(() => readMapiRecord(Buffer.alloc(DEFAULT_MAX_BYTES)))).toBe('magic');
+    expect(code(() => readMapiRecord(cut, { maxBytes: SERVER_LIMIT }))).toBe('oversize'); // the old default, as the finding saw it
   });
 
   it('a file cut mid-frame keeps only the whole frames before the cut', () => {
