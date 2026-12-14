@@ -29,6 +29,7 @@ import { scrimRecordOf, type ScrimRecord } from '../scrims/reliability.js';
 import { scrimReviewsOf, type ScrimReviews } from '../scrims/reviews.js';
 import { scrimBlocksOf, type ScrimBlocks } from '../scrims/blocks.js';
 import { activeDuoBlock, type DuoBlock } from '../duos.js';
+import { activeRankedBlock, type RankedBlock } from '../rankedBlocks.js';
 
 export interface PlayerFile {
   steamid: string;
@@ -63,6 +64,8 @@ export interface PlayerFile {
       abandons: AbandonRecord[];
       /** A staff block from the duo queue in force now, else null. */
       duoBlock: DuoBlock | null;
+      /** A staff block from the ranked queue in force now, else null. */
+      rankedBlock: RankedBlock | null;
     };
     matches: RecentMatchRow[];
     conduct: ConductSection;
@@ -184,6 +187,7 @@ export function playerFile(
         discordSanctions: sanctionsForPlayer(db, canonical).map((s) => redactDiscordSanction(db, s, viewer.steamid)),
         abandons: abandonsOfPlayer(db, canonical),
         duoBlock: activeDuoBlock(db, canonical, now),
+        rankedBlock: activeRankedBlock(db, canonical, now),
       },
       matches,
       conduct: conductOf(db, canonical),

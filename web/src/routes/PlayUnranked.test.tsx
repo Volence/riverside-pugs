@@ -102,6 +102,19 @@ describe('the Unranked queue on the Play page', () => {
     expect((screen.getByText('Join unranked') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('a ranked block disables Join queue with a notice while leaving Join unranked open', async () => {
+    render(<Play session={active} state={{
+      ...BASE, unrankedQueue: unrankedQueue(),
+      rankedBlock: { expiresAt: null },
+    }} refresh={() => {}} />);
+    expect((screen.getByText('Join queue') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/restricted from the ranked queue/i)).toBeTruthy();
+    const unrankedBtn = screen.getByText('Join unranked') as HTMLButtonElement;
+    expect(unrankedBtn.disabled).toBe(false);
+    fireEvent.click(unrankedBtn);
+    await waitFor(() => expect(mockApi.joinQueue).toHaveBeenCalledWith('unranked'));
+  });
+
   it('the Live now card labels an unranked match Unranked, and a PUG not at all', async () => {
     const live = (id: number, kind: string) => ({
       id, kind, campaign: 'no_mercy', currentMap: null, teamA: [], teamB: [], maps: [], teamAScore: 300, teamBScore: 250,

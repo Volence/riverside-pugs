@@ -28,6 +28,18 @@ function DuoBlockLine({ d }: { d: PlayerFileData }) {
   );
 }
 
+/** The ranked queue block in force, one muted line under the standing. */
+function RankedBlockLine({ d }: { d: PlayerFileData }) {
+  const b = d.sections.standing.rankedBlock;
+  if (!b) return null;
+  return (
+    <p class="muted">
+      Blocked from ranked {b.expiresAt ? `until ${fmtTime(b.expiresAt)}` : 'permanently'}: <strong>{b.reason}</strong>
+      {b.createdByName ? ` · by ${b.createdByName}` : ''}
+    </p>
+  );
+}
+
 /** Lift the duo block, beside Unban or Ban this player. */
 function LiftDuoBlock({ d, busy, run }: Pick<Props, 'd' | 'busy' | 'run'>) {
   return (
@@ -37,6 +49,18 @@ function LiftDuoBlock({ d, busy, run }: Pick<Props, 'd' | 'busy' | 'run'>) {
         body: 'They can send and accept duo invites again at once.',
         confirmLabel: 'Lift duo block',
       })}>Lift duo block</button>
+  );
+}
+
+/** Lift the ranked queue block, beside Unban or Ban this player. */
+function LiftRankedBlock({ d, busy, run }: Pick<Props, 'd' | 'busy' | 'run'>) {
+  return (
+    <button class="btn" type="button" disabled={busy}
+      onClick={() => run(() => adminApi.rankedUnblock(d.steamid), {
+        title: `Lift ${d.header.name}'s ranked block?`,
+        body: 'They can join the ranked queue again at once.',
+        confirmLabel: 'Lift ranked block',
+      })}>Lift ranked block</button>
   );
 }
 
@@ -55,8 +79,8 @@ function LiftDuoBlock({ d, busy, run }: Pick<Props, 'd' | 'busy' | 'run'>) {
  */
 export function StandingBanner({ d, busy, run, can }: Props) {
   const s = d.sections.standing;
-  // Which form is unfolded: the ban's or the duo block's.
-  const [open, setOpen] = useState<'ban' | 'duo' | null>(null);
+  // Which form is unfolded: the ban's, the ranked block's, or the duo block's.
+  const [open, setOpen] = useState<'ban' | 'ranked' | 'duo' | null>(null);
   const [reason, setReason] = useState('');
   const [minutes, setMinutes] = useState('');
   const live = s.penalties.filter((p) => !p.clearedAt).length;
@@ -77,6 +101,7 @@ export function StandingBanner({ d, busy, run, can }: Props) {
             {s.timeout && ` · also on queue timeout until ${fmtTime(s.timeout.until)}`}
           </p>
           <DuoBlockLine d={d} />
+          <RankedBlockLine d={d} />
         </div>
         {can('ban') && (
           <div class="file-standing__acts">
@@ -86,6 +111,7 @@ export function StandingBanner({ d, busy, run, can }: Props) {
                 body: 'The ban is lifted here and on every game server.',
                 confirmLabel: 'Unban',
               })}>Unban</button>
+            {s.rankedBlock && <LiftRankedBlock d={d} busy={busy} run={run} />}
             {s.duoBlock && <LiftDuoBlock d={d} busy={busy} run={run} />}
             {/* Lifting an abandon ban does not give the rating back; staff
                 who decide it was not the player's fault do that here too. */}
@@ -108,6 +134,7 @@ export function StandingBanner({ d, busy, run, can }: Props) {
           {' · '}{live === 0 ? 'no open penalties' : `${live} open penalt${live === 1 ? 'y' : 'ies'}`}
         </p>
         <DuoBlockLine d={d} />
+        <RankedBlockLine d={d} />
       </div>
       {can('ban') && (open ? (
         <form class="file-standing__ban" onSubmit={(e) => {
@@ -123,21 +150,30 @@ export function StandingBanner({ d, busy, run, can }: Props) {
               confirmLabel: 'Ban',
               danger: true,
             })
-            : run(() => adminApi.duoBlock(d.steamid, why, mins), {
-              title: `Block ${d.header.name} from duo queue?`,
-              body: 'They cannot send or accept duo invites, and a duo they are in ends now. They can still queue solo.',
-              confirmLabel: 'Block from duo',
-              danger: true,
-            })).then(() => { setReason(''); setMinutes(''); setOpen(null); });
+            : open === 'ranked'
+              ? run(() => adminApi.rankedBlock(d.steamid, why, mins), {
+                title: `Block ${d.header.name} from ranked queue?`,
+                body: 'They cannot join the ranked queue (and are removed if queued now). Saferoom Nights and unranked games stay open to them.',
+                confirmLabel: 'Block from ranked',
+                danger: true,
+              })
+              : run(() => adminApi.duoBlock(d.steamid, why, mins), {
+                title: `Block ${d.header.name} from duo queue?`,
+                body: 'They cannot send or accept duo invites, and a duo they are in ends now. They can still queue solo.',
+                confirmLabel: 'Block from duo',
+                danger: true,
+              })).then(() => { setReason(''); setMinutes(''); setOpen(null); });
         }}>
           <input value={reason} placeholder={open === 'ban' ? 'Reason (shown to them)' : 'Reason (staff only)'}
-            aria-label={open === 'ban' ? 'Ban reason' : 'Duo block reason'} autoFocus
+            aria-label={open === 'ban' ? 'Ban reason' : open === 'ranked' ? 'Ranked block reason' : 'Duo block reason'} autoFocus
             onInput={(e) => setReason((e.target as HTMLInputElement).value)} />
-          <select value={minutes} aria-label={open === 'ban' ? 'Ban length' : 'Duo block length'}
+          <select value={minutes} aria-label={open === 'ban' ? 'Ban length' : open === 'ranked' ? 'Ranked block length' : 'Duo block length'}
             onChange={(e) => setMinutes((e.target as HTMLSelectElement).value)}>
             {BAN_LENGTHS.map(([m, label]) => <option key={label} value={m === null ? '' : String(m)}>{label}</option>)}
           </select>
-          <button class="btn" type="submit" disabled={busy || !reason.trim()}>{open === 'ban' ? 'Ban' : 'Block from duo'}</button>
+          <button class="btn" type="submit" disabled={busy || !reason.trim()}>
+            {open === 'ban' ? 'Ban' : open === 'ranked' ? 'Block from ranked' : 'Block from duo'}
+          </button>
           <button class="chip" type="button" onClick={() => setOpen(null)}>Cancel</button>
         </form>
       ) : (
@@ -155,6 +191,9 @@ export function StandingBanner({ d, busy, run, can }: Props) {
               })}>Lift timeout</button>
           )}
           <button class="btn btn--ghost file-standing__open" type="button" onClick={() => setOpen('ban')}>Ban this player</button>
+          {s.rankedBlock
+            ? <LiftRankedBlock d={d} busy={busy} run={run} />
+            : <button class="btn btn--ghost" type="button" onClick={() => setOpen('ranked')}>Block from ranked</button>}
           {s.duoBlock
             ? <LiftDuoBlock d={d} busy={busy} run={run} />
             : <button class="btn btn--ghost" type="button" onClick={() => setOpen('duo')}>Block from duo</button>}

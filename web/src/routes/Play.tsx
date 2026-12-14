@@ -379,7 +379,7 @@ function LiveBody(
       {state.duo && <DuoPanel duo={state.duo} refresh={refresh} />}
       <QueuePanel
         count={queue.count} joined={queue.joined} players={queue.players} refresh={refresh}
-        timeout={state.timeout ?? null} queueBlock={state.queueBlock ?? null} me={sessionMe}
+        timeout={state.timeout ?? null} queueBlock={state.queueBlock ?? null} rankedBlock={state.rankedBlock ?? null} me={sessionMe}
         sideGamesEnabled={state.sideGamesEnabled ?? false} sideOptIn={queue.sideOptIn} sideGame={state.sideGame ?? null}
         duos={queue.duos ?? []} canInvite={!!state.duo && !state.duo.partner}
       />
@@ -614,7 +614,7 @@ function MapsNotice() {
 
 export function QueuePanel(
   {
-    count, joined, players, refresh, timeout = null, queueBlock = null, me = null, sideGamesEnabled: sideGamesOn = false, sideOptIn,
+    count, joined, players, refresh, timeout = null, queueBlock = null, rankedBlock = null, me = null, sideGamesEnabled: sideGamesOn = false, sideOptIn,
     sideGame = null, duos = [], canInvite: invite = false, mode = 'ranked',
   }:
     {
@@ -626,6 +626,8 @@ export function QueuePanel(
       timeout?: QueueTimeout | null;
       /** A Discord step still missing; replaces the join button with the checklist. */
       queueBlock?: 'link_discord' | 'join_discord' | null;
+      /** A staff block from the ranked queue; disables ranked join while Saferoom/Unranked stay open. */
+      rankedBlock?: { expiresAt: string | null } | null;
       me?: Me | null;
       /** The sidegames_enabled switch. Off, the panel is the plain queue:
        *  no opt-in and no side game line. */
@@ -685,6 +687,15 @@ export function QueuePanel(
           </p>
           <SetupChecklist me={me} compact />
           <button class="chip" type="button" onClick={refresh}>Check again</button>
+        </div>
+      ) : !unranked && rankedBlock && (!rankedBlock.expiresAt || Date.parse(rankedBlock.expiresAt) > Date.now()) ? (
+        <div class="queue-block">
+          <button class="btn btn--block" disabled>Join queue</button>
+          <p class="queue-timeout">
+            {rankedBlock.expiresAt
+              ? `You are restricted from the ranked queue until ${new Date(rankedBlock.expiresAt).toLocaleString()}. You can still play Saferoom Nights and unranked games.`
+              : 'You are restricted from the ranked queue for now. You can still play Saferoom Nights and unranked games.'}
+          </p>
         </div>
       ) : timeout && Date.parse(timeout.until) > Date.now() ? (
         <>

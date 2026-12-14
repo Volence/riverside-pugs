@@ -3453,6 +3453,20 @@ export function openDb(path: string): DB {
       lifted_by  TEXT
     );
     CREATE INDEX IF NOT EXISTS duo_blocks_player ON duo_blocks (player_id);
+    -- Staff blocks from the ranked queue (src/rankedBlocks.ts activeRankedBlock).
+    -- Active while lifted_at IS NULL and expires_at is NULL (permanent) or later.
+    -- Blocked players can still play Saferoom Nights and the Unranked queue.
+    CREATE TABLE IF NOT EXISTS ranked_blocks (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      player_id  TEXT NOT NULL,
+      reason     TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      lifted_at  TEXT,
+      lifted_by  TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ranked_blocks_player ON ranked_blocks (player_id);
   `);
   // Who a player was duoed with in this match and the bonus (mu) the
   // balancer and the rating used. Stored so a season recompute replays the
