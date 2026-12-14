@@ -41,6 +41,7 @@ const PLAIN: [table: string, column: string][] = [
   ['match_survivor_downs', 'attacker'],
   ['admin_actions', 'target'],
   ['bans', 'player_id'],
+  ['ranked_blocks', 'player_id'],
   // Abandon rating: the member of staff who restored a loss. The quitter
   // column is KEYED below.
   ['match_abandons', 'restored_by'],

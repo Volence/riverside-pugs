@@ -2,6 +2,7 @@ import type { DB } from './db.js';
 import { getPlayer } from './players.js';
 import { getSetting } from './settings.js';
 import type { GuildMembership } from './discord/membership.js';
+import { activeRankedBlock, rankedBlockMessage } from './rankedBlocks.js';
 
 /** Why a player may not queue yet, beyond bans and timeouts. */
 export type QueueBlock = 'link_discord' | 'join_discord';
@@ -37,4 +38,16 @@ export function makeQueueGate(db: DB, discordEnabled: boolean, membership: Guild
  */
 export function unrankedJoinBlock(_db: DB, _steamid: string): string | null {
   return null;
+}
+
+/**
+ * Whether a player may join the ranked queue, beyond the rules every queue
+ * shares (bans, timeouts, makeQueueGate): a reason when staff blocked them
+ * from ranked (src/rankedBlocks.ts), null when they may. Every ranked join
+ * path goes through it: the site, the Discord button, duo partner checks,
+ * requeue after a match or an abort, and the put-back after a failed pop.
+ */
+export function rankedJoinBlock(db: DB, steamid: string, now = new Date()): string | null {
+  const block = activeRankedBlock(db, steamid, now);
+  return block ? rankedBlockMessage(block) : null;
 }

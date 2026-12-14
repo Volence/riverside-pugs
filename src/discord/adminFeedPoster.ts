@@ -555,6 +555,8 @@ export class AdminFeedPoster {
       case 'lift_timeout': return `${who} lifted ${target}'s queue timeout`;
       case 'duo_block': return `${who} blocked ${target} from duo queue: ${escapeName(String(d.reason ?? ''))} (${d.minutes ? fmtMinutes(Number(d.minutes)) : 'permanent'})`;
       case 'duo_unblock': return `${who} lifted ${target}'s duo queue block`;
+      case 'ranked_block': return `${who} blocked ${target} from ranked queue: ${escapeName(String(d.reason ?? ''))} (${d.minutes ? fmtMinutes(Number(d.minutes)) : 'permanent'})`;
+      case 'ranked_unblock': return `${who} lifted ${target}'s ranked queue block`;
       case 'health_run_mode': {
         const label = (v: unknown) => (isHealthRunRealMode(v) ? HEALTH_RUN_MODE_LABELS[v] : String(v ?? ''));
         return `${who} set health-run scoring to **${label(d.to)}** (was ${label(d.from)})`;

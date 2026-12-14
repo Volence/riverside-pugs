@@ -15,7 +15,8 @@ import { campaignRegistry, downloadMarks } from './campaignRegistry.js';
 import { ballotMode, createBallot, finishBallot, hasBallot, rollMirror } from './ballot.js';
 import { spectateFor, type SpectateInfo } from './spectate.js';
 import { activeTimeout, recordPenalty, timeoutCause, type PenaltyKind } from './penalties.js';
-import { QUEUE_BLOCK_MESSAGE, unrankedJoinBlock, type QueueBlock } from './queueGate.js';
+import { QUEUE_BLOCK_MESSAGE, rankedJoinBlock, unrankedJoinBlock, type QueueBlock } from './queueGate.js';
+import { activeRankedBlock } from './rankedBlocks.js';
 import { matchKindOf, queueModeOfKind, queueModeOfMatch, rankedGuardAt, unrankedQueueEnabled, type JoinSource, type QueueMode } from './queueMode.js';
 import { READY_BLOCK_MESSAGE, type ReadyBlock } from './readyGate.js';
 import type { Orchestrator } from './orchestrator.js';
@@ -213,6 +214,9 @@ export interface StateSnapshot {
   timeout: { until: string; offenses: number; kind: PenaltyKind } | null;
   /** What the viewer still has to do on Discord before they may queue. */
   queueBlock: QueueBlock | null;
+  /** A staff block from the ranked queue in force now, else null. Reason is
+   *  staff-only and omitted here. Unranked and Saferoom Nights stay open. */
+  rankedBlock: { expiresAt: string | null } | null;
   /** What the viewer still has to do before they may press Ready. */
   readyBlock: ReadyBlock | null;
   /**
@@ -804,6 +808,34 @@ export class Matchmaker {
     if (!this.endDuo(steamid, by).ok) this.changed();
   }
 
+  /** Staff just blocked this player from the ranked queue (blockFromRanked):
+   *  take them out of the ranked queue or any ranked pop they are in, leaving
+   *  the Unranked queue and any Unranked pop untouched, and refresh live pages. */
+  rankedBlocked(steamid: string): void {
+    const lobbyId = this.playerLobby.get(steamid);
+    if (lobbyId && this.modeOf(lobbyId) === 'ranked') {
+      this.sideOptIn.delete(steamid);
+      this.queues.ranked.leave(steamid);
+      const others = this.dissolveLobby(lobbyId).filter((p) => p !== steamid);
+      for (const p of others) this.notices.set(p, { notReady: [], youWereReady: true, removed: steamid });
+      this.emit('lobbyFailed', lobbyId, [...others], [], 'ranked');
+      this.putBack(lobbyId, 'ranked', others);
+      this.settle();
+      this.changed();
+      return;
+    }
+    if (this.queues.ranked.has(steamid)) {
+      this.staffRemoveFromQueue(steamid, 'ranked');
+      return;
+    }
+    this.changed();
+  }
+
+  /** Staff just lifted a ranked block: refresh live pages so Join re-enables. */
+  rankedUnblocked(): void {
+    this.changed();
+  }
+
   ready(steamid: string): { ok: boolean; error?: string } {
     const lobby = this.lobbyFor(steamid);
     if (!lobby) return { ok: false, error: 'no ready check active' };
@@ -893,9 +925,13 @@ export class Matchmaker {
 
   /** Why this player may not join this queue right now, or null. join()'s
    *  own rules, shared so a duo can check both members before queueing
-   *  either. Unranked first needs its switch on and its own gate
-   *  (unrankedJoinBlock), then the rules every queue shares. */
+   *  either. Ranked checks rankedJoinBlock, Unranked checks its switch and
+   *  its own gate (unrankedJoinBlock), then the rules every queue shares. */
   private joinBlock(steamid: string, mode: QueueMode): string | null {
+    if (mode === 'ranked') {
+      const barred = rankedJoinBlock(this.db, steamid, new Date(this.now()));
+      if (barred) return barred;
+    }
     if (mode === 'unranked') {
       const own = this.unrankedBlock(steamid);
       if (own) return own.message;
@@ -992,7 +1028,10 @@ export class Matchmaker {
   private putBack(lobbyId: string, mode: QueueMode, ids: string[]): string[] {
     const also = this.alsoQueued.get(lobbyId) ?? new Set<string>();
     this.alsoQueued.delete(lobbyId);
-    const allowed = mode === 'unranked' ? ids.filter((id) => this.unrankedBlock(id) === null) : ids;
+    const now = new Date(this.now());
+    const allowed = mode === 'unranked'
+      ? ids.filter((id) => this.unrankedBlock(id) === null)
+      : ids.filter((id) => rankedJoinBlock(this.db, id, now) === null);
     // Not back in a queue that is off: their notice says so, not "back at the front".
     if (mode === 'unranked' && !unrankedQueueEnabled(this.db)) this.tellClosed(ids);
     const kept = this.keepPairs(allowed, mode);
@@ -1004,6 +1043,7 @@ export class Matchmaker {
     if (other === 'unranked' && !unrankedQueueEnabled(this.db)) this.tellClosed(ids.filter((id) => also.has(id)));
     const back = ids.filter((id) => {
       if (!also.has(id)) return false;
+      if (other === 'ranked' && rankedJoinBlock(this.db, id, now) !== null) return false;
       if (other === 'unranked') {
         // The guard is left to settle() (above); the switch and the gate refuse here.
         const own = this.unrankedBlock(id);
@@ -1513,6 +1553,10 @@ export class Matchmaker {
         return t ? { until: t.until.toISOString(), offenses: t.offenses, kind: t.kind } : null;
       })(),
       queueBlock: this.deps.queueGate?.(steamid) ?? null,
+      rankedBlock: (() => {
+        const b = activeRankedBlock(this.db, steamid, new Date(this.now()));
+        return b ? { expiresAt: b.expiresAt } : null;
+      })(),
       readyBlock: this.readyBlock(steamid),
       lobbyNotice: (() => {
         const n = this.notices.get(steamid);

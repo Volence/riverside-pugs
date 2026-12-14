@@ -6,7 +6,7 @@ import { ConfirmHost } from '../components/Confirm';
 const { mockPeople, mockAdmin, mockMod } = vi.hoisted(() => ({
   mockPeople: { people: vi.fn(), file: vi.fn(), review: vi.fn(), bans: vi.fn(), note: vi.fn(), lookedAt: vi.fn() },
   mockAdmin: {
-    ban: vi.fn(), unban: vi.fn(), duoBlock: vi.fn(), duoUnblock: vi.fn(), activate: vi.fn(), setAdmin: vi.fn(), setMod: vi.fn(),
+    ban: vi.fn(), unban: vi.fn(), duoBlock: vi.fn(), duoUnblock: vi.fn(), rankedBlock: vi.fn(), rankedUnblock: vi.fn(), activate: vi.fn(), setAdmin: vi.fn(), setMod: vi.fn(),
     signOutPlayer: vi.fn(), clearPenalties: vi.fn(), clearPenalty: vi.fn(), liftTimeout: vi.fn(), unlinkDiscord: vi.fn(),
     mergePlayer: vi.fn(), unaliasPlayer: vi.fn(), steamRefresh: vi.fn(), integrityReview: vi.fn(),
   },
@@ -310,6 +310,37 @@ describe('the Player File', () => {
     const dialog = await waitFor(() => screen.getByRole('alertdialog'));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lift duo block' }));
     await waitFor(() => expect(mockAdmin.duoUnblock).toHaveBeenCalledWith(P));
+  });
+
+  it('blocks from ranked from the standing banner, after unfolding its form', async () => {
+    render(<><PlayerFile steamid={P} me="76561199000000009" /><ConfirmHost /></>);
+    await screen.findByRole('heading', { name: /griefer/ });
+    expect(screen.queryByLabelText('Ranked block reason')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Block from ranked' }));
+    expect(screen.queryByRole('button', { name: 'Ban this player' })).toBeNull();
+    fireEvent.input(screen.getByLabelText('Ranked block reason'), { target: { value: 'saferoom nights first' } });
+    fireEvent.change(screen.getByLabelText('Ranked block length'), { target: { value: '20160' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Block from ranked' }));
+    const dialog = await waitFor(() => screen.getByRole('alertdialog'));
+    expect(dialog.textContent).toContain('Saferoom Nights');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Block from ranked' }));
+    await waitFor(() => expect(mockAdmin.rankedBlock).toHaveBeenCalledWith(P, 'saferoom nights first', 20160));
+    expect(mockAdmin.ban).not.toHaveBeenCalled();
+  });
+
+  it('shows an active ranked block on the banner, with Lift ranked block in place of Block from ranked', async () => {
+    const base = file();
+    mockPeople.file.mockResolvedValue(file({ sections: { ...base.sections, standing: { ...base.sections.standing,
+      rankedBlock: { id: 4, playerId: P, reason: 'saferoom nights first', createdBy: '9', createdByName: 'boss', createdAt: '2026-12-14T00:00:00.000Z', expiresAt: null } } } }));
+    render(<><PlayerFile steamid={P} me="76561199000000009" /><ConfirmHost /></>);
+    await screen.findByRole('heading', { name: /griefer/ });
+    const banner = document.querySelector('.file-standing') as HTMLElement;
+    expect(banner.textContent).toContain('Blocked from ranked permanently: saferoom nights first · by boss');
+    expect(within(banner).queryByRole('button', { name: 'Block from ranked' })).toBeNull();
+    fireEvent.click(within(banner).getByRole('button', { name: 'Lift ranked block' }));
+    const dialog = await waitFor(() => screen.getByRole('alertdialog'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lift ranked block' }));
+    await waitFor(() => expect(mockAdmin.rankedUnblock).toHaveBeenCalledWith(P));
   });
 
   it('shows no Lift timeout when there is no timeout', async () => {

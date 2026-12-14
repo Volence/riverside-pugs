@@ -164,6 +164,9 @@ export interface StateSnapshot {
   timeout?: QueueTimeout | null;
   /** The Discord step still missing before the viewer may queue. */
   queueBlock?: 'link_discord' | 'join_discord' | null;
+  /** A staff block from the ranked queue in force now; reason is staff-only.
+   *  Optional: an older server sends none. */
+  rankedBlock?: { expiresAt: string | null } | null;
   /** The step still missing before the viewer may press Ready. */
   readyBlock?: ReadyBlock | null;
   /** The ready check the viewer was just in, if it failed and they have not
@@ -2396,6 +2399,8 @@ export interface PlayerFileData {
       abandons?: AbandonRecord[];
       /** A staff block from the duo queue in force now. Optional for an older server. */
       duoBlock?: DuoBlock | null;
+      /** A staff block from the ranked queue in force now. Optional for an older server. */
+      rankedBlock?: RankedBlock | null;
     };
     matches: AdminPlayerDetail['matches'];
     /** Optional only for a browser holding new JS against an older server. */
@@ -2440,6 +2445,13 @@ export type MeasuredRow = AnalyzerRank & { name: string };
 /** A staff block from the duo queue. Mirrors DuoBlock in src/duos.ts;
  *  expiresAt null is permanent. */
 export interface DuoBlock {
+  id: number; playerId: string; reason: string; createdBy: string; createdByName: string | null;
+  createdAt: string; expiresAt: string | null;
+}
+
+/** A staff block from the ranked queue. Mirrors RankedBlock in src/rankedBlocks.ts;
+ *  expiresAt null is permanent. */
+export interface RankedBlock {
   id: number; playerId: string; reason: string; createdBy: string; createdByName: string | null;
   createdAt: string; expiresAt: string | null;
 }
@@ -3640,6 +3652,9 @@ export const adminApi = {
   duoBlock: (steamid: string, reason: string, minutes: number | null) =>
     post(`/api/admin/players/${steamid}/duo-block`, { reason, minutes }),
   duoUnblock: (steamid: string) => post(`/api/admin/players/${steamid}/duo-unblock`),
+  rankedBlock: (steamid: string, reason: string, minutes: number | null) =>
+    post(`/api/admin/players/${steamid}/ranked-block`, { reason, minutes }),
+  rankedUnblock: (steamid: string) => post(`/api/admin/players/${steamid}/ranked-unblock`),
   activate: (steamid: string) => post(`/api/admin/players/${steamid}/activate`),
   setAdmin: (steamid: string, isAdmin: boolean) => post(`/api/admin/players/${steamid}/admin`, { isAdmin }),
   setMod: (steamid: string, isMod: boolean) => post(`/api/admin/players/${steamid}/mod`, { isMod }),
