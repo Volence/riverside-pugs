@@ -24,8 +24,8 @@ export interface CleanerDeps {
 
 /**
  * The rcon side of releasing a game server after a match: let the plugin go,
- * reload what the match cfg unloaded, and put the standing server password
- * back. The ServerReleaser (src/serverRelease.ts) calls this before any
+ * reload what the match cfg unloaded (where the box still has it), and put
+ * the standing server password back. The ServerReleaser (src/serverRelease.ts) calls this before any
  * restart; src/server.ts wires it with a real rcon client.
  */
 export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
@@ -51,15 +51,18 @@ export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
       // went on enforcing a roster and a token the backend had already binned.
       // A stale or unknown token just draws a PUGERR, which is a no-op.
       // pug_match.cfg unloads l4d2_spec_stays_spec for the match; casual play
-      // wants it back. Loading an already-loaded plugin is a no-op.
+      // wants it back. Loading an already-loaded plugin is a no-op. A Mod
+      // API box has no such plugin to load (specPluginRetired below), so it
+      // gets the score mode line alone and its plugin lock is left as it is.
       // Health-run scoring real mode back to stock on the same line: a box
       // without restart_after_match keeps cvars, and a self-started match on
       // it later would be stored as stock but scored health-run. An
       // l4dscores without the cvar answers "Unknown command", harmless.
+      const retired = await specPluginRetired(rcon, server);
       try {
-        await rcon.exec('sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock; l4d_score_mode 0');
+        await rcon.exec(retired ? SCORE_MODE_RESET : `${SPEC_PLUGIN_RELOAD}; ${SCORE_MODE_RESET}`);
       } catch (err) {
-        console.error(`[serverRelease] spec_stays_spec reload failed on ${server.name} (non-fatal):`, err);
+        console.error(`[serverRelease] ${retired ? 'score mode reset' : 'spec_stays_spec reload'} failed on ${server.name} (non-fatal):`, err);
       }
       if (token) {
         try {
@@ -104,6 +107,42 @@ export function makeServerCleaner(deps: CleanerDeps): ServerCleaner {
     }
     await confirmPassword(deps, server);
   };
+}
+
+const SPEC_PLUGIN_RELOAD = 'sm plugins load_unlock; sm plugins load l4d2_spec_stays_spec.smx; sm plugins load_lock';
+const SCORE_MODE_RESET = 'l4d_score_mode 0';
+
+/** The cvar of the game's own fold of l4d2_spec_stays_spec (l4d-source
+ *  src/game/server/stage4/s4_spec_stays.cpp). Only a Mod API server.so
+ *  registers it, in the same call that registers mapi_record, and a box that
+ *  has it ships without the plugin: the game keeps spectators itself and the
+ *  match config switches that with the rule team.keep_spectators. */
+export const SPEC_FOLD_CVAR = 'l4d_fix_spec_stays_spec';
+
+/** Whether this box keeps spectators in the game itself, so that there is no
+ *  l4d2_spec_stays_spec.smx to load back. Asked of the box on the connection
+ *  the cleaner already holds rather than kept in the servers table: a box's
+ *  build is changed on the box, and nothing tells the backend.
+ *
+ *  A Mod API box echoes the cvar (`"l4d_fix_spec_stays_spec" = "1"`), at any
+ *  value: the plugin file is gone whether the fold is on or off. A box without
+ *  it answers `Unknown command "l4d_fix_spec_stays_spec"`. Loading the plugin
+ *  on Riverside #5 at the end of match 1493 (2026-12-14) drew "unable to
+ *  open" in its journal and opened and closed its plugin lock for nothing.
+ *
+ *  Anything but that echo, a failed or timed-out question included, is read
+ *  as a box that still has the plugin, and the caller sends the full reload
+ *  line as it always did. Wrong that way costs one journal error on a Mod API
+ *  box; wrong the other way would leave a casual box without its plugin until
+ *  it restarts. Either way the caller's line carries `l4d_score_mode 0`.
+ *  Never throws. */
+async function specPluginRetired(rcon: CleanerRcon, server: ServerRow): Promise<boolean> {
+  try {
+    return cvarValue(await rcon.exec(SPEC_FOLD_CVAR), SPEC_FOLD_CVAR) !== null;
+  } catch (err) {
+    console.error(`[serverRelease] could not ask ${server.name} for ${SPEC_FOLD_CVAR}, reloading spec_stays_spec as on a box without it (non-fatal):`, err);
+    return false;
+  }
 }
 
 /** Reads sv_password back on a fresh connection. An open server is the one
