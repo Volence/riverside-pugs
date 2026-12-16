@@ -63,9 +63,9 @@ export interface RuleInputs {
   hr_pick: number | null;
 }
 
-/** Only a queue game, ranked PUG or Unranked, can be health-run (a row with
- *  no kind counts as a PUG). Scrims, tournament games, bookings and matches
- *  started in game are always stock in this build. */
+/** Only a queue game, ranked PUG or Unranked, can take a pick (a row with
+ *  no kind counts as a PUG). Saferoom uses the queue default independently
+ *  in its runner and never takes a staff pick. */
 export const healthRunEligible = (m: Pick<RuleInputs, 'origin' | 'kind' | 'booking_id'>): boolean => {
   const kind = m.kind ?? 'pug';
   return m.origin === 'queue' && (kind === 'pug' || kind === 'unranked') && m.booking_id === null;

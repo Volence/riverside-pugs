@@ -3088,6 +3088,8 @@ export function openDb(path: string): DB {
   // empty timer runs only after that, so a game nobody has joined yet stays
   // held until staff end it or close the night.
   ensureColumn(db, 'saferoom_games', 'seen_human_at', 'TEXT');
+  // The rule sent before the campaign loads. Existing Saferoom games ran stock.
+  ensureColumn(db, 'saferoom_games', 'scoring_rule', "TEXT NOT NULL DEFAULT 'std'");
   // Scrim reviews (owner, 2026-10-11): an optional note for staff only, at
   // most 300 characters (src/scrims/reviews.ts REVIEW_NOTE_MAX). Never shown
   // to the reviewed side; '' when none.

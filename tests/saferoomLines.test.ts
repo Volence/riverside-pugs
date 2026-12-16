@@ -10,7 +10,7 @@ const night = (password = 'abc123xy'): NightRow => ({
 const game = (number = 2): GameRow => ({
   id: 5, night_id: 1, number, server_id: 3, wanted_server_id: null, requested_at: '2026-12-07T20:00:00.000Z',
   ready_at: null, ended_at: null, end_reason: null, voice_a_id: null, voice_b_id: null, campaign: null,
-  map_requested_at: null, first_side: 'a', campaigns_played: 0, empty_since: null, ending_at: null, seen_human_at: null,
+  map_requested_at: null, first_side: 'a', scoring_rule: 'std', campaigns_played: 0, empty_since: null, ending_at: null, seen_human_at: null,
 });
 const server = (over: Partial<ServerRow> = {}): ServerRow => ({
   id: 3, name: 'box3', host: '203.0.113.9', port: 27016, rcon_port: 27016, rcon_password: 'x', status: 'reserved',

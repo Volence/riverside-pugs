@@ -35,6 +35,8 @@
  * A Saferoom game never preempts anything: with no free box it waits.
  */
 import type { DB } from '../db.js';
+import { scoreModeLine, scoringRuleForNewQueuePug } from '../healthRunMode.js';
+import { isUnknownCvar } from '../leaveControl.js';
 import { getPlayer } from '../players.js';
 import { claimableServers, getServer, type ServerRow } from '../serverPool.js';
 import { campaignRegistry, firstMapOf } from '../campaignRegistry.js';
@@ -452,6 +454,22 @@ export class SaferoomRunner {
     }
   }
 
+  /** Use the queue default, without consuming a staff pick. The server latches
+   *  mode per map, so only change it at setup or before a new campaign. Save
+   *  the readback for adoption even if the site restarts before go-live. */
+  private async setCampaignScoring(gameId: number, server: ServerRow): Promise<void> {
+    const wanted = scoringRuleForNewQueuePug(this.db);
+    const [, reply] = await this.deps.rcon(server, [scoreModeLine(wanted), 'l4d_score_mode']);
+    const value = isUnknownCvar(reply ?? '', 'l4d_score_mode') ? '0' : cvarValue(reply, 'l4d_score_mode');
+    if (value !== '0' && value !== '1') throw new Error('could not read back l4d_score_mode');
+    const actual = value === '1' ? 'hr2' : 'std';
+    if (wanted === 'std' && actual !== wanted) throw new Error('server did not reset l4d_score_mode');
+    store.setScoringRule(this.db, gameId, actual);
+    if (actual !== wanted) {
+      publishAdminEvent({ kind: 'problem', text: `Saferoom on ${server.name} could not enable health-run scoring. This campaign will use stock scoring.` });
+    }
+  }
+
   private async setupOnce(gameId: number, server: ServerRow): Promise<void> {
     // After a revert the box has just restarted itself: once, no second restart.
     const restart = !this.resetup.delete(gameId);
@@ -461,6 +479,8 @@ export class SaferoomRunner {
     if (!this.stillSettingUp(gameId)) return;
     const row = this.db.prepare('SELECT cfg FROM game_configs WHERE key = ?').get(GAME_CONFIG) as { cfg: string } | undefined;
     if (!row) throw new Error(`game config ${GAME_CONFIG} is missing`);
+    await this.setCampaignScoring(gameId, server);
+    if (!this.stillSettingUp(gameId)) return;
     await execVerified(this.deps.rcon, server, row.cfg, this.sleep, CFG_TRIES, SETUP_SETTLE_MS);
     const g = this.stillSettingUp(gameId);
     if (!g) return;
@@ -497,8 +517,9 @@ export class SaferoomRunner {
     const night = this.nightOf(g);
     try {
       await this.deps.rcon(server, [...setupLines(night, g), ...placementLines(store.roster(this.db, g.id), g.first_side)]);
+      await this.setCampaignScoring(gameId, server);
     } catch (err) {
-      console.warn(`[saferoom] game ${gameId}: placement before ${slug} failed: ${this.why(err, server, night)}`);
+      console.warn(`[saferoom] game ${gameId}: setup before ${slug} failed: ${this.why(err, server, night)}`);
       return { ok: false, error: 'no_answer' };
     }
     try {

@@ -16,6 +16,7 @@ const MIN = 60_000;
 const PUB = 'Roto-AZ Riverside / 4v4 VS';
 
 interface Box {
+  scoreMode?: string; noHealthRun?: boolean;
   type: string; map: string; humans: string[]; extra: string[]; down: boolean; failExec: boolean; mode: string; hasMode: boolean;
 }
 
@@ -48,6 +49,11 @@ const fakeRcon = async (server: ServerRow, cmds: string[]): Promise<string[]> =>
   for (const c of cmds) log.push(`rcon ${server.name}: ${c}`);
   return cmds.map((c) => {
     if (c === 'status') return status(b);
+    if (c.startsWith('l4d_score_mode')) {
+      if (b.noHealthRun) return 'Unknown command "l4d_score_mode"';
+      if (c === 'l4d_score_mode') return `"l4d_score_mode" = "${b.scoreMode ?? '0'}"`;
+      b.scoreMode = c.split(' ')[1];
+    }
     if (c === 'l4d_game_type_name') return `"l4d_game_type_name" = "${b.type}" ( def. "" )`;
     const gt = /^sm_cvar l4d_game_type_name "(.*)"$/.exec(c);
     if (gt) { b.type = gt[1]!; return ''; }
@@ -455,6 +461,41 @@ describe('admin actions', () => {
     expect(cmds).toContain('sm_pug_book_commit a');
     expect(runner.view()!.games[0]!.a.map((p) => p.steamid)).toEqual([P[0]]);
     expect(getGame(db, gameId)!.ended_at).toBeNull();
+  });
+
+  it('uses the current PUG default at setup and each campaign load, never on the live tick', async () => {
+    setSetting(db, 'health_run_real_mode', 'all_pugs');
+    const gameId = await readyNight();
+    expect(cmdsTo('a')).toContain('l4d_score_mode 1');
+    expect(cmdsTo('a').indexOf('l4d_score_mode 1')).toBeLessThan(cmdsTo('a').indexOf('exec pug_match'));
+    expect(getGame(db, gameId)!.scoring_rule).toBe('hr2');
+    setSetting(db, 'health_run_real_mode', 'selected');
+    sent = [];
+    expect(await runner.loadCampaign(gameId, 'death_toll')).toEqual({ ok: true });
+    expect(cmdsTo('a')).toContain('l4d_score_mode 0');
+    expect(getGame(db, gameId)!.scoring_rule).toBe('std');
+    setSetting(db, 'health_run_real_mode', 'all_pugs');
+    sent = [];
+    expect(await runner.loadCampaign(gameId, 'no_mercy')).toEqual({ ok: true });
+    const cmds = cmdsTo('a');
+    expect(cmds).toContain('l4d_score_mode 1');
+    expect(cmds.indexOf('l4d_score_mode 1')).toBeLessThan(cmds.indexOf('changelevel l4d_vs_hospital01_apartment'));
+    insertMatch(gameId, 'live');
+    setSetting(db, 'health_run_real_mode', 'off');
+    sent = [];
+    runner = build();
+    await runner.tick();
+    expect(cmdsTo('a').some(c => c.startsWith('l4d_score_mode'))).toBe(false);
+    expect(getGame(db, gameId)!.scoring_rule).toBe('hr2');
+    expect(box.a!.scoreMode).toBe('1');
+  });
+
+  it('records stock and alerts staff if the box lacks health-run support', async () => {
+    box.a!.noHealthRun = true;
+    setSetting(db, 'health_run_real_mode', 'all_pugs');
+    const gameId = await readyNight();
+    expect(getGame(db, gameId)!.scoring_rule).toBe('std');
+    expect(events.some(e => e.kind === 'problem' && e.text.includes('health-run'))).toBe(true);
   });
 
   it('loadCampaign is refused while a match on the game is live', async () => {

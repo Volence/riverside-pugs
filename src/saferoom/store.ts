@@ -13,6 +13,7 @@
  * and parse as UTC.
  */
 import { randomInt } from 'node:crypto';
+import type { ScoringRule } from '../healthRunMode.js';
 import type { DB } from '../db.js';
 import { NOT_HELD_SQL } from '../serverHolds.js';
 import { settingNumber } from '../settings.js';
@@ -45,6 +46,7 @@ export interface GameRow {
   campaign: string | null;
   map_requested_at: string | null;
   first_side: Side;
+  scoring_rule: ScoringRule;
   campaigns_played: number;
   empty_since: string | null;
   ending_at: string | null;
@@ -212,6 +214,10 @@ export function roster(db: DB, gameId: number): { a: string[]; b: string[]; unas
     b: rows.filter((r) => r.side === 'b').map((r) => r.steamid),
     unassigned: rows.filter((r) => r.side === null).map((r) => ({ steamid: r.steamid, name: r.name ?? r.steamid })),
   };
+}
+
+export function setScoringRule(db: DB, gameId: number, rule: ScoringRule): void {
+  db.prepare('UPDATE saferoom_games SET scoring_rule = ? WHERE id = ? AND ended_at IS NULL').run(rule, gameId);
 }
 
 /** The campaign the admin picked, stamped with when it was requested. */

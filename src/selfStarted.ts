@@ -426,9 +426,9 @@ export class SelfStartedMatches {
         if (saferoom) {
           id = Number(db.prepare(
             `INSERT INTO matches (season_id, state, campaign, server_id, token, origin, kind, visibility, rules_json, game_config,
-                                  booking_id, saferoom_night_id, saferoom_game_id)
-             VALUES (?, 'live', ?, ?, ?, 'in_game', 'scrim', 'public', NULL, 'standard', NULL, ?, ?)`,
-          ).run(currentSeasonId(db), campaign, serverId, token, saferoom.night_id, saferoom.id).lastInsertRowid);
+                                  booking_id, saferoom_night_id, saferoom_game_id, scoring_rule)
+             VALUES (?, 'live', ?, ?, ?, 'in_game', 'scrim', 'public', NULL, 'standard', NULL, ?, ?, ?)`,
+          ).run(currentSeasonId(db), campaign, serverId, token, saferoom.night_id, saferoom.id, saferoom.scoring_rule).lastInsertRowid);
         } else if (booking) {
           const teamA = [...p.roster].filter(([, v]) => v.team === 'a').map(([s]) => s);
           const teamB = [...p.roster].filter(([, v]) => v.team === 'b').map(([s]) => s);

@@ -610,6 +610,14 @@ describe('SelfStartedMatches: a Saferoom box', () => {
     adopter.handle(end(2));
   }
 
+  it('adopts the scoring rule sent to the Saferoom server even if the PUG default has since changed', async () => {
+    const { gameId } = saferoomGame(true);
+    db.prepare("UPDATE saferoom_games SET scoring_rule = 'hr2' WHERE id = ?").run(gameId);
+    go();
+    await vi.waitFor(() => expect(setIds.length).toBe(1));
+    expect(db.prepare('SELECT kind, scoring_rule FROM matches').get()).toEqual({ kind: 'scrim', scoring_rule: 'hr2' });
+  });
+
   it('adopts a go-live on a ready Saferoom box as the game\'s match, leaving the box idle', async () => {
     const { nightId, gameId } = saferoomGame(true);
     go();

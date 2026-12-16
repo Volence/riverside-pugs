@@ -13,7 +13,7 @@ describe('saferoom nights schema', () => {
     ]);
     expect(columns(db, 'saferoom_games')).toEqual([
       'id', 'night_id', 'number', 'server_id', 'wanted_server_id', 'requested_at', 'ready_at', 'ended_at', 'end_reason',
-      'voice_a_id', 'voice_b_id', 'campaign', 'map_requested_at', 'first_side', 'campaigns_played', 'empty_since', 'ending_at', 'seen_human_at',
+      'voice_a_id', 'voice_b_id', 'campaign', 'map_requested_at', 'first_side', 'campaigns_played', 'empty_since', 'ending_at', 'seen_human_at', 'scoring_rule',
     ]);
     expect(columns(db, 'saferoom_people')).toEqual(['night_id', 'game_id', 'steamid', 'name', 'side', 'seen_at']);
   });
@@ -39,8 +39,8 @@ describe('saferoom nights schema', () => {
     const db = openDb(':memory:');
     const night = Number(db.prepare("INSERT INTO saferoom_nights (started_by, password) VALUES ('7656', 'pw')").run().lastInsertRowid);
     const game = Number(db.prepare('INSERT INTO saferoom_games (night_id, number) VALUES (?, 1)').run(night).lastInsertRowid);
-    expect(db.prepare('SELECT first_side, campaigns_played FROM saferoom_games WHERE id = ?').get(game))
-      .toEqual({ first_side: 'a', campaigns_played: 0 });
+    expect(db.prepare('SELECT first_side, campaigns_played, scoring_rule FROM saferoom_games WHERE id = ?').get(game))
+      .toEqual({ first_side: 'a', campaigns_played: 0, scoring_rule: 'std' });
     expect(() => db.prepare("UPDATE saferoom_games SET first_side = 'c' WHERE id = ?").run(game)).toThrow();
     db.prepare("INSERT INTO saferoom_people (night_id, game_id, steamid, side) VALUES (?, ?, 's1', 'a')").run(night, game);
     expect(() => db.prepare("INSERT INTO saferoom_people (night_id, game_id, steamid) VALUES (?, ?, 's1')").run(night, game)).toThrow();

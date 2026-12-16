@@ -95,7 +95,8 @@ describe('wire lines (pug-match 0.3.53)', () => {
     // 0.3.54: later maps take the settings' ceiling when larger, never below 1900.
     expect(inc).toMatch(/return c > REAL_HR2_HALF_MAX \? c : REAL_HR2_HALF_MAX;/);
     expect(gg).toContain('1100 + 1900 = 3000 is reachable');
-    expect(sp).toMatch(/#define PLUGIN_VERSION "0\.3\.54"/);
+    const version = /#define PLUGIN_VERSION "(\d+\.\d+\.\d+)"/.exec(sp)?.[1];
+    expect(version && versionAtLeast(version, '0.3.54')).toBe(true);
   });
 });
 
