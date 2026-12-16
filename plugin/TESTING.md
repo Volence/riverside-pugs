@@ -1324,7 +1324,7 @@ must exist: load `l4d_booking`, or a rig-only plugin that creates the cvar.
 1. `sm_cvar l4d_booking_password x`, `sm_pug_book_mode saferoom`, `sm_pug_book_begin`,
    `sm_pug_book_commit a` (no ids). `sm_pug_book_status` shows `active=1 ... mode=saferoom`
    (an empty list counts only in Saferoom mode; with `mode=` it reads `active=0`, as before).
-2. A non-admin client that joins and picks a team is moved to spectator and sees
+2. An unassigned client, including an admin, who picks a team is moved to spectator and sees
    `[Saferoom] Welcome! Hang tight, a mentor will put you on a side.` (no `[Booking]`, `!allow`, `!sub`).
    Needs a real SteamID64, so not on `sv_lan 1`.
 3. `sm_pug_book_begin`, `sm_pug_book_add a <id64>`, `sm_pug_book_commit a` on a campaign's first map:
@@ -1334,3 +1334,18 @@ must exist: load `l4d_booking`, or a rig-only plugin that creates the cvar.
    `[Saferoom] Ready-up opens at 4v4 (now S v I).` and the ready does not register. With
    `sm_pug_book_mode ""` the same `!ready` goes through.
 5. `sm_pug_book_clear`: `sm_pug_book_mode` reads `""` and `sm_pug_book_status` shows `mode=`.
+
+
+### Saferoom panel lock (0.3.60, match 1509)
+
+Run `SPSHELL=/path/to/spshell SPCOMP=/path/to/spcomp plugin/test-saferoom-lock.sh`.
+The fixture runs the lock tick with simulated clients. It counts attempted joins
+even when a full team would refuse them. See `plugin/test-logauth.sh` for spshell.
+
+On a test server, start a Saferoom campaign with a coach on each side. After
+map one, unassign both coaches and assign two subs. Leave one slot vacant for
+several ticks. Both coaches should stay in spectator even if they reconnect
+before the subs. Check again after the halves switch and at the next map load.
+`sm_pug_book_status` should count eight assigned people once both subs are in.
+`sm_pug_status` can still list ten historical roster slots, including both coaches
+in spectator. Only the assigned players should contribute to the orientation vote.

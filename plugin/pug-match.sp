@@ -77,7 +77,7 @@ native bool Score_GetAltHold(int &sections, float &holdUnits, float &covered);
 // values as the wire's cfg= token.
 native bool Score_GetHrConfig(float values[11], char[] token, int maxlen);
 
-#define PLUGIN_VERSION "0.3.59"
+#define PLUGIN_VERSION "0.3.60"
 
 // 12, not 8, since 2026-09-15: late joiners and subs are rostered at go-live
 // (RosterLateJoiners), so a night with two subs needs room past the eight who
@@ -2595,6 +2595,7 @@ int RosterLateJoiners()
 	// a tournament sub comes in by !sub. Self-started games keep it (a friend
 	// night's or a scrim's sub, match 18).
 	if (UnrosteredSpecPolicy()) return 0;
+	bool panel = Book_PanelLock();
 	for (int c = 1; c <= MaxClients; c++)
 	{
 		if (!IsClientInGame(c) || IsFakeClient(c) || g_iClientRoster[c] != -1) continue;
@@ -2608,18 +2609,22 @@ int RosterLateJoiners()
 		char id[32];
 		if (!GetClientAuthId(c, AuthId_SteamID64, id, sizeof(id))) continue;
 
-		int onSide[3];
-		for (int o = 1; o <= MaxClients; o++)
-		{
-			int s = g_iClientRoster[o];
-			if (s == -1 || !IsClientInGame(o) || GetClientTeam(o) != team) continue;
-			onSide[g_iRosterTeam[s]]++;
-		}
 		int pug = 0;
-		if (onSide[1] > onSide[2]) pug = 1;
-		else if (onSide[2] > onSide[1]) pug = 2;
-		else if (g_iPugSide[1] == team) pug = 1;
-		else if (g_iPugSide[2] == team) pug = 2;
+		if (panel) pug = Book_LiveTeam(c, true);
+		else
+		{
+			int onSide[3];
+			for (int o = 1; o <= MaxClients; o++)
+			{
+				int s = g_iClientRoster[o];
+				if (s == -1 || !IsClientInGame(o) || GetClientTeam(o) != team) continue;
+				onSide[g_iRosterTeam[s]]++;
+			}
+			if (onSide[1] > onSide[2]) pug = 1;
+			else if (onSide[2] > onSide[1]) pug = 2;
+			else if (g_iPugSide[1] == team) pug = 1;
+			else if (g_iPugSide[2] == team) pug = 2;
+		}
 		if (pug == 0) continue;
 
 		int slot = g_iRosterCount++;
@@ -4153,14 +4158,17 @@ public void OnClientDisconnect(int client)
  *  same number the lock is acting on. */
 void OrientationVote(int &straight, int &inverted)
 {
+	bool panel = Book_PanelLock();
 	int onSide[3][4]; // [pugTeam][gameTeam] counts; gameTeam index 2|3 used
 	for (int c = 1; c <= MaxClients; c++)
 	{
 		int slot = g_iClientRoster[c];
 		// A subbed-out slot (pug-tourney.inc) never votes on the orientation.
-		if (slot == -1 || !IsClientInGame(c) || Tourney_SlotOut(slot)) continue;
+		if (!IsClientInGame(c) || Tourney_SlotOut(slot)) continue;
+		int pug = Book_LiveTeam(c, panel);
+		if (pug == 0) continue;
 		int gt = GetClientTeam(c);
-		if (gt == TEAM_SURVIVOR || gt == TEAM_INFECTED) onSide[g_iRosterTeam[slot]][gt]++;
+		if (gt == TEAM_SURVIVOR || gt == TEAM_INFECTED) onSide[pug][gt]++;
 	}
 	straight = onSide[1][TEAM_SURVIVOR] + onSide[2][TEAM_INFECTED];
 	inverted = onSide[1][TEAM_INFECTED] + onSide[2][TEAM_SURVIVOR];
@@ -4374,13 +4382,16 @@ public Action Timer_TeamLock(Handle timer)
 	// enforcement forever.
 	// 0.3.49: watchers off the sides, whatever the vote says (the hook's backstop).
 	SweepUnrostered();
-	if (straight == 0 && inverted == 0) return Plugin_Continue;
+	// Saferoom can have everyone in spec by design. Use the current
+	// mapping (seeded on map change) to seat the first panel assignment.
+	bool panel = Book_PanelLock();
+	if (!panel && straight == 0 && inverted == 0) return Plugin_Continue;
 	if (!TeamLockActive()) return Plugin_Continue;
 
 	for (int c = 1; c <= MaxClients; c++)
 	{
 		int slot = g_iClientRoster[c];
-		if (slot == -1 || !IsClientInGame(c)) continue;
+		if (!IsClientInGame(c)) continue;
 		if (Tourney_SlotOut(slot))
 		{
 			// Subbed out (pug-tourney.inc, Ruling 5): never placed, and taken off a side whenever they sit on one.
@@ -4388,15 +4399,29 @@ public Action Timer_TeamLock(Handle timer)
 			if (t == TEAM_SURVIVOR || t == TEAM_INFECTED) ChangeClientTeam(c, TEAM_SPEC);
 			continue;
 		}
-		int want = g_iPugSide[g_iRosterTeam[slot]];
+		int pug = Book_LiveTeam(c, panel);
+		if (pug == 0) continue;
+		int want = g_iPugSide[pug];
 		if (want == 0) continue;
 		int have = GetClientTeam(c);
+		if (panel && have == 0) continue;
 		// Before the placement below, and before the "already on their side"
 		// shortcut: a failing player on their side during ready-up is moved to
 		// spectator in here, and one in spectator is never placed. Without
 		// this the lock and lerptracker bounced a 100 ms player (match 199).
 		if (RatesHold(c, have)) { g_iLockAttempts[c] = 0; continue; }
 		if (have == want) { g_iLockAttempts[c] = 0; continue; }
+		// A panel swap can start at 4v4. Vacate both wrong slots before
+		// trying to take a full one. Waiting for room costs no retry.
+		if (panel)
+		{
+			if (have != TEAM_SPEC)
+			{
+				ChangeClientTeam(c, TEAM_SPEC);
+				have = TEAM_SPEC;
+			}
+			if (!Book_HasRoom(want)) continue;
+		}
 		if (g_iLockAttempts[c] >= LOCK_ATTEMPT_CAP)
 		{
 			PugDebug("lock giving up on %N after %d attempts (want %d, have %d)",
@@ -4636,6 +4661,8 @@ void RplFillStandaloneRoster()
  *  the error log, while the match is young enough to abort and redo. */
 void CheckRosterMismatch()
 {
+	// Saferoom mentors can deliberately reassign players after go-live.
+	if (Book_PanelLock()) return;
 	if (g_iPugSide[1] == 0 || g_iPugSide[2] == 0) return;
 	for (int c = 1; c <= MaxClients; c++)
 	{
@@ -5143,12 +5170,13 @@ void AttributeScore(int survPug, int score, bool second)
  *  in-game players. 0 if unknown (no rostered survivors visible). */
 int ObserveSurvivorPugTeam()
 {
+	bool panel = Book_PanelLock();
 	int count[3];
 	for (int c = 1; c <= MaxClients; c++)
 	{
-		int slot = g_iClientRoster[c];
-		if (slot == -1 || !IsClientInGame(c)) continue;
-		if (GetClientTeam(c) == TEAM_SURVIVOR) count[g_iRosterTeam[slot]]++;
+		if (!IsClientInGame(c) || GetClientTeam(c) != TEAM_SURVIVOR) continue;
+		int pug = Book_LiveTeam(c, panel);
+		if (pug != 0) count[pug]++;
 	}
 	if (count[1] > count[2]) return 1;
 	if (count[2] > count[1]) return 2;

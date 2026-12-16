@@ -12,6 +12,9 @@
 //
 // staged and swapped in whole on commit, as l4d_booking's allowlist is. With a
 // committed list:
+//  - in Saferoom mode the panel owns placement throughout, including staff.
+//    After go-live Timer_TeamLock uses the committed sides for everyone.
+//    The remaining rules describe ordinary bookings.
 //  - before a game is tracked (MS_None), on a campaign's first map in its
 //    first half, each side is placed: the commit's side on survivors, the
 //    other on infected. Someone on the other side's team goes to spectator
@@ -276,6 +279,7 @@ public Action Cmd_BookCommit(int args)
 		int role = Book_RoleOf(c);
 		if (role != BOOK_UNKNOWN && role != g_iBookRole[c])
 		{
+			if (Book_PanelLock()) g_iLockAttempts[c] = 0;
 			g_iBookRole[c] = role;
 			g_bBookPlace[c] = true;
 			g_iBookTries[c] = 0;
@@ -398,6 +402,29 @@ void Book_Tell(int client, const char[] text)
 	PrintToChat(client, "%s", text);
 }
 
+/** Saferoom Nights alone have a live placement list independent of the
+ *  historical match roster. Never override a backend-issued roster. */
+bool Book_PanelLock()
+{
+	return g_bSelfStarted && (g_State == MS_Pending || g_State == MS_Live) && Book_Saferoom();
+}
+
+/** The side that started on survivors is match team 1 (SnapshotRoster).
+ *  Resolve it directly, even if a whole side has been replaced. A sub can
+ *  play before RosterLateJoiners records them. Unassigned clients never vote. */
+int Book_LiveTeam(int client, bool panel)
+{
+	if (!panel)
+	{
+		int slot = g_iClientRoster[client];
+		return slot == -1 ? 0 : g_iRosterTeam[slot];
+	}
+	if (IsFakeClient(client) || IsClientSourceTV(client)) return 0;
+	int role = Book_RoleOf(client);
+	if (role != BOOK_SIDE_A && role != BOOK_SIDE_B) return 0;
+	return role == g_iBookFirst ? 1 : 2;
+}
+
 /** Every lock tick (Timer_TeamLock calls it first, in every match state). */
 void Book_Pass()
 {
@@ -414,13 +441,13 @@ void Book_Pass()
 		if (!IsClientInGame(c) || IsFakeClient(c) || IsClientSourceTV(c)) continue;
 		int have = GetClientTeam(c);
 		if (have == 0) continue; // still loading in
-		// A rostered player of a tracked match is Timer_TeamLock's, watcher or not:
-		// the roster is the authority until that game ends.
-		if (tracked && g_iClientRoster[c] != -1) { g_bBookPlace[c] = false; continue; }
+		// Ordinary scrims keep the recorded roster until game end.
+		if (tracked && !saferoom && g_iClientRoster[c] != -1) { g_bBookPlace[c] = false; continue; }
 		int role = Book_RoleOf(c);
 		if (role == BOOK_UNKNOWN) continue; // no SteamID yet: not a stranger, just not known
 		if (role != g_iBookRole[c])
 		{
+			if (Book_PanelLock()) g_iLockAttempts[c] = 0;
 			g_iBookRole[c] = role;
 			g_bBookPlace[c] = true;
 			g_iBookTries[c] = 0;
@@ -428,8 +455,8 @@ void Book_Pass()
 		bool onSide = have == TEAM_SURVIVOR || have == TEAM_INFECTED;
 		if (role == 0 || role == BOOK_WATCH)
 		{
-			// Staff (SourceMod admins) play or test as they like.
-			if (role == 0 && GetUserAdmin(c) != INVALID_ADMIN_ID) continue;
+			// Only ordinary bookings exempt staff.
+			if (!saferoom && role == 0 && GetUserAdmin(c) != INVALID_ADMIN_ID) continue;
 			if (!onSide) continue;
 			ChangeClientTeam(c, TEAM_SPEC);
 			if (saferoom) Book_Tell(c, "[Saferoom] Welcome! Hang tight, a mentor will put you on a side.");
@@ -437,6 +464,10 @@ void Book_Pass()
 			else Book_Tell(c, "[Booking] You are not on this booking. A captain can type !allow with your name to let you watch, or !sub to let you play.");
 			continue;
 		}
+		// In a tracked Saferoom game this pass frees every unassigned slot
+		// first. The lock places both returning players and new subs after
+		// the orientation vote, so it cannot undo a panel change (match 1509).
+		if (tracked && saferoom) continue;
 		int want = Book_TeamOfSide(role);
 		if (want == 0) continue;
 		if (have == want)
